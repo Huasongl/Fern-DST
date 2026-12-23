@@ -1,0 +1,242 @@
+"""Production and reassignment on four-buddy snapshots, offline only."""
+import unittest
+from pathlib import Path
+try:
+    from lupa.lua51 import LuaRuntime
+except ImportError:
+    LuaRuntime = None
+
+from . import test_camp_continuity as base
+from . import test_camp_pantry as food
+from . import test_guard_hunter as hunting
+from team_capabilities.camp.buddy_camp_dispatch import DEFAULTS
+from team_capabilities.expedition.buddy_gather import GatherQueue
+from team_capabilities.camp.buddy_production_shift import Shift, isolated_tree
+from .test_squad4_handoff_and_evening import sync_household
+
+
+class Production(unittest.TestCase):
+    def setUp(self):
+        f = base.Continuity()
+        f.setUp()
+        self.c,self.s = f.case,f.s
+        self.rows = self.s.team
+        self.a = self.s.a
+        self.w = self.rows["buddy1"]["observation"]
+        self.s.o["places"]["buildings"].append(dict(prefab="firepit",status="observed",
+                                                     id="building:42",x=2,z=1))
+
+    def forest(self):
+        a = self.a
+        a["capabilities"].append("ignite_tree")
+        a["equipment"]=[dict(prefab="torch",guid=7,usable=True,equipped=True,fuel_percent=.8),
+                        dict(prefab="axe",guid=8,usable=True,tools=["CHOP"])]
+        a["buddy"]["position"].update(x=60,z=0)
+        a["buddy"]["inventory"].update(axe=1)
+        tree = dict(guid=555,prefab="evergreen",x=66,z=0,distance=6,status="ignitable")
+        a["camp_work"] = dict(available=True,trees=[tree],charcoal_scan_radius=8)
+        return tree
+
+    def test_only_one_native_ignition_then_wait_for_burnt_tree(self):
+        tree = self.forest()
+        self.assertEqual(self.c.plan()["buddy3"],dict(type="ignite_tree",tree_guid=555))
+        self.assertEqual(self.c.native("buddy3"),("ignite_tree",dict(tree_guid=555)))
+        r = self.rows["buddy3"]
+        t = self.c.d.board("buddy3",r)["tasks"][0]
+        self.c.d.accepted("buddy3",r,t,self.c.now)
+        tree["status"] = "unsafe"
+        self.assertIsNone(self.c.d.board("buddy3",r))
+        tree["status"] = "ignitable"
+        self.assertNotEqual(self.c.plan().get("buddy3",{}).get("type"),"ignite_tree")
+        tree["status"] = "burning"
+        self.assertNotIn("buddy3",self.c.plan())
+        self.assertIn("buddy3",self.c.d.receivers)
+        tree["status"] = "burnt"
+        self.a["work_targets"] = [dict(tree,work="CHOP",products=["charcoal"],remaining=1)]
+        self.assertEqual(self.c.plan()["buddy3"]["prefab"],"charcoal")
+
+    def test_respect_custom_denials_and_completed_pot(self):
+        self.forest()
+        deny=dict(DEFAULTS,buddy3=["ignite_tree"])
+        self.assertNotEqual(self.c.plan(denied=deny).get("buddy3",{}).get("type"),"ignite_tree")
+        self.s.o["places"]["buildings"].append(dict(prefab="cookpot",x=2,z=2))
+        self.assertNotEqual(self.c.plan().get("buddy3",{}).get("type"),"ignite_tree")
+
+    def test_no_ignition_in_camp_or_bad_conditions(self):
+        t = self.forest()
+        row = self.rows["buddy3"]
+        self.assertTrue(isolated_tree(row))
+        for obj,key,v in ((self.a["world"],"phase","dusk"),(self.a["world"],"israining",True),
+                          (t,"status","unsafe"),(self.a["camp_work"],"charcoal_scan_radius",None),
+                          (self.a["equipment"][0],"fuel_percent",.1),
+                          (self.a["places"]["home"],"x",48),(self.a,"_team_claimed_guids",[555])):
+            old = obj.get(key)
+            obj[key]=v
+            self.assertIsNone(isolated_tree(row),key)
+            obj[key]=old
+        self.a["camp_work"]["trees"].append(dict(t,x=67,guid=565))
+        self.assertIsNone(isolated_tree(row))
+
+    def test_logs_are_batched_with_actual_axe(self):
+        self.s.tree(self.a)
+        self.a["equipment"]=[dict(prefab="axe",guid=11,usable=True,equipped=True,tools=["CHOP"])]
+        self.a["buddy"]["inventory"].update(axe=1)
+        t = self.c.plan()["buddy3"]
+        self.assertEqual((t["prefab"],t["count"],t["allow_search"]),("log",10,False))
+        self.assertEqual(self.c.native("buddy3"),("work",dict(work="CHOP",target_guid=5)))
+
+    def test_spider_scout_only_with_sister_and_no_hunger_emergency(self):
+        self.w["buddy"]["inventory"].update(torch=1)
+        self.w.update(sister_ready=True,sister_active=True)
+        sync_household(self.rows)
+        for r in self.rows.values():
+            r["household"]["hunt_marks"] = [dict(kind="pond",x=22,z=0,age=0),
+                                             dict(kind="spiderden",x=55,z=0,age=1)]
+        def job():
+            self.c.now+=5
+            return self.c.d.plan(self.rows,self.c.now,DEFAULTS).get("buddy1",(None,{}))[1]
+        self.assertEqual(job(),dict(type="move_to",x=48,z=0,arrival_radius=2))
+        self.c.d.board("buddy1",self.rows["buddy1"])
+        self.w["sister_ready"]=False
+        self.assertNotEqual(job().get("x"),48)
+        self.w["sister_ready"]=True
+        self.rows["buddy4"]["observation"]["buddy"]["hunger"]=20
+        self.assertNotEqual(job().get("x"),48)
+
+    def test_surplus_grass_never_preempts_visible_logs_after_lab(self):
+        self.s.tree(self.a)
+        self.a["equipment"]=[dict(prefab="axe",guid=11,usable=True,tools=["CHOP"])]
+        self.a["nearby"]=[dict(prefab="grass",kind="pick",product="cutgrass",guid=900,distance=1,x=-2,z=1)]
+        self.a["buddy"]["inventory"].update(cutgrass=15)
+        self.s.b["inventory"].update(cutgrass=40)
+        r = self.rows["buddy3"]
+        sync_household(self.rows)
+        self.assertEqual(GatherQueue().offer(r,"buddy3",(),1,"cutgrass")["target"]["prefab"],"log")
+        self.a["buddy"]["inventory"].update(cutgrass=1)
+        self.assertEqual(GatherQueue().offer(r,"buddy3",(),1,"cutgrass")["target"]["prefab"],"cutgrass")
+
+    def test_failed_woodcutter_is_replaced_and_world_reset_clears_failure(self):
+        self.w["capabilities"].extend(["work","equip"])
+        for o in (self.a,self.w):
+            self.s.tree(o)
+            o["buddy"]["inventory"].update(axe=1,torch=1)
+            o["equipment"]=[dict(prefab="axe",guid=11,usable=True,tools=["CHOP"])]
+        self.w["buddy"]["health"]=10
+        self.assertEqual(self.c.plan()["buddy3"]["prefab"],"log")
+        r=self.rows["buddy3"]
+        task=self.c.d.board("buddy3",r)["tasks"][0]
+        self.c.d.accepted("buddy3",r,task,self.c.now)
+        r["current_task_board"]["tasks"]=[dict(task,status="blocked")]
+        self.w["buddy"]["health"]=140
+        self.c.now+=35
+        self.assertEqual(self.c.plan()["buddy1"]["prefab"],"log")
+        shift=self.c.d.projects.shift
+        self.assertTrue(shift.skip("buddy3",r,"log"))
+        shift.observe("next",{},100)
+        self.assertFalse(shift.skip("buddy3",r,"log"))
+
+    def test_known_empty_area_and_fresh_evidence(self):
+        r = self.rows["buddy3"]
+        sync_household(self.rows)
+        r["household"]["blocked"]={"buddy3":["log"]}
+        shift=Shift()
+        self.assertTrue(shift.skip("buddy3",r,"log"))
+        self.s.tree(self.a)
+        self.assertFalse(shift.skip("buddy3",r,"log"))
+
+    def test_armed_guard_prioritizes_recent_food_over_tallbird(self):
+        f = hunting.GuardHunter()
+        f.setUp()
+        f.kit()
+        f.hh["hunt_marks"]=[dict(kind="tallbird",age=1,x=-24,z=2),
+                            dict(kind="frog",age=1,x=44,z=2)]
+        t = f.patch()
+        self.assertEqual(t["type"],"move_to")
+        self.assertGreater(t["x"],0)
+
+    def test_long_wood_batch_restarts_timeout_on_real_progress(self):
+        shift=Shift()
+        shift.observe("w",self.rows,1)
+        row=self.rows["buddy3"]
+        t=dict(id="logs",target=dict(type="inventory",prefab="log"),status="in_progress")
+        row["current_task_board"]["tasks"]=[t]
+        shift.accepted("buddy3",row,t,1)
+        self.a["buddy"]["inventory"]["log"]=3
+        shift.observe("w",self.rows,39)
+        shift.observe("w",self.rows,57)
+        self.assertFalse(shift.skip("buddy3",row,"log"))
+        shift.observe("w",self.rows,87)
+        self.assertTrue(shift.skip("buddy3",row,"log"))
+        self.assertEqual(row["current_task_board"]["tasks"],[t])
+
+    def test_healthy_worker_takes_over_after_miner_dies(self):
+        self.a["buddy"]["dead"]=True
+        self.a.pop("world")
+        self.w["capabilities"].extend(["work","equip"])
+        self.w["buddy"]["inventory"].update(axe=1,torch=1)
+        self.s.tree(self.w)
+        self.w["equipment"]=[dict(prefab="axe",guid=12,usable=True,tools=["CHOP"])]
+        jobs = self.c.plan()
+        self.assertNotIn("buddy3",jobs)
+        self.assertEqual(jobs["buddy1"]["prefab"],"log")
+
+
+@unittest.skipIf(LuaRuntime is None,"requires Lua 5.1 through lupa")
+class NativeIgnition(unittest.TestCase):
+    def test_actor_rechecks_spread_after_equipping(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("""
+        package.loaded.jev_companion_storage={}
+        package.loaded.jev_home_farm={new=function() return {} end}
+        package.loaded.jev_pond_fishing=package.loaded.jev_home_farm
+        """)
+        path=Path(__file__).resolve().parents[2]/"Fern-DST/mods/team_capabilities/scripts/jev_companion_actions.lua"
+        lua.globals().module=lua.execute(path.read_text("utf-8"))
+        lua.execute("""
+        local function unit(x,tag)
+            return {x=x,components={},IsValid=function() return true end,
+                    HasTag=function(_,name) return name==tag end}
+        end
+        local actor,tree=unit(0,"player"),unit(6)
+        tree.GUID=555; tree.prefab="evergreen"
+        local near={tree,actor}
+        local sent=0
+        actor.components.inventory={GetEquippedItem=function() return {prefab="torch",components={}} end}
+        actor.components.locomotor={PushAction=function(_,act) assert(act.op=="LIGHT");sent=sent+1 end}
+        local G={Ents={[555]=tree},TheSim={FindEntities=function() return near end},
+                 EQUIPSLOTS={HANDS="hands"},ACTIONS={LIGHT="LIGHT"},
+                 BufferedAction=function(a,t,op) assert(a==actor and t==tree);return {op=op} end}
+        local E={position=function(e) return e.x,0 end,distance=function(a,b) return math.abs(a.x-b.x) end}
+        local action=module.new(G,E)
+        assert(action.camp_work(actor,{tree}).charcoal_scan_radius==8)
+        local function run() return action.start(actor,{op="ignite_tree",args={tree_guid=555}}, {}) end
+        assert(run() and sent==1)
+        near[3]=unit(7,"player")
+        assert(not run())
+        near[3]=unit(8,"structure")
+        assert(not run())
+        near[3]=unit(10)
+        near[3].components.burnable={}
+        assert(not run() and sent==1)
+        """)
+
+
+class Supply(unittest.TestCase):
+    def test_late_hunter_and_guard_meet_before_half_hunger(self):
+        f=food.Pantry()
+        f.setUp()
+        f.g["buddy"].update(hunger=95,hunger_max=150,position=dict(x=-40,z=0))
+        f.a["buddy"]["position"]["x"]=120
+        f.a["buddy"]["inventory"].update(drumstick=4,smallmeat=4)
+        self.assertEqual({k:t["type"] for k,t in f.orders().items()},
+                         {"buddy1":"return_home","buddy4":"return_home"})
+        f.g["buddy"]["hunger"]=130
+        self.assertEqual(f.orders(),{})
+
+    def test_dead_teammate_has_no_world_but_dinner_continues(self):
+        f=food.Pantry()
+        f.setUp()
+        f.a["buddy"]["inventory"]["froglegs"]=4
+        f.w["buddy"]["dead"]=True
+        f.w.pop("world")
+        self.assertEqual(f.orders()["buddy1"]["target_buddy_id"],"buddy4")

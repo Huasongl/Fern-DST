@@ -1,0 +1,81 @@
+"""Read-only pickup checks against the active cells supplied by buddy_threat."""
+import math
+
+from team_capabilities.perception.buddy_threat import AREA, area_center, position_to_area
+
+
+def _number(v):
+    return type(v) in (int, float) and math.isfinite(v)
+
+
+def _crosses(start, end, center):
+    """Clip the segment to the tracker's half-open square, not a circle."""
+    lo, hi = 0., 1.
+    for a, b, c in zip(start, end, center):
+        left, right = c - AREA/2, c + AREA/2
+        if a == b:
+            if not left <= a < right:
+                return False
+            continue
+        t1, t2 = (left-a)/(b-a), (right-a)/(b-a)
+        lo, hi = max(lo, min(t1, t2)), min(hi, max(t1, t2))
+        if lo >= hi:
+            return False
+    return True
+
+
+def unsafe_pick(obs, item, zones) -> bool:
+    """Veto a crossing, but never forbid a step directly away from danger."""
+    if not zones or not isinstance(item, dict):
+        return False
+    pos = (obs.get("buddy") or {}).get("position")
+    origin, target = position_to_area(pos), position_to_area(item)
+    if origin is None or target is None:
+        return False
+    a = (pos["x"], pos["z"]) if isinstance(pos, dict) else pos
+    b = item["x"], item["z"]
+    for zone in zones:
+        if not isinstance(zone, dict):
+            continue
+        area, ttl = zone.get("area"), zone.get("expires_in_s")
+        if not (_number(ttl) and ttl > 0 and isinstance(area, list)
+                and len(area) == 2 and all(type(i) is int for i in area)):
+            continue
+        cell = tuple(area)
+        center = area_center(cell)
+        if origin == cell:
+            # Nonnegative radial derivative means the entire segment moves
+            # away. A farther endpoint reached through the center is unsafe.
+            if tuple(a) == b or sum((x-c)*(y-x) for x, y, c in zip(a, b, center)) < 0:
+                return True
+        elif target == cell or _crosses(a, b, center):
+            return True
+    return False
+
+
+def blocked_products(obs, zones) -> set[str]:
+    """Native inventory goals collect a matching nearby product before work."""
+    if not zones:
+        return set()
+    pos = (obs.get("buddy") or {}).get("position")
+    if position_to_area(pos) is None:
+        return set()
+    start = (pos["x"], pos["z"]) if isinstance(pos, dict) else pos
+    nearest = {}
+    for priority, field in enumerate(("nearby", "work_targets")):
+        for item in obs.get(field) or ():
+            if not isinstance(item, dict):
+                continue
+            distance = item.get("distance")
+            if not _number(distance) or distance < 0:
+                if position_to_area(item) is None:
+                    continue
+                distance = math.dist(start, (item["x"], item["z"]))
+            rank = (priority, distance)
+            products = item.get("products") if priority else [item.get("product")]
+            if not isinstance(products, (list, tuple)):
+                continue
+            for name in products:
+                if isinstance(name, str) and name and (name not in nearest or rank < nearest[name][0]):
+                    nearest[name] = (rank, item)
+    return {name for name, (_, item) in nearest.items() if unsafe_pick(obs, item, zones)}

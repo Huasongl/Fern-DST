@@ -1,0 +1,203 @@
+"""Read-only kitchen hints and one-pot-at-a-time local dispatch."""
+from collections import Counter
+
+from team_capabilities.perception.buddy_household import ACTIVE, _counts, _valid
+from common.camp_work import SAFE_MEALS, target_error, validate_target
+
+
+def _empty(pot):
+    return (pot.get("contents_known") is True and pot.get("phase") in ("open", "closed")
+            and not pot.get("items") and not pot.get("product"))
+
+
+def _free(obs, own):
+    from team_capabilities.survival.buddy_sanity_health import _is_food_stale_or_spoiled
+
+    free = _counts(obs["buddy"].get("inventory")) & _counts(own.get("available"))
+    for item in obs.get("foods") or ():
+        if not item.get("container_guid") and _is_food_stale_or_spoiled(item):
+            free.pop(item.get("prefab"), None)
+    return free
+
+
+def meal_plan(row, restricted, supply=None):
+    """Return (target, shortage) against this frame only. Shortages never authorize cooking."""
+    from team_capabilities.camp.buddy_camp import ratios
+    from team_capabilities.camp.buddy_foundation import site_threat
+    from team_capabilities.combat.buddy_hunts import RATIONS, dist
+    from team_capabilities.survival.buddy_ration20 import _idle
+
+    o = row.get("observation") or {}
+    b = o.get("buddy") or {}
+    w = o.get("world") or {}
+    places = o.get("places") or {}
+    home = places.get("home") or {}
+    work = o.get("camp_work") or {}
+    h = row.get("household") or {}
+    members = h.get("members") or {}
+    own = members.get("buddy2") or {}
+    if (o.get("buddy_id") != "buddy2" or b.get("prefab") not in ("wilson", "wickerbottom")
+            or row.get("is_self") or o.get("is_self") or "cook_meal" in restricted
+            or work.get("available") is not True or "cook_meal" not in (o.get("capabilities") or ())
+            or dist(home,b.get("position")) > 10 or not home.get("id")
+            or "buddy2" in (h.get("alerts") or {}) or site_threat(o) or o.get("escape")
+            or not _idle(row,"buddy2",w.get("world_id")) or b["hunger"] < .60*b["hunger_max"]
+            or any(job.get("kind") == "cook_meal" for member in members.values()
+                   for job in member.get("jobs") or ())):
+        return
+    # After a successful harvest the *empty* fixture is reusable. A failed or
+    # interrupted board cannot serve as evidence that a previous pot is safe.
+    for t in (row.get("current_task_board") or {}).get("tasks") or ():
+        if (t.get("target") or {}).get("type") == "cook_meal" and t.get("status") != "done":
+            return
+    bag = _counts(b.get("inventory"))
+    if sum(bag[p] for p in SAFE_MEALS) >= 2 or row.get("_kitchen_need") == "stocked":
+        return
+    fixtures = {f.get("building_id"):f for f in work.get("fixtures") or ()
+                if f.get("prefab") == "cookpot"}
+    usable = [p for p in places.get("buildings") or ()
+              if p.get("prefab") == "cookpot" and p.get("status") == "observed"
+              and p.get("id") and _empty(fixtures.get(p["id"],{}))
+              and dist(p,home) <= 14 and (p.get("arrived") or "visit_building" in o["capabilities"])]
+    if not usable:
+        return
+    bid = min(usable, key=lambda p:(dist(p,b["position"]),p["id"]))["id"]
+    free = _free(o,own)
+    guard = members.get("buddy4") or {}
+    need = row.get("_kitchen_need")
+    if not need:
+        if guard.get("verified") and not any((guard.get("stock") or {}).get(p) for p in RATIONS):
+            need = "guard"
+        elif ratios(o).get("health",1) < .70:
+            need = "health"
+    # Taffy damages health. Ratatouille can spend four good raw vegetables for
+    # less hunger. Never promote either simply because the ingredients exist.
+    preference = ["meatballs", "baconeggs", "honeynuggets", "honeyham", "perogies", "bonestew"]
+    if need == "health":
+        preference = ["perogies","dragonpie","trailmix","honeyham"] + preference
+    elif need == "sanity":
+        preference = ["trailmix","dragonpie","perogies"] + preference
+    elif need == "guard_health":
+        preference = ["perogies","honeyham"] + preference
+    options = []
+    supplied = _counts(supply)
+    for recipe in work.get("meals") or ():
+        product = recipe.get("product")
+        if product not in preference:
+            continue
+        seconds = recipe.get("cook_seconds", 40)
+        left = w.get("seconds_until_next_phase")
+        if not _valid(seconds) or not _valid(left) or seconds < 0 or left < seconds+15:
+            continue
+        try:
+            target = dict(type="cook_meal", **validate_target(dict(
+                type="cook_meal",building_id=bid,product=product,ingredients=recipe.get("ingredients"))))
+        except (KeyError, TypeError, ValueError):
+            continue
+        ingredients = Counter(target["ingredients"])
+        missing = ingredients - free
+        if missing - supplied:
+            continue
+        # Favor ingredients already in hand, then use a single monster meat
+        # before spending a guard's normal meat. Only real mod recipes qualify.
+        if need == "urgent_guard" and any(ingredients[p] for p in RATIONS):
+            continue
+        if ingredients["monstermeat"] > 1:
+            continue
+        rank = (sum(missing.values()), preference.index(product), -ingredients["monstermeat"])
+        options.append((rank,target,missing))
+    if options:
+        _,target,missing = min(options,key=lambda option:option[0])
+        if not target_error(target,o):
+            return target,missing
+
+
+def idle_meal(row, slot, restricted):
+    if slot == "buddy2":
+        plan = meal_plan(row, restricted)
+        if plan and not plan[1]:
+            return plan[0]
+
+
+def kitchen_hint(row):
+    """Only a verified, empty pot can lead to a new cook_meal proposal."""
+    from team_capabilities.camp.buddy_camp import menu
+
+    obs = row.get("observation") or {}
+    buddy = obs.get("buddy") or {}
+    hh = row.get("household") or {}
+    world = (obs.get("world") or {}).get("world_id")
+    own = (hh.get("members") or {}).get("buddy2") or {}
+    if (not world or hh.get("world_id") != world or not own.get("verified")
+            or row.get("is_self") or obs.get("is_self") or buddy.get("dead")
+            or buddy.get("prefab") not in (None, "wickerbottom", "wilson")):
+        return {}
+    alert = (hh.get("alerts") or {}).get("buddy2")
+    if alert or buddy.get("freezing") or buddy.get("overheating"):
+        return {"阶段": "先自救", "建议": alert or "先恢复体温"}
+    work = obs.get("camp_work") or {}
+    if work.get("available") is not True or "cook_meal" not in (obs.get("capabilities") or []):
+        return {}
+    tasks = (row.get("current_task_board") or {}).get("tasks") or []
+    meals = [t for t in tasks if (t.get("target") or {}).get("type") == "cook_meal"]
+    active = [t for t in meals if t.get("status") in ACTIVE]
+    pots = {b["id"] for b in (obs.get("places") or {}).get("buildings") or []
+            if b.get("id") and b.get("prefab") == "cookpot" and b.get("status") == "observed"}
+    seen = {p["building_id"]: p for p in work.get("fixtures") or []
+            if p.get("building_id") in pots and p.get("prefab") == "cookpot"}
+    if active:
+        task = next((t for t in active if t.get("id") == row.get("active_task_id")), active[0])
+        target = task["target"]
+        bid = target.get("building_id")
+        pot = seen.get(bid) or {}
+        info = {"任务": task.get("id"), "锅": bid}
+        if row.get("active_task_id") and row["active_task_id"] == task.get("id"):
+            return dict(info, 阶段="等待回执", 建议="保留原任务，等本次动作返回后再判断")
+        if not pot or pot.get("phase") == "burnt":
+            return dict(info, 阶段="待核实", 建议="复查原锅，不另起一锅")
+        if task.get("meal_started"):
+            if pot.get("product") and pot["product"] != target.get("product"):
+                return dict(info, 阶段="冲突", 建议="成品与任务不同，不取餐")
+            if pot.get("phase") == "ready" and pot.get("product") == target.get("product"):
+                return dict(info, 阶段="取餐", 建议="沿用原任务取餐，核对回执和背包")
+            if pot.get("phase") == "unavailable":
+                return dict(info, 阶段="烹煮中", 建议="已有开锅回执，等原锅完成")
+            return dict(info, 阶段="待核实", 建议="已开锅，复查原任务与成品")
+        if pot.get("phase") not in ("open", "closed") or not pot.get("contents_known"):
+            return dict(info, 阶段="待核实", 建议="尚无开锅回执，不接手未确认的菜")
+        need = Counter(target.get("ingredients") or [])
+        loaded = Counter()
+        for item in pot.get("items") or []:
+            loaded[item.get("prefab")] += item.get("count", 1)
+        if sum(need.values()) != 4 or loaded - need:
+            return dict(info, 阶段="冲突", 建议="配料不符，不动锅内物品")
+        reserved = next((j["reserved"] for j in own.get("jobs", [])
+                         if j.get("id") == task.get("id") and j.get("kind") == "cook_meal"), {})
+        missing = need - loaded - Counter(reserved) - Counter(own.get("available") or {})
+        if missing:
+            return dict(info, 阶段="补料", 建议="只补原锅缺料，保留其他任务用料", 还缺=dict(missing))
+        if need - loaded:
+            return dict(info, 阶段="装料", 建议="沿用原任务继续装料", 已装=sum(loaded.values()))
+        return dict(info, 阶段="开煮", 建议="原任务四份配料已齐，等待开锅回执")
+
+    if meals:
+        last = meals[-1]
+        if last.get("status") == "done":
+            return {"阶段": "取餐已回执", "建议": "按当前背包核实口粮，不重复取餐"}
+        return {"阶段": "待核实", "建议": "复查前一锅任务，避免重复派工"}
+    if not seen:
+        return {"阶段": "未见锅", "建议": "先核实营地锅具"}
+    empty = [p for p in seen.values() if _empty(p)]
+    if not empty:
+        return {"阶段": "不可用", "建议": "不动已有食材、未确认归属或正在使用的锅"}
+    free = _free(obs, own)
+    view = dict(obs, buddy=dict(buddy, inventory=dict(free)), camp_work=dict(work, fixtures=empty))
+    choice = menu(view, tasks)
+    if "可做" in choice:
+        try:
+            target = dict(type="cook_meal", **validate_target(choice["可做"]))
+            if not target_error(target, view):
+                return {"阶段": "空锅", "锅": target["building_id"], "可做": target, "建议": "可安排一锅，等待装料回执"}
+        except (KeyError, TypeError, ValueError):
+            pass
+    return {"阶段": "空锅", "建议": "先核实配方和可调配食材", "还缺": choice.get("还缺", {})}

@@ -1,0 +1,493 @@
+"""Local four-actor camp dispatch. Decisions use one snapshot, execution stays on native boards."""
+import logging
+from uuid import uuid4
+
+from team_capabilities.camp.buddy_camp_pantry import CampPantry, PANTRY_FOODS, allowed_transfer
+from team_capabilities.camp.buddy_camp_projects import CampProjects, project_stock
+from team_capabilities.camp.buddy_camp_steward import CampSteward, _allowed, local_target, needs_rescue, on_duty
+from team_capabilities.runtime.buddy_config import DEFAULT_FORAGER_BLOCKED, DEFAULT_TRANSPLANTER_BLOCKED, DEFAULT_COMBAT_SCOUT_BLOCKED
+from team_capabilities.survival.buddy_evening import spectator, tent_assignments
+from team_capabilities.camp.buddy_foundation import _distance, FINISHED, survival_goal
+from team_capabilities.perception.buddy_household import _counts, team_world, planning_sites
+from team_capabilities.camp.buddy_science_start import ScienceStart
+from team_capabilities.perception.buddy_goal_memory import ScienceMemory, prepare, spends_reserve
+from team_capabilities.camp.buddy_stockpile import supplies_chest, PER_BUDDY
+from team_capabilities.camp.buddy_warehouse import BATCH, CARRY
+from executor.board_contract import validate_plan
+
+
+DEFAULTS = {"buddy1": DEFAULT_FORAGER_BLOCKED, "buddy3": DEFAULT_TRANSPLANTER_BLOCKED,
+            "buddy4": DEFAULT_COMBAT_SCOUT_BLOCKED}
+SLOTS = frozenset(DEFAULTS) | {"buddy2"}
+STORAGE = {"deposit","withdraw"}
+CAMP_PREFIX = "0_camp_"
+SCIENCE, PANTRY, STEWARD, STORE = "一本建设", "营地补给", "营地管理", "余料入箱"
+REST, KITCHEN, GARDEN = "帐篷休息", "营地备餐", "营地农务"
+LOG = logging.getLogger("buddy.game_voice")
+
+
+def _tasks(row):
+    return (row.get("current_task_board") or {}).get("tasks") or ()
+
+
+def _low(task, *, finish_lab=False):
+    target = task.get("target") or {}
+    return (task.get("id","").startswith(("0_snack_", "bulk_")) and not task.get("at")
+            and task.get("title") not in {"首金协作","矿区连采","回收遗物","个人照明","备火把材料","营地照明","肉食支援",
+                                          "护卫备战","核实猎场","外出找猎场","拾取猎获","猎取蛙腿","猎取蛛丝"}
+            and not target.get("pickup_guid") and not target.get("source_prefabs")
+            and not {"goldnugget","rocks"}.intersection(target.get("stop_on_products") or ())
+            and not task.get("depends_on") and not target.get("recipe_id")
+            and (target.get("type") == "explore" or target.get("type") == "inventory"
+                 and (target.get("prefab") in {"cutgrass","twigs","flint","carrot","berries","berries_juicy","seeds","petals"}
+                      or finish_lab and task["id"].startswith("bulk_") and target.get("prefab") in {"log","rocks"})))
+
+
+def _plain_rest(row,live):
+    if len(live) != 1 or (row.get("current_task_board") or {}).get("residence_constraint"):
+        return None
+    t = live[0]
+    if ((t.get("target") or {}).get("type") == "stay" and not t.get("at")
+            and not t.get("depends_on") and not (row.get("interaction") or {}).get("instruction")):
+        return t.get("id") or None
+
+
+def _meal_preview(row,slot):
+    """Allow a single pantry turn during camp idling or a blocked food search."""
+    live=[t for t in _tasks(row) if t.get("status") not in FINISHED]
+    if not live or (row.get("interaction") or {}).get("messages"):
+        return
+    area=(row.get("current_task_board") or {}).get("residence_constraint")
+    if area:
+        home=((row.get("observation") or {}).get("places") or {}).get("home") or {}
+        stays={t.get("id") for t in live if (t.get("target") or {}).get("type")=="stay_home"}
+        if (not area.get("holding") or not stays or set(area.get("task_ids") or ())!=stays
+                or not home.get("id") or area.get("home_id")!=home["id"]):
+            return
+    ids={t.get("id") for t in live}
+    if not all(ids) or any(t.get("at") or t.get("deadline") or t.get("team_depends_on")
+                           or t.get("depends_on_team") or set(t.get("depends_on") or ())-ids for t in live):
+        return
+    for t in live:
+        target=t.get("target") or {}
+        if target.get("type") in ("stay","stay_home"):
+            continue
+        if (t.get("status")!="blocked" or target.get("type") not in ("inventory","eat")
+                or target.get("prefab") not in PANTRY_FOODS | {"seeds","seeds_cooked","acorn"}
+                or target.get("recipe_id") or target.get("pickup_guid")):
+            return
+    hh=row.get("household") or {}
+    members=hh.get("members") or {}
+    me=members.get(slot) or {}
+    if any(j.get("id") not in ids for j in me.get("jobs") or ()):
+        return
+    # Expose only a pantry preview. The live board retains its home constraint.
+    view=dict(row,household=dict(hh,members={**members,slot:dict(me,jobs=[])}),
+              current_task_board=dict(row.get("current_task_board") or {},tasks=[],residence_constraint=None))
+    view=_preview(view,slot)
+    if view:
+        view["_meal_ids"]=ids
+    return view
+
+
+def _preview(row,slot,*,expedition=False):
+    """Ignore only replaceable low-priority local work, never a running native action."""
+    o = row.get("observation") or {}
+    if (not row.get("ready") or row.get("paused") or row.get("active_task_id")
+            or (o.get("action") or {}).get("status")=="running"
+            or (row.get("interaction") or {}).get("instruction") or not spectator(row)
+            or not survival_goal(row) or (o.get("buddy") or {}).get("dead")
+            or row.get("review_reason") in ("return_at_risk","return_deadline_missed")):
+        return None
+    tasks = _tasks(row)
+    live = [t for t in tasks if t.get("status") not in FINISHED]
+    rest = None if expedition else _plain_rest(row,live)
+    # A gap between two pickups does not make the scout idle. Keep routine
+    # camp chores behind a healthy first expedition until the gold comes in.
+    if not expedition and any(t.get("id","").startswith("bulk_") and t.get("status")!="blocked" for t in live):
+        from team_capabilities.expedition.buddy_gather import first_gold_shift,safe_window
+        if first_gold_shift(row) and safe_window(row) and not on_duty(row,slot):
+            return None
+    hh = row.get("household") or {}
+    finish_lab = (not expedition and (hh.get("stock") or {}).get("goldnugget")
+                  and not row.get("_mapped_lab")
+                  and not {"researchlab","researchlab2"}.intersection(hh.get("buildings") or ()))
+    if not rest and not all(_low(t,finish_lab=finish_lab) or not expedition and t.get("id","").startswith(CAMP_PREFIX)
+               and t.get("status")=="blocked" for t in live):
+        return None
+    ids = {t["id"] for t in live}
+    if any(ids.intersection(t.get("depends_on") or ()) for t in tasks):
+        return None
+    members = hh.get("members") or {}
+    me = members.get(slot) or {}
+    if not me.get("verified") or any(j.get("id") not in ids for j in me.get("jobs") or ()):
+        return None
+    view = dict(row, household=dict(hh,members={**members,slot:dict(me,jobs=[])}))
+    if rest:
+        view["_pantry_rest"] = rest
+    view["current_task_board"] = dict(row.get("current_task_board") or {},tasks=[
+        t if t.get("status") in {"done","failed","expired"} else dict(t,status="failed")
+        for t in tasks if t not in live or not _low(t,finish_lab=finish_lab)])
+    return view
+
+
+def expedition_view(row,slot):
+    """Preview one ordinary interruption. A real replacement is atomic on acceptance."""
+    live=[t for t in _tasks(row) if t.get("status") not in FINISHED]
+    if not live:
+        return row
+    if len(live)!=1 or not _low(live[0]):
+        return row
+    o=row.get("observation") or {}
+    b=o.get("buddy") or {}
+    if (b.get("hunger",0)<=.5*b.get("hunger_max",1) or o.get("escape")
+            or b.get("freezing") or b.get("overheating") or not (o.get("world") or {}).get("world_id")):
+        return row
+    view=_preview(row,slot,expedition=True)
+    if not view:
+        return row
+    view["_replace_id"]=live[0]["id"]
+    return view
+
+
+def local_permissions(slot,row,denied):
+    # Standard remote planners cannot address containers. The local deposit/
+    # withdrawal exception is only for the game-certified team bin, not custom roles.
+    farm = (row["observation"].get("farm") or {})
+    if (slot in DEFAULTS and set(denied)==set(DEFAULTS[slot])
+            and farm.get("team_storage") is True and farm.get("shared_supplies") is True
+            and supplies_chest(row["observation"])):
+        return set(denied)-STORAGE
+    return set(denied)
+
+
+def stage_material(row,slot):
+    o = row["observation"]
+    b = o["buddy"]
+    hh = row.get("household") or {}
+    home = (o.get("places") or {}).get("home") or row.get("camp_portal")
+    if (slot=="buddy2" or not (o.get("farm") or {}).get("team_storage") or "storage" not in o.get("capabilities",())
+            or _distance(home,b.get("position"))>8 or hh.get("transfers") or hh.get("alerts",{}).get(slot)
+            or (o.get("world") or {}).get("phase") not in ("day","dusk")
+            or b.get("hunger",0) <= .5*b.get("hunger_max",1) or o.get("escape") or o.get("enemies")
+            or (o.get("perception") or {}).get("hazards")):
+        return
+    chest = supplies_chest(o)
+    if not chest or (chest.get("free_slots") or 0)<=1:
+        return  # leave a free slot for food
+    member = hh["members"][slot]
+    free = _counts(member.get("available")) & _counts(b.get("inventory"))
+    surplus = project_stock(row,free) - _counts(CARRY)
+    for name,n in surplus.most_common():
+        if name not in PER_BUDDY or n<3:
+            continue
+        if (name in {"goldnugget","log","rocks"} and not row.get("_mapped_lab")
+                and not {"researchlab","researchlab2"}.intersection(hh.get("buildings") or ())):
+            continue
+        return dict(type="deposit",prefab=name,count=min(BATCH,n),container_guid=chest["guid"])
+
+
+def duplicate_build(row,target):
+    """Reject new autonomous placements against remembered sites, not player orders."""
+    if (target.get("type")!="structure" or not survival_goal(row)
+            or (row.get("interaction") or {}).get("instruction")):
+        return False
+    kind = target.get("prefab") or target.get("recipe_id")
+    if not kind or kind in ("campfire","coldfire"):
+        return False
+    o = row.get("observation") or {}
+    hh = row.get("household") or {}
+    home = (o.get("places") or {}).get("home") or row.get("camp_portal")
+    if not home or _distance(home,target)>14:
+        return False
+    sites = [v for v in planning_sites(o,hh) if _distance(v,home)<=14 and
+             (v["prefab"]==kind or kind=="researchlab" and v["prefab"]=="researchlab2")]
+    if not sites:
+        return False
+    # Intentional expansion is possible after a fresh check, including scoped bins.
+    if any(v.get("status")=="unconfirmed" for v in sites):
+        return True
+    if kind=="treasurechest":
+        return len(sites)>=2
+    if kind in ("tent","meatrack","cookpot"):
+        size = len(hh.get("members") or {})
+        cap = max(1,size) if kind=="tent" else ({"meatrack":3,"cookpot":2}[kind] if size>=3 else 1)
+        return len(sites)>=cap
+    return any(_distance(v,target)<=target.get("radius",6) for v in sites) or kind in (
+        "researchlab","researchlab2","firepit","coldfirepit","icebox","birdcage")
+
+
+def camp_constraint(row,slot,target):
+    if spends_reserve(row, [target]) or duplicate_build(row,target):
+        return False
+    if not row.get("_camp_team") or not survival_goal(row) or (row.get("interaction") or {}).get("instruction"):
+        return True
+    if target.get("type")=="give_buddy" and target.get("prefab") in PANTRY_FOODS:
+        # Food movement is issued exclusively by the local, same-camp scheduler.
+        return False
+    return not on_duty(row,slot) or needs_rescue(row) or local_target(row,target)
+
+
+class CampDispatch:
+    def __init__(self, journal=None):
+        self.memory = ScienceMemory(journal)
+        self.science = ScienceStart()
+        self.projects = CampProjects()
+        self.steward = CampSteward()
+        self.pantry = CampPantry()
+        self.receivers = set()
+        self.enabled = False
+        self.orders = {}
+        self.views = {}
+        self._recent = {}
+        self._garden_turns = {}
+
+    @staticmethod
+    def _identity(row):
+        obs = row["observation"]
+        return (obs["world"].get("world_id"),obs["buddy"].get("guid"),row.get("intent_version"))
+
+    def accepted(self,slot,row,task,now):
+        """Only accepted boards spend a turn. Inventory still comes from observation."""
+        title = task.get("title")
+        if title=="营地建设":
+            self.projects.shift.accepted(slot,row,task,now)
+            return
+        if title == SCIENCE:
+            self.memory.receipt(slot, task, True, now)
+            return
+        if title not in (GARDEN,KITCHEN):
+            return
+        key = self._identity(row)
+        self._recent[slot,title] = (key,task["target"],now)
+        if title == GARDEN:
+            self._garden_turns[slot] = (key,self._turns(slot,row,now)[-1:] + [now])
+
+    def _turns(self,slot,row,now):
+        key,times = self._garden_turns.get(slot,(None,()))
+        return [t for t in times if 0 <= now-t < 45] if key == self._identity(row) else []
+
+    def _beds(self,rows,limits,busy,cfg,original):
+        from team_capabilities.execution.buddy_forage import first_guard
+        # Keep the live boards of sleepers visible even when they cannot accept a new order.
+        candidates = {s:dict(r,ready=False) if s in busy or "sleep_in_tent" in limits[s] else r
+                      for s,r in rows.items()}
+        seats = tent_assignments(candidates,cfg)
+        orders = {}
+        for slot,r in rows.items():
+            # Forager's fallback and the model must use these same assignments.
+            for member in (original[slot],r):
+                if member.get("household"):
+                    member["household"]["tent_assignments"]=seats
+            if slot not in seats or slot in busy:
+                continue
+            target = first_guard(r,slot,limits[slot])
+            if target and target["type"] == "sleep_in_tent":
+                orders[slot] = target
+        return orders
+
+    def _immediate_crop(self,slot,row,target,now):
+        # Give carried seedlings and ripe crops a short turn before another mining run.
+        if len(self._turns(slot,row,now)) >= 2:
+            return False
+        if slot == "buddy3":
+            return target["type"] in ("deploy","fertilize")
+        if target["type"] != "farm_plot":
+            return False
+        options = (row["observation"].get("farm") or {}).get("options") or ()
+        return any(p.get("id")==target["plot_id"] and p.get("action") in ("farm_pick","farm_gather")
+                   for p in options)
+
+    def plan(self,rows,now,restrictions,busy=(),*,after_science=None,cfg=None):
+        self.orders, self.views, self.receivers = {}, {}, set()
+        self.enabled = set(rows)==SLOTS
+        prepare(rows)
+        for row in rows.values():
+            row.pop("_camp_team",None)
+            row.pop("_camp_slot",None)
+        if not self.enabled:
+            return {}
+        world = team_world(r.get("observation") or {} for r in rows.values())
+        if not world:
+            self.enabled=False
+            return {}
+        occupied = set(busy)
+        self.projects.shift.observe(world,rows,now)
+        bank_busy = False
+        planned = {}
+        limits = {}
+        emergency = any(b.get("hunger_max") and b.get("hunger") is not None
+                        and not b.get("dead") and b["hunger"]<=(.5 if b.get("prefab")=="wathgrithr" else .20)*b["hunger_max"]
+                        for b in (r["observation"].get("buddy") or {} for r in rows.values()))
+        for k,r in rows.items():
+            r["_camp_team"]=True
+            r["_camp_slot"]=k
+            for task in _tasks(r):
+                target=task.get("target") or {}
+                if task.get("status") in FINISHED or task.get("status")=="blocked":
+                    continue
+                if target.get("type") in STORAGE:
+                    bank_busy=True
+                if (target.get("type")=="give_buddy" and task.get("id","").startswith(CAMP_PREFIX)
+                        and not ((r.get("observation") or {}).get("buddy") or {}).get("dead")):
+                    self.receivers.add(target.get("target_buddy_id"))
+            view = _preview(r,k)
+            if not view and emergency:
+                view = _meal_preview(r,k)
+            if view is None:
+                occupied.add(k)
+            else:
+                self.views[k] = view
+            planned[k]=view or r
+            limits[k]=local_permissions(k,r,restrictions.get(k,()))
+            # The standard model restriction remains in force. Only the
+            # local project scheduler may propose one verified charcoal tree.
+            if (k=="buddy3" and view is not None and (cfg or {}).get("controlled_charcoal",True) is True
+                    and set(restrictions.get(k,()))==set(DEFAULTS[k])):
+                view["_local_charcoal"] = True
+        occupied.update(self.receivers)
+        self.science.preferred = self.memory.start(rows, now)
+        self.science.stalled = self.memory.rotation_due()
+        def take(title,targets):
+            nonlocal bank_busy
+            for slot,t in targets.items():
+                if slot in occupied or slot not in self.views or not t:
+                    continue
+                r=self.views[slot]
+                if r.get("_meal_ids"):
+                    if title!=PANTRY or t["type"] not in ("eat","give_buddy","withdraw","move_to"):
+                        continue
+                    if t["type"]=="move_to":
+                        home=(r["observation"].get("places") or {}).get("home") or r.get("camp_portal")
+                        if not home or _distance(t,home)>2:
+                            continue
+                if t["type"]=="ignite_tree":
+                    from team_capabilities.camp.buddy_production_shift import isolated_tree
+                    if title!="营地建设" or not r.get("_local_charcoal") or t!=isolated_tree(r):
+                        continue
+                elif t["type"] in limits[slot]:
+                    continue
+                if r.get("_pantry_rest") and (title != PANTRY or t["type"] not in
+                        {"eat","give_buddy","withdraw","return_home","move_to","inventory","refuel"}):
+                    continue
+                if spends_reserve(r, [t]):
+                    continue
+                if title in (REST,KITCHEN,GARDEN):
+                    if not _allowed(r,t,limits[slot]) or slot=="buddy2" and not local_target(r,t):
+                        continue
+                    last = self._recent.get((slot,title))
+                    if (last and last[:2]==(self._identity(r),t)
+                            and 0 <= now-last[2] < (12 if title==KITCHEN else 3)):
+                        continue
+                if t["type"] in STORAGE:
+                    if bank_busy:
+                        continue
+                    if title==STEWARD and t["type"]=="deposit" and t["prefab"] in self.projects.protected:
+                        continue
+                    if title==PANTRY and not allowed_transfer(t,r,slot):
+                        continue
+                    bank_busy=True
+                if t["type"]=="give_buddy":
+                    dst=t["target_buddy_id"]
+                    if dst in occupied or dst not in self.views:
+                        continue
+                    self.receivers.add(dst)
+                    occupied.add(dst)
+                self.orders[slot]=(title,t)
+                occupied.add(slot)
+
+        def issue(title, make_orders):
+            try:
+                take(title, make_orders())
+                if title==SCIENCE and self.science.waiting in self.views and self.science.waiting not in occupied:
+                    # Reserve only a safe, current rendezvous. Recheck the donor next tick.
+                    self.receivers.add(self.science.waiting)
+                    occupied.add(self.science.waiting)
+            except (ValueError,KeyError,TypeError,ArithmeticError,AttributeError) as exc:
+                LOG.warning("camp dispatch skipped %s %s",title,type(exc).__name__)
+
+        def work(source):
+            return source.orders(planned,now,limits,busy=occupied)
+
+        issue(PANTRY,lambda:work(self.pantry))
+        occupied.update(k for k,v in self.views.items() if v.get("_pantry_rest") or v.get("_meal_ids"))
+        miner=self.views.get("buddy3")
+        if (miner and "buddy3" not in occupied and not needs_rescue(miner)
+                and not (miner.get("interaction") or {}).get("messages")
+                and self.projects.shift.charcoal_stage(miner,now)=="burning"):
+            # The native action already moved away from the flame. Keep
+            # the miner nearby until the first burnt-tree scan or timeout.
+            self.receivers.add("buddy3")
+            occupied.add("buddy3")
+        if any((r["observation"].get("world") or {}).get("phase") in ("dusk","night")
+               for r in planned.values()):
+            issue(REST,lambda:self._beds(planned,limits,occupied,cfg or {"buddies":{}},rows))
+        issue(SCIENCE,lambda:work(self.science))
+        self.memory.record(rows, self.science, self.orders, now)
+        if "buddy2" not in occupied:
+            from team_capabilities.food.buddy_kitchen import idle_meal
+            issue(KITCHEN,lambda:{"buddy2":idle_meal(planned["buddy2"],"buddy2",limits["buddy2"])})
+        if after_science:
+            occupied.update(after_science(set(occupied)))
+
+        # Compute farm proposals once. Short maintenance can precede a long
+        # expedition, but building, making tools and mining must get a turn.
+        later = {}
+        def maintenance():
+            from team_capabilities.food.buddy_agriculture import agriculture_orders
+            immediate = {}
+            for k,t in agriculture_orders(planned,limits,set(occupied)).items():
+                if self._immediate_crop(k,planned[k],t,now):
+                    immediate[k] = t
+                else:
+                    later[k] = t
+            return immediate
+
+        if {"buddy2","buddy3"} - occupied:
+            issue(GARDEN,maintenance)
+        issue("营地建设",lambda:work(self.projects))
+        if later:
+            issue(GARDEN,lambda:later)
+        issue(STEWARD,lambda:work(self.steward))
+        if not bank_busy:
+            for slot in sorted(self.views.keys()-occupied):
+                take(STORE,{slot:stage_material(self.views[slot],slot)})
+                if bank_busy:
+                    break
+        return self.orders
+
+    def board(self,slot,row):
+        title,target=self.orders[slot]
+        if target["type"]=="ignite_tree":
+            from team_capabilities.camp.buddy_production_shift import isolated_tree
+            if (slot!="buddy3" or not self.views[slot].get("_local_charcoal")
+                    or not _preview(row,slot) or isolated_tree(row)!=target):
+                return
+        ids=[t["id"] for t in _tasks(row)
+             if t.get("id","").startswith((CAMP_PREFIX,"0_snack_","bulk_"))]
+        rest = self.views.get(slot,{}).get("_pantry_rest")
+        if rest:
+            current = _preview(row,slot)
+            if title != PANTRY or not current or current.get("_pantry_rest") != rest:
+                return
+            if rest not in ids:
+                ids.append(rest)
+        meal_ids=self.views.get(slot,{}).get("_meal_ids")
+        if meal_ids:
+            current=_meal_preview(row,slot)
+            if title!=PANTRY or not current or current.get("_meal_ids")!=meal_ids:
+                return
+            # Keep the residence timer. The only move permitted here is to camp.
+            ids=sorted(t["id"] for t in _tasks(row) if t.get("id") in meal_ids
+                       and (t.get("target") or {}).get("type")!="stay_home")
+        if any(t.get("id") not in (meal_ids or ()) and set(t.get("depends_on") or ()).intersection(ids) for t in _tasks(row)):
+            return
+        travel=target["type"] in ("move_to","return_home")
+        long_action = travel or target["type"] == "cook_meal"
+        # The native meal executor checks the local snack prefix before roasting.
+        prefix = "0_snack_" if title==PANTRY and target["type"]=="eat" else CAMP_PREFIX
+        task=dict(id=prefix+uuid4().hex[:12],title=title,target=target,priority=1,focus=True,
+                  search_budget_distance=700 if travel else 160,search_budget_seconds=180 if long_action else 55)
+        board=dict(goal=row["interaction"].get("goal") or "自主合作生存",tasks=[task],cancel_task_ids=ids)
+        validate_plan(board,row)
+        return board

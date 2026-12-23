@@ -1,0 +1,171 @@
+"""Speak only accepted reply events, at most one recent line per live actor."""
+from team_capabilities.paths import PROJECT_ROOT
+import asyncio,threading,time,re
+from collections import OrderedDict
+from pathlib import Path
+import logging
+from logging.handlers import RotatingFileHandler
+from team_capabilities.voice import fish_cloud as cloud
+from team_capabilities.runtime.buddy_config import buddy_names
+from team_capabilities.voice.buddy_exchange import table
+SLOTS = buddy_names()
+log=logging.getLogger('buddy.game_voice')
+def setup_log():
+    # Auto-start discards console output. Never log credentials or utterances.
+    if log.handlers:return
+    try:
+        folder=PROJECT_ROOT/'Fern-DST'/'logs'
+        folder.mkdir(parents=True,exist_ok=True)
+        handler=RotatingFileHandler(folder/'game_voice.log',maxBytes=262144,backupCount=1,encoding='utf8')
+        handler.setFormatter(logging.Formatter('%(asctime)s %(message)s'))
+        log.addHandler(handler);log.setLevel(logging.INFO);log.propagate=False
+        log.info('started slots=%s',','.join(SLOTS))
+    except OSError:pass
+
+def accepted(result):
+    return (isinstance(result,dict) and result.get('accepted',True) and result.get('queued',True)
+            and result.get('ok',True) and not result.get('error'))
+def identities(snapshot):
+    if snapshot.get('paused'):return {}
+    ids={}
+    for k,row in (snapshot.get('members') or {}).items():
+        obs=row.get('observation') or {}
+        if k not in SLOTS or row.get('is_self') or obs.get('is_self'):return {}
+        if not (row.get('interaction') or {}).get('enabled') or (obs.get('buddy') or {}).get('dead'):continue
+        world=(obs.get('world') or {}).get('world_id') or snapshot.get('session_id')
+        if row.get('intent_version'):ids[k]=(world,row['intent_version'])
+    return ids
+def line(raw):
+    s=' '.join(str(raw or '').split())
+    if not s or re.search(r'https?://|sk-[\w-]{8}|[\w.]+@[\w.]+\.|[a-zA-Z0-9_-]{32,}',s,re.I):return ''
+    if len(s)>60:s=re.split(r'(?<=[。！？])',s)[0][:60]
+    return s
+def interrupt():
+    active=live
+    if active:
+        with active.cv:
+            active.pending.clear()
+            for k in SLOTS:active.generation[k]+=1
+live=None
+class Speech:
+    def __init__(self):
+        self.cv=threading.Condition();self.gate=threading.Lock()
+        self.rows={};self.generation={k:0 for k in SLOTS}
+        self.pending=OrderedDict();self.last={};self.closed=False;self.seen=0
+    def state(self,data):
+        rows=identities(data)
+        with self.cv:
+            for k in SLOTS:
+                if self.rows.get(k)!=rows.get(k):
+                    self.pending.pop(k,None);self.last.pop(k,None);self.generation[k]+=1
+            self.rows=rows;self.seen=time.monotonic()
+    def push(self,k,raw):
+        s=line(raw)
+        with self.cv:
+            now=time.monotonic()
+            if self.closed or k not in self.rows or not s:return
+            old,when=self.last.get(k,('',0))
+            if old==s and now-when<15:return
+            self.last[k]=(s,now);self.generation[k]+=1
+            self.pending[k]=(k,s,now,self.generation[k])
+            self.cv.notify_all()
+    def valid(self,k,n):
+        return not self.closed and k in self.rows and self.generation[k]==n and time.monotonic()-self.seen<4
+    def run(self,slot):
+        while True:
+            with self.cv:
+                self.cv.wait_for(lambda:self.closed or slot in self.pending)
+                if self.closed:return
+                k,s,stamp,n=self.pending.pop(slot)
+            if not self.valid(k,n) or time.monotonic()-stamp>3.5:
+                log.info('expired %s',k)
+                print('千问语音',SLOTS[k],'已失效，跳过',flush=True)
+                continue
+            try:
+                v=cloud.selected(k)
+                ok=asyncio.run(cloud.play(s,v,valid=lambda:self.valid(k,n),gate=self.gate,max_wait=7.8-(time.monotonic()-stamp)))
+                log.info('%s %s voice=%s elapsed=%.2f','played' if ok else 'cancelled',k,v,time.monotonic()-stamp)
+                print('千问语音',SLOTS[k],v,'已播放' if ok else '过期或取消',flush=True)
+            except Exception as e:
+                log.info('audio_failed %s %s',k,type(e).__name__)
+                print('千问语音仅显示文字',type(e).__name__,flush=True)
+    def stop(self):
+        with self.cv:
+            self.closed=True;self.pending.clear();self.cv.notify_all()
+def install():
+    from mcp_agent import planning_client as pc
+    pc.PlanningClient = with_speech(pc.PlanningClient)
+
+def with_speech(base):
+    if getattr(base,'cloud_audio',False):return base
+    class Spoken(base):
+        cloud_audio=True
+        def __init__(self,*a,**kw):
+            super().__init__(*a,**kw)
+            setup_log()
+            from team_capabilities.voice import team_feed
+            team_feed.launch()
+            global live
+            self.audio=live=Speech()
+            self.next_voice_status=0
+            for slot in SLOTS:threading.Thread(target=self.audio.run,args=(slot,),daemon=True).start()
+        async def local_exchange(self):
+            # Local boards often run for minutes without a model call. A chat
+            # reply is version checked and never submits/replaces a task.
+            if self.pending or not getattr(self,'local_routines',False):return
+            if getattr(getattr(self,'ptt',None),'busy',None) and self.ptt.busy.is_set():return
+            rows=self.speech_rows
+            if time.monotonic()>=self.next_voice_status:
+                self.next_voice_status=time.monotonic()+30
+                log.info('state active=%s audio=%s available=%s pair=%s',table.active,','.join(self.audio.rows),','.join(sorted(table.available)),table.local_active)
+            turn=table.local_turn(rows)
+            if not turn:return
+            k,text,follow=turn
+            if k not in self.audio.rows:return
+            result=await self.rpc('send_planning_reply',buddy_id=k,version=rows[k]['version'],
+                                  text=text,_local_turn=True)
+            if accepted(result):table.sent_local(k,follow)
+            else:table.retry_at=time.monotonic()+5
+
+        async def cycle(self):
+            self.speech_rows={}
+            await super().cycle()
+            try:
+                if self.speech_rows:await self.local_exchange()
+            except Exception as exc:
+                table.retry_at=time.monotonic()+5
+                log.info('local_deferred %s',type(exc).__name__)
+
+        async def rpc(self,name,**kw):
+            local=kw.pop('_local_turn',False)
+            if name=='send_planning_reply':
+                k=kw.get('buddy_id')
+                row=getattr(self,'speech_rows',{}).get(k) or {}
+                direct=not local and (not row or row.get('interaction',{}).get('mode')!='autonomous'
+                    or self.new_intent(k,row) or kw.get('outcome')=='completed')
+                if not local and not direct and not table.allow(k,line(kw.get('text')),kw.get('outcome')):
+                    print('自主执行，略过日常对白',SLOTS.get(k),flush=True)
+                    return {'accepted':False,'quiet':True}
+            try:data=await super().rpc(name,**kw)
+            except Exception:
+                if name=='get_planning_state':self.audio.state({});table.update({})
+                raise
+            if name=='get_planning_state':
+                self.speech_rows=data.get("members") or {}
+                self.audio.state(data);table.update(data)
+                spoken=data.pop('_spoken_room',None)
+                if spoken:table.player(*spoken)
+            if getattr(getattr(self,'ptt',None),'busy',None) and self.ptt.busy.is_set():return data
+            if name=='send_planning_reply' and accepted(data):
+                k=kw.get('buddy_id')
+                text=line(kw.get('text'))
+                table.said(k,text,direct,kw.get('outcome'))
+                from team_capabilities.observability.dialogue import remember, file_for
+                remember(file_for(getattr(self.context,'world_id',None)),SLOTS[k]+'说，'+text)
+                log.info('queued %s source=%s',k,'local' if local else 'planner')
+                self.audio.push(k,text)
+            return data
+        def close(self):
+            self.audio.stop()
+            return super().close()
+    return Spoken

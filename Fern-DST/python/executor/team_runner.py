@@ -1,0 +1,1547 @@
+"""Deterministic multi-actor Task Executor runtime running inside the server process."""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import math
+import shutil
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+from common.paths import DATA_DIR
+from common.task_board import format_board
+from common.task_timing import number
+from common.thermal import seasonal_gear_equip
+from executor.board_contract import recent_exchanges, validate_reply, validate_team_plan
+from executor.companion_tasks import RETURN_ALERTS, CompanionTasks, capabilities, collection_prefab
+from executor.priority_board import idle_review_marker, idle_review_reason
+from executor.world_graph import WorldGraph
+from transport.metrics import TransportRecorder
+
+AUTONOMY_REVIEW_SECONDS = 30
+THERMAL_ALERTS = {"thermal_emergency_freezing", "thermal_emergency_overheating", "thermal_emergency_wet"}
+URGENT_EXTERNAL_ALERTS = set(RETURN_ALERTS.values()) | THERMAL_ALERTS
+
+
+def seasonal_alert_reason(observed, board=None):
+    """Detect acute freezing, overheating, or unequipped wet-rain hazard not already covered by thermal_comfort."""
+    if "thermal" not in capabilities(observed or {}):
+        return None
+    for task in ((board or {}).get("tasks") or []):
+        if ((task.get("target") or {}).get("type") == "thermal_comfort"
+                and task.get("status") not in {"done", "failed", "expired"}):
+            return None
+    buddy = (observed or {}).get("buddy") or {}
+    world = (observed or {}).get("world") or {}
+    temp = buddy.get("temperature")
+    moisture = buddy.get("moisture")
+    if buddy.get("freezing") or (number(temp) and temp <= 8.0):
+        return "thermal_emergency_freezing"
+    if buddy.get("overheating") or (number(temp) and temp >= 62.0):
+        return "thermal_emergency_overheating"
+    if (world.get("israining") and number(moisture) and moisture >= 35.0
+            and seasonal_gear_equip(observed, "rain") is not None):
+        return "thermal_emergency_wet"
+    return None
+
+
+class DirectBridgeClient:
+    """In-process adapter invoking CompanionTeamBridge directly without MCP routing."""
+
+    def __init__(self, bridge):
+        self.bridge = bridge
+
+    async def call_tool(self, name, arguments):
+        args = arguments or {}
+        buddy_id = args.get("buddy_id")
+        try:
+            if name == "buddy_observe":
+                data = self.bridge.observe() if buddy_id is None else self.bridge.member_call("observe", buddy_id)
+            elif name == "buddy_action":
+                data = self.bridge.member_call("action", buddy_id, args["op"], args["observation_id"], args.get("args"))
+            elif name == "buddy_result":
+                data = self.bridge.member_call("result", buddy_id, args["action_id"])
+            elif name == "buddy_reply":
+                data = self.bridge.member_call(
+                    "reply", buddy_id, args["text"], args["revision"], args["message_id"],
+                    args.get("finish", False), args.get("dialogue_revision"), args.get("keep_mode", False),
+                )
+            else:
+                raise ValueError(f"Unsupported direct bridge tool: {name}")
+            return SimpleNamespace(is_error=False, structured_content=data, content=[])
+        except ValueError as exc:
+            return SimpleNamespace(is_error=True, structured_content=None, content=[SimpleNamespace(text=str(exc))])
+
+
+class CycleDiagnostics:
+    """Bound repeated connection errors during game pause; report recovery and counts."""
+
+    def __init__(self, agent, *, clock=time.monotonic):
+        self.agent, self.clock = agent, clock
+        self.key = None
+        self.started = 0.0
+        self.last_report = 0.0
+        self.count = 0
+        self.suppressed = 0
+
+    def error(self, exc):
+        now = self.clock()
+        key = (type(exc).__name__, str(exc)[:250])
+        if key != self.key:
+            self.recovered()
+            self.key = key
+            self.started = now
+            self.last_report = -math.inf
+            self.count = 0
+        self.count += 1
+        if "disconnected/stale" in key[1] and now - self.last_report < 30:
+            self.suppressed += 1
+            return
+        print(f"companion_cycle_error type={key[0]} detail={key[1]} repeats={self.count}")
+        if self.agent:
+            self.agent.trace("cycle_error", kind=key[0], detail=key[1], repeats=self.count, suppressed=self.suppressed)
+        self.last_report = now
+        self.suppressed = 0
+
+    def recovered(self):
+        if self.key is not None and self.agent:
+            self.agent.trace("cycle_error_end", kind=self.key[0], detail=self.key[1],
+                             duration_seconds=round(self.clock() - self.started, 2), repeats=self.count, suppressed=self.suppressed)
+        self.key = None
+        self.suppressed = 0
+
+
+def disposable_survival_board(control, observed, board):
+    """Lost inventory and old search paths are no longer valid after a death."""
+    if (not board or not control.get("enabled") or control.get("mode")!="autonomous"
+            or not any(k in (control.get("goal") or "") for k in ("生存","过冬","建家","survive"))
+            or control.get("instruction") or control.get("messages") or observed.get("is_self")
+            or not (observed.get("buddy") or {}).get("dead") or board.get("residence_constraint")):
+        return False
+    tasks=board.get("tasks") or []
+    return bool(tasks) and all(
+        not (t.get("at") or t.get("deadline") or t.get("team_depends_on") or t.get("depends_on_team"))
+        and (t.get("target") or {}).get("type") in {
+            "explore","inventory","eat","heal","equip","unequip","hunger_ratio","health_ratio",
+            "thermal_comfort","return_owner","return_home","move_to","stay","follow"}
+        for t in tasks)
+
+
+def supply_route_blocked(control, observed, task, record, action, now):
+    """Three consecutive interruptions on one optional route warrant a new plan."""
+    if record is None:return False
+    previous=record.pop("recent_route_threats",())
+    if (not task or action.get("status")!="interrupted" or action.get("reason")!="enemy_targeting"
+            or not control.get("enabled") or control.get("mode")!="autonomous"
+            or control.get("messages") or control.get("instruction") or observed.get("is_self")
+            or not any(k in (control.get("goal") or "") for k in ("生存","过冬","建家","survive"))
+            or any(task.get(k) for k in ("at","deadline","depends_on","team_depends_on","depends_on_team"))
+            or (task.get("target") or {}).get("type") not in ("inventory","explore","move_to","visit_building")):
+        return False
+    recent=[t for t in previous if 0<=now-t<=30]
+    if len(recent)>=2:return True
+    record["recent_route_threats"]=[*recent,now]
+    return False
+
+
+def exposed_resources(o):
+    """Block only the segment into a known hazard, not safe routes out of it."""
+    start = (o.get("buddy") or {}).get("position") or {}
+    if not all(number(start.get(k)) for k in ("x","z")):
+        return set()
+    x,z = start["x"],start["z"]
+    hazards = [h for h in (o.get("perception") or {}).get("hazards") or ()
+               if h.get("kind") in ("hostile","fire") and h.get("prefab") != "abigail"
+               and number(h.get("x")) and number(h.get("z"))]
+    blocked = set()
+    for row in [*(o.get("nearby") or ()), *(o.get("work_targets") or ())]:
+        if not row.get("guid") or not number(row.get("x")) or not number(row.get("z")):
+            continue
+        dx,dz = row["x"]-x,row["z"]-z
+        for h in hazards:
+            hx,hz = h["x"]-x,h["z"]-z
+            dot = hx*dx+hz*dz
+            if dot <= 0 and math.hypot(hx-dx,hz-dz) > (h.get("radius") or 8):
+                continue
+            f = min(1,max(0,dot/max(.001,dx*dx+dz*dz)))
+            if math.hypot(hx-f*dx,hz-f*dz) <= (h.get("radius") or 8):
+                blocked.add(row["guid"])
+                break
+    return blocked
+
+
+ORE_ORDER = ("goldnugget","rocks","flint","nitre","ice")
+
+
+def nearby_loot(o, sweep):
+    b = o.get("buddy") or {}
+    if (o.get("escape") or b.get("dead") or b.get("freezing") or b.get("overheating")
+            or (o.get("world") or {}).get("phase") == "night"
+            or "collect" not in (o.get("capabilities") or ()) or (b.get("health") or 0)<20):
+        return
+    inv = b.get("inventory") or {}
+    if sweep:
+        if (b.get("hunger") or 0)<12 or sweep["until"]<time.monotonic() or sweep["left"]<=0:
+            return
+        products = ("log",) if sweep.get("work")=="CHOP" else ORE_ORDER
+    elif b.get("prefab")=="wendy" and (b.get("hunger") or 0)>12:
+        products = ("froglegs","drumstick","smallmeat","meat","silk","spidergland","monstermeat")
+        if (not inv.get("abigail_flower") and not o.get("sister_summoned")
+                and not o.get("sister_ready") and not o.get("sister_active")):
+            products=("abigail_flower",)+products
+    elif b.get("prefab")=="wathgrithr":
+        products = ("meat","smallmeat","froglegs","drumstick","drumstick_cooked")
+    else:
+        return
+    blocked = exposed_resources(o)
+    choices = []
+    for r in o.get("nearby") or ():
+        product,guid = r.get("product"),r.get("guid")
+        if (r.get("kind")!="pickup" or product not in products or not guid or guid in blocked
+                or not number(r.get("distance")) or r["distance"]>(9 if sweep else 14) or r.get("can_take") is False):
+            continue
+        if sweep and (guid in sweep["seen"] or not number(r.get("x")) or not number(r.get("z"))
+                or math.hypot(sweep["x"]-r["x"],sweep["z"]-r["z"])>5):
+            continue
+        choices.append((products.index(product),r["distance"],guid))
+    if choices:
+        return min(choices)[2]
+
+
+TRAIL_ORES = {"goldnugget": 1, "rocks": 6}
+
+
+def _loose_ore(row, pos):
+    """Require a fresh, unowned ground stack within the native pickup scan."""
+    guid = row.get("guid")
+    return (row.get("kind") == "pickup" and row.get("can_take") is True
+            and row.get("prefab") == row.get("product") and type(guid) is int and guid > 0
+            and not any(row.get(k) for k in ("container_guid", "owner", "owner_guid", "private", "reserved"))
+            and number(row.get("distance")) and 0 <= row["distance"] <= 15
+            and all(number(point.get(k)) for point in (pos, row) for k in ("x", "z"))
+            and math.hypot(pos["x"]-row["x"], pos["z"]-row["z"]) <= 15.1)
+
+
+def idle_leg(o, slot, previous, *, search=None):
+    """Last resort after a finished local board failed to hand off to another job."""
+    b=o.get("buddy") or {}
+    w=o.get("world") or {}
+    pos=b.get("position") or {}
+    caps=set(o.get("capabilities") or ())
+    if (not o.get("bound") or b.get("dead") or o.get("escape") or o.get("is_self")
+            or b.get("freezing") or b.get("overheating") or w.get("phase") not in ("day","dusk")
+            or w.get("seconds_until_next_phase",0)<(50 if w.get("phase")=="dusk" else 12)
+            or not all(number(pos.get(k)) for k in ("x","z"))
+            or not number(b.get("hunger")) or not b.get("hunger_max")
+            or any(e.get("targeting_buddy") for e in o.get("enemies") or ())):return
+    bag=b.get("inventory") or {}
+    hungry=b["hunger"]<=.5*b["hunger_max"]
+    # Management and trips with a real destination are dispatched above this
+    # fallback. A completed board must not send the steward off on a random leg.
+    if (slot=="buddy2" and b.get("prefab") in ("wilson","wickerbottom")
+            and ((o.get("places") or {}).get("home") or o.get("host_manager"))
+            and number(w.get("day")) and (w["day"]>=4 or w["day"]==3 and w["phase"]=="dusk")
+            and b["hunger"]>.25*b["hunger_max"]):
+        return
+    guard=b.get("prefab")=="wathgrithr"
+    food=["smallmeat","froglegs","meat","drumstick"] if guard else ["berries","berries_juicy","carrot"]
+    # trail_stop already checked gold and stones, including per-stack cooldowns.
+    targets=food[:] if hungry else ["flint","log","cutgrass","twigs"]
+    if hungry and not guard and b["hunger"]<=.20*b["hunger_max"]:targets.append("seeds")
+    if not bag.get("torch") and not hungry:targets=["cutgrass","twigs"]+targets[:2]
+    cap={"log":20,"cutgrass":40,"twigs":40,"flint":16}
+    targets=[p for p in dict.fromkeys(targets) if bag.get(p,0)<cap.get(p,4)]
+    hazards=list((o.get("perception") or {}).get("hazards") or ())
+    hazards.extend(dict(e,kind="hostile",radius=10) for e in o.get("enemies") or () if e.get("hostile"))
+    points=[dict(p,guid="point:"+str(p["id"])) for p in (o.get("perception") or {}).get("points") or ()
+            if p.get("id") and number(p.get("x")) and number(p.get("z"))]
+    vision=dict(o,perception={"hazards":hazards},work_targets=points)
+    blocked=exposed_resources(vision) | set(o.get("_team_claimed_guids") or ())
+    if "collect" in caps and (len(b.get("items") or [])<14):
+        near=[(targets.index(v["product"]),v["distance"],v["guid"]) for v in o.get("nearby") or ()
+              if v.get("product") in targets and v.get("guid") and v["guid"] not in blocked
+              and v.get("kind") in ("pick","pickup") and v.get("can_take") is not False
+              and all(number(v.get(k)) for k in ("x","z","distance")) and 0<=v["distance"]<=12]
+        if near:return "collect",{"target_guid":min(near)[2]}
+    if "search" not in caps or (search and search.retry_deferred("@idle_supply")):return
+    dx,dz={"buddy1":(1,0),"buddy2":(0,1),"buddy3":(-1,0),"buddy4":(0,-1)}.get(slot,(0,0))
+    best=None
+    for p in points:
+        x,z=p["x"]-pos["x"],p["z"]-pos["z"]
+        dist=math.hypot(x,z)
+        if not 5<=dist<=20 or p["guid"] in blocked or (search and search.point_paused(p)):continue
+        fresh=min([math.hypot(p["x"]-a,p["z"]-c) for a,c in previous]+[20])
+        score=fresh+dist+.45*(x*dx+z*dz)
+        if best is None or score>best[0]:best=score,p
+    if best:
+        p=best[1]
+        return "search",dict(point_id=p["id"],x=p["x"],z=p["z"],products=[],timeout_seconds=6)
+
+
+def _trail_clear(o):
+    b=o.get("buddy") or {}
+    w=o.get("world") or {}
+    return not (not o.get("bound") or b.get("dead") or o.get("is_self") or o.get("escape")
+            or b.get("freezing") or b.get("overheating") or w.get("phase") not in ("day","dusk","night")
+            or not number(b.get("hunger")) or not number(b.get("hunger_max")) or b["hunger_max"]<=0
+            or any(e.get("targeting_buddy") or (e.get("hostile") and (e.get("distance") or 0)<10)
+                   for e in o.get("enemies") or ()))
+
+
+def _trail_ores(o, tasks):
+    """Only opportunistic stops. Leave explicit pickups and deadlines to the board."""
+    if not tasks or not _trail_clear(o) or "collect" not in (o.get("capabilities") or ()):
+        return ()
+    b, w = o["buddy"], o["world"]
+    bag = b.get("inventory") or {}
+    left = w.get("seconds_until_next_phase")
+    light = any(i.get("usable") and i.get("prefab") in ("torch","lantern","minerhat","lighter","molehat")
+                for i in o.get("equipment") or ())
+    if (b["hunger"] <= .50*b["hunger_max"] or not number(b.get("health")) or b["health"] < 40
+            or (number(b.get("sanity")) and b["sanity"] <= .35*(b.get("sanity_max") or 0))
+            or w["phase"] == "night" or not number(left) or left < 15
+            or (w["phase"] == "dusk" and (left < 50 or not light))
+            or not all(number((b.get("position") or {}).get(k)) for k in ("x","z"))):
+        return ()
+    live = [t for t in tasks if t.get("status") not in ("done","expired","failed","cancelled")]
+    avoid = set(o.get("_team_claimed_products") or ())
+    for t in live or tasks:
+        target = t.get("target") or {}
+        if (not t.get("id","").startswith(("bulk_","0_snack_"))
+                or target.get("type") not in ("inventory","explore","move_to")
+                or target.get("recipe_id") or target.get("pickup_guid")
+                or any(t.get(k) for k in ("at","deadline","depends_on","team_depends_on","depends_on_team"))
+                or t.get("title") in ("个人照明","营地照明","就近取暖","回收遗物")
+                or (t.get("title") == "备火把材料" and not light)):
+            return ()
+        if live:
+            if target.get("prefab") == "goldnugget":
+                return ()
+            avoid.add(target.get("prefab"))
+    slots = max(len(b.get("items") or ()),len(bag))
+    return tuple(p for p,cap in TRAIL_ORES.items() if p not in avoid
+                 and bag.get(p,0) < cap and (bag.get(p) or slots < 14))
+
+
+def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
+    """One native action between route legs. Never start a second board."""
+    if not _trail_clear(o):
+        return
+    b,w=o["buddy"],o["world"]
+    caps=set(o.get("capabilities") or ())
+    live=[t for t in tasks if t.get("status") not in ("done","expired","failed","cancelled")]
+    # Take one observed meal between legs without replacing the route.
+    starving=b["hunger"]<=.05*b["hunger_max"]
+    rescue=(b["hunger"]<=.2*b["hunger_max"] and all(
+        (t.get("target") or {}).get("type") in ("move_to","explore","stay","stay_home","return_home")
+        or (t.get("status")=="blocked" and (t.get("target") or {}).get("type") in ("eat","inventory")
+            and (t.get("target") or {}).get("prefab") in ("seeds","berries","berries_juicy","carrot","acorn"))
+        for t in live))
+    recovering=(number(b.get("sanity")) and number(b.get("sanity_max")) and b["sanity_max"]>0
+                and b["sanity"]<=.65*b["sanity_max"])
+    distressed=(recovering and b["sanity"]<=.45*b["sanity_max"]
+                and not (o.get("perception") or {}).get("hazards"))
+    detour=distressed and all((t.get("target") or {}).get("type") in ("explore","move_to")
+                              and not t.get("at") for t in live)
+    if not rescue and not detour and any(not t.get("id","").startswith(("0_snack_","bulk_")) or
+           (t.get("target") or {}).get("type") not in ("explore","inventory","move_to")
+           or (t.get("target") or {}).get("recipe_id") or t.get("at") for t in live):
+        return
+    bag=b.get("inventory") or {}
+    foods=o.get("foods") or []
+    ratio=b["hunger"]/b["hunger_max"]
+    def edible(f):
+        return (not f.get("container_guid") and bag.get(f.get("prefab"),0)>0
+                and f.get("count",1)>0 and not f.get("spoiled") and not f.get("stale")
+                and f.get("health_delta",-1)>=0 and f.get("hunger_delta",0)>0)
+    if ratio<=.20 and "eat" in caps:
+        raw={"smallmeat","meat","drumstick","froglegs"}
+        choices=[]
+        for f in foods:
+            p=f.get("prefab")
+            if (not p or not edible(f) or "monster" in p or p.endswith("_seeds")
+                    or p in ("seeds","seeds_cooked") and ratio>.15):continue
+            if p in raw:
+                if (not starving and (b.get("prefab")!="wathgrithr" or ratio>.10)
+                        or f.get("sanity_delta",-100)<-10):continue
+            elif f.get("sanity_delta",-1)<0:continue
+            choices.append((p in raw or p in ("seeds","seeds_cooked"),-f["hunger_delta"],p))
+        if choices:return "eat",min(choices)[2]
+    if ores is None:
+        ores = _trail_ores(o,tasks)
+    if ores:
+        hazards = list((o.get("perception") or {}).get("hazards") or ())
+        hazards.extend(dict(e,kind="hostile",radius=10) for e in o.get("enemies") or () if e.get("hostile"))
+        blocked = exposed_resources(dict(o,perception={"hazards":hazards})) | set(o.get("_team_claimed_guids") or ())
+        choices = [(ores.index(r["product"]),r["distance"],r["guid"]) for r in o.get("nearby") or ()
+                   if r.get("product") in ores and _loose_ore(r,b["position"])
+                   and r["guid"] not in blocked and r["guid"] not in ore_skip]
+        if choices:
+            return "collect",min(choices)[2]
+    if (not recovering and (slot!="buddy2" or b.get("prefab")!="wilson") or w.get("phase")=="night"
+            or (w.get("seconds_until_next_phase") or 0)<25 or ratio<=(.30 if distressed else .50)
+            or not number(b.get("health")) or b["health"]<35 or (not tasks and not distressed)
+            or (o.get("perception") or {}).get("hazards")
+            or any(t.get("deadline") or (t.get("target") or {}).get("pickup_guid")
+                   or (t.get("target") or {}).get("prefab")=="petals"
+                   or t.get("title") in ("个人照明","营地照明","就近取暖","回收遗物","备火把材料") for t in live)):
+        return
+    if not detour and not any(t.get("id","").startswith(("0_snack_","bulk_")) and
+               (t.get("target") or {}).get("type") in ("inventory","explore","move_to") for t in tasks):return
+    hp=b.get("health_cap") or b.get("health_max") or b["health"]
+    hurt=hp-b["health"]>=1
+    # A native craft consumes petals. Wait for a new snapshot before equipping
+    # the actual item, and never remove head armour, light or weather gear.
+    gear=o.get("equipment") or ()
+    if (recovering and "equip" in caps and not any(
+            g.get("equipped") and g.get("slot")=="head" for g in gear)):
+        hat=next((g for g in gear if g.get("prefab")=="flowerhat"),None)
+        if hat and hat.get("usable") and not hat.get("equipped") and hat.get("guid"):
+            return "equip",hat["guid"]
+        recipe=(o.get("recipes") or {}).get("flowerhat") or {}
+        if (not hat and not bag.get("flowerhat") and bag.get("petals",0)>=12
+                and "craft" in caps and recipe.get("product")=="flowerhat"
+                and recipe.get("supported") and recipe.get("ready") and not recipe.get("placement")
+                and (bag["petals"]==12 or max(len(b.get("items") or ()),len(bag))<14)):
+            return "craft","flowerhat"
+    if not recovering and hurt and bag.get("petals") and "eat" in caps:
+        stacks=[f for f in foods if f.get("prefab")=="petals"]
+        if stacks and all(f.get("health_delta",0)>0 and f.get("sanity_delta",-1)>=0 and not f.get("container_guid") for f in stacks):
+            return "eat","petals"
+    low_san=number(b.get("sanity")) and (b.get("sanity_max") or 0)-b["sanity"]>=5
+    if ("collect" not in caps or not (low_san or hurt) or bag.get("petals",0)>=(40 if distressed else 12 if recovering else 3)
+            or (not bag.get("petals") and max(len(b.get("items") or []),len(bag))>=13)):return
+    blocked=exposed_resources(o) | set(o.get("_team_claimed_guids") or ())
+    flowers=[(e["distance"],e["guid"]) for e in o.get("nearby") or ()
+             if e.get("kind")=="pick" and e.get("prefab")=="flower" and e.get("product")=="petals"
+             and e.get("guid") and e["guid"] not in blocked and e.get("can_take") is not False
+             and number(e.get("distance")) and 0<=e["distance"]<=(8 if distressed else 3.5)]
+    if flowers:return "collect",min(flowers)[1]
+
+
+class ActorRunner:
+    def __init__(self, client, planner, *, execute=False, log_path=None, buddy_id=None, external_board=False,
+                 world_graph=None, team_completed_provider=None, team_positions_provider=None):
+        self.client, self.planner, self.execute = client, planner, execute
+        self.buddy_id = buddy_id
+        self.pending_work = self.sweep = None
+        self.loot_retry = self.trail_retry = 0
+        self.ore_retry = {}
+        self.idle_since=None
+        self.idle_points=[]
+        self.external_board = external_board
+        self.world_graph = world_graph
+        self.team_completed_provider = team_completed_provider
+        self.team_positions_provider = team_positions_provider
+        self.external_review_reason = None
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="companion-ds")
+        self.future = None
+        self.cancel = None
+        self.basis = None
+        self.dialogue_revision = None
+        self.plan = self.previous = None
+        self.tasks = CompanionTasks(
+            clock=lambda: self.task_time(), graph=self.world_graph,
+            team_completed_provider=self.team_completed_provider,
+            team_positions_provider=self.team_positions_provider,
+        )
+        self.observed = None
+        self.sampled_at = None
+        self.idle_marker = None
+        self.history = []
+        self.active = None
+        self.reason = "player_message"
+        self.pending_context = None
+        self.failures = 0
+        self.planning_unavailable = False
+        self.retry_at = 0.0
+        self.finished_basis = None
+        self.reviews = 0
+        self.waiting_at = None
+        self.waiting_position = None
+        self.events = TransportRecorder(log_path)
+        self.last_failure = ("action", "unknown")
+        self.observation_marker = None
+        self.prerequisite_replans = 0
+        self.storage_wait_marker = None
+        self.stay_ack = None
+        self.thermal_alert_sent = None
+        if hasattr(planner, "set_error_handler"):
+            planner.set_error_handler(lambda stage, detail: self.trace("planning_detail", stage=stage, detail=detail))
+        if hasattr(planner, "set_query_handler"):
+            loop = asyncio.get_running_loop()
+
+            def query(args, context, cancel):
+                future = asyncio.run_coroutine_threadsafe(self.rpc(
+                    "buddy_recipes", **args,
+                    revision=context["interaction"]["revision"], binding_token=context["observation"]["token"],
+                ), loop)
+                try:
+                    for _ in range(100):
+                        if cancel.is_set():
+                            raise RuntimeError("Planning superseded by newer player intent")
+                        try:
+                            return future.result(timeout=.1)
+                        except FutureTimeout:
+                            continue
+                    raise RuntimeError("Companion recipe query timed out")
+                finally:
+                    if not future.done():
+                        future.cancel()
+
+            planner.set_query_handler(query)
+
+    def trace(self, event, **fields):
+        self.events.write({"timestamp_utc": datetime.now(timezone.utc).isoformat(), "event": event,
+                           "revision": self.basis[2] if self.basis else None,
+                           **({"buddy_id": self.buddy_id} if self.buddy_id else {}), **fields})
+
+    def failed(self, kind, reason):
+        self.failures += 1
+        self.last_failure = (kind, reason)
+        self.trace("failure", kind=kind, reason=reason, count=self.failures)
+
+    async def rpc(self, name, **args):
+        result = await self.client.call_tool(name, args)
+        if result.is_error:
+            raise RuntimeError("; ".join(getattr(block, "text", "") for block in result.content)[:300])
+        if not isinstance(result.structured_content, dict):
+            raise RuntimeError("Companion tool returned no structured result")
+        return result.structured_content
+
+    def task_time(self):
+        return self.sampled_at if self.sampled_at is not None else time.monotonic()
+
+    def holding_stay(self, task, op, observed, control):
+        """Keep polling observations, but don't resend a confirmed autonomous stop."""
+        # A scheduled or dependent stop is only acknowledged for this exact
+        # task record, after its trigger. Never borrow a prior board's stop.
+        records = getattr(getattr(getattr(self, "tasks", None), "goals", None), "records", {})
+        record = records.get(task["id"]) if task else None
+        if (op != "stay" or not task or task["target"]["type"] != "stay"
+                or not self.external_board or control.get("mode") != "autonomous"
+                or control.get("instruction")
+                or ((task.get("at") or task.get("depends_on")) and
+                    (not record or record.get("confirmed_stop") != self.stay_ack))
+                or not self.stay_ack or task["id"] != self.stay_ack[0]):
+            self.stay_ack = None
+            return False
+        age = self.task_time() - self.stay_ack[1]
+        if age < 0 or (observed.get("mode") != "stay" and age >= 15):
+            self.stay_ack = None
+            return False
+        b = observed.get("buddy") or {}
+        hunger, limit = b.get("hunger"), b.get("hunger_max")
+        if self.external_review_reason in (None, "autonomous_waiting"):
+            if number(hunger) and number(limit) and limit > 0 and hunger <= .35 * limit:
+                self.external_review_reason = "hunger_low_find_safe_food_when_lit"
+            elif age >= 15:
+                self.external_review_reason = "autonomous_waiting"
+        return True
+
+    def board(self):
+        if not self.plan:
+            return self.previous
+        return self.tasks.view(self.observed)
+
+    async def reply(self, text, revision, finish=False, *, keep_mode=False):
+        scope = {} if self.dialogue_revision is None else {"dialogue_revision": self.dialogue_revision}
+        if keep_mode:
+            scope["keep_mode"] = True
+        result = await self.rpc("buddy_reply", text=text[:256], revision=revision,
+                                message_id=uuid.uuid4().hex, finish=finish, **scope)
+        if finish:
+            self.finished_basis = self.basis
+        self.trace("reply_queued", finish=finish, text_chars=len(text))
+        return result
+
+    def wait_for_autonomous_review(self, reason):
+        self.previous, self.plan = self.board(), None
+        self.reason = reason
+        self.retry_at = time.monotonic() + AUTONOMY_REVIEW_SECONDS
+
+    def continue_other_tasks(self, task_id, reason, *, keep_blocked=False):
+        self.tasks.defer_task(task_id, reason)
+        board = self.board()
+        if board["execution_task_ids"] or any(t["status"] == "scheduled" for t in board["tasks"]):
+            self.waiting_at = self.waiting_position = None
+            self.trace("task_deferred", task_id=task_id, reason=reason)
+            return True
+        if not keep_blocked:
+            self.tasks.clear_task_deferrals(task_id)
+        return False
+
+    def cancel_planning(self):
+        if self.cancel:
+            self.cancel.set()
+        if self.future:
+            self.future.cancel()
+        self.future = None
+
+    def request_plan(self, control, observed, reason):
+        if self.external_board:
+            self.reason = reason
+            return
+        board = self.board()
+        self.pending_context = {"interaction": control, "observation": observed,
+                                "current_task_board": board, "replan_reason": reason,
+                                "supported_capabilities": capabilities(observed)}
+        if self.active:
+            self.pending_context["active_task_id"] = self.active[1]
+        if control.get("mode") == "autonomous":
+            self.pending_context["long_term_goal"] = control.get("goal")
+        self.cancel = threading.Event()
+        self.future = self.executor.submit(self.planner, copy.deepcopy(self.pending_context), list(self.history), self.cancel)
+        self.trace("plan_requested", reason=reason, current_tasks=(board or {}).get("tasks", []))
+        print(f"companion_plan_requested revision={control['revision']} reason={reason}")
+
+    async def cycle(self):
+        packet = await self.rpc("buddy_observe")
+        state = packet["state"]
+        if state.get("paused"):
+            return
+        control, observed = state["control"], state.get("companion") or {}
+        sampled_at = observed.get("sampled_at")
+        if number(sampled_at):
+            self.sampled_at = sampled_at
+        autonomous = control.get("mode") == "autonomous"
+        goal = control.get("goal") if autonomous else None
+        basis = (packet["session_id"], observed.get("token"), control["revision"], autonomous, goal)
+        if basis != self.basis:
+            self.stay_ack = None
+            self.pending_work = self.sweep = None
+            self.loot_retry = 0
+            self.ore_retry.clear()
+            self.cancel_planning()
+            self.dialogue_revision = None
+            same_actor = self.basis is not None and self.basis[:2] == basis[:2]
+            same_goal = same_actor and self.basis[3:] == basis[3:]
+            self.tasks.pause_search()
+            # The new message can arrive with the first observation of an item
+            # just collected. Refresh facts before preserving the old board.
+            self.previous = self.tasks.view(observed) if same_goal and self.tasks.plan else None
+            if same_goal:
+                self.tasks.clear_task_deferrals()
+            else:
+                self.tasks = CompanionTasks(
+                    clock=lambda: self.task_time(), graph=self.world_graph,
+                    team_completed_provider=self.team_completed_provider,
+                    team_positions_provider=self.team_positions_provider,
+                )
+                self.history = []
+            self.plan, self.active = None, None
+            self.basis = basis
+            self.idle_since=None
+            self.idle_points.clear()
+            self.reason = "autonomous_goal" if autonomous else "player_message"
+            self.external_review_reason = None
+            self.failures, self.retry_at = 0, 0.0
+            self.planning_unavailable = False
+            self.finished_basis, self.reviews, self.waiting_at = None, 0, None
+            self.waiting_position = None
+            self.idle_marker = None
+            self.prerequisite_replans = 0
+            self.storage_wait_marker = None
+            self.thermal_alert_sent = None
+        self.observed = observed
+        self.tasks.search.watch_supply = bool(
+            self.external_board and self.buddy_id and autonomous and control.get("enabled")
+            and not control.get("instruction") and not control.get("messages")
+            and not observed.get("escape") and not (self.plan or {}).get("residence_constraint")
+            and not any(t.get("at") or t.get("deadline") or t.get("team_depends_on") or t.get("depends_on_team")
+                        for t in (self.plan or {}).get("tasks", ()) if t.get("target", {}).get("type") == "inventory")
+            and any(term in (goal or "") for term in ("生存", "过冬", "建家", "survive")))
+        if not self.tasks.search.watch_supply:
+            self.tasks.search.break_supply_run()
+        self.tasks.view(observed)
+        products = {}
+        for row in observed.get("nearby") or []:
+            product = row.get("product", "unknown")
+            products[product] = products.get(product, 0) + 1
+        diagnostic = {"enabled": control["enabled"], "ready": state.get("ready"), "mode": observed.get("mode"),
+                      "buddy_guid": (observed.get("buddy") or {}).get("guid"),
+                      "dead": bool((observed.get("buddy") or {}).get("dead")),
+                      "escape": observed.get("escape"),
+                      "inventory": (observed.get("buddy") or {}).get("inventory") or {}, "available_products": products}
+        if observed.get("buddy",{}).get("prefab")=="wendy":
+            diagnostic["sister"]={k:observed.get("sister_"+k) for k in
+                                  ("summoned","ready","active","target","starts","hits")}
+            diagnostic["quarry"]=sorted({e["prefab"] for e in observed.get("enemies") or []
+                                         if e.get("prefab") in ("frog","spider")})
+        buildings = (observed.get("places") or {}).get("buildings", [])
+        diagnostic["known_building_count"] = len(buildings)
+        diagnostic["recent_buildings"] = [{k: row.get(k) for k in ("id", "prefab", "x", "z", "status", "arrived")}
+                                          for row in buildings[-8:]]
+        marker = json.dumps({"revision": control["revision"], **diagnostic}, sort_keys=True)
+        if marker != self.observation_marker:
+            self.observation_marker = marker
+            self.trace("observation", **diagnostic)
+        if not self.execute or not (control["enabled"] or self.external_board and (self.plan or self.active)) or not state.get("ready"):
+            return
+        dialogue_revision = control.get("dialogue_revision")
+        if dialogue_revision is not None and dialogue_revision != self.dialogue_revision:
+            self.pending_work = self.sweep = None
+            self.cancel_planning()
+            self.dialogue_revision = dialogue_revision
+            self.planning_unavailable = False
+            self.finished_basis = None
+            self.request_plan(control, observed, "player_dialogue")
+        pending_reason = self.pending_context["replan_reason"] if self.future is not None else None
+        dialogue_pending = pending_reason == "player_dialogue"
+        return_advisory = pending_reason in RETURN_ALERTS.values()
+        if self.finished_basis == basis:
+            return
+        if (observed.get("buddy") or {}).get("dead"):
+            self.pending_work = self.sweep = None
+            self.cancel_planning()
+            if self.external_board:
+                self.active = None
+                self.tasks.pause_search()
+                if self.buddy_id and disposable_survival_board(control, observed, self.board()):
+                    # The next observation re-plans the same goal. No map/history
+                    # reset and no cancellation of transfers or construction.
+                    self.tasks = CompanionTasks(
+                        clock=lambda: self.task_time(), graph=self.world_graph,
+                        team_completed_provider=self.team_completed_provider,
+                        team_positions_provider=self.team_positions_provider,
+                    )
+                    self.previous = self.plan = self.finished_basis = None
+                    self.trace("death_supply_reset")
+                self.external_review_reason = "buddy_dead"
+            else:
+                await self.reply("伙伴已死亡，已停止指令执行。", control["revision"], True)
+            return
+        if self.external_board and self.plan:
+            alert = self.tasks.next_return_alert(self.board())
+            if alert:
+                self.external_review_reason = alert[1]
+            seasonal_alert = seasonal_alert_reason(observed, self.board())
+            if seasonal_alert and seasonal_alert != self.thermal_alert_sent:
+                self.thermal_alert_sent = seasonal_alert
+                self.external_review_reason = seasonal_alert
+                self.trace("seasonal_alert", reason=seasonal_alert)
+        if self.active:
+            action = await self.rpc("buddy_result", action_id=self.active[0])
+            if action["status"] not in {"completed", "failed", "interrupted"}:
+                return
+            finished_id, task_id, kind = self.active
+            self.trace("action_result", action_id=self.active[0], status=action["status"], reason=action.get("reason"), task_id=task_id)
+            self.active = None
+            if kind == "stay" and action["status"] == "completed":
+                self.stay_ack = (task_id, self.task_time())
+                record = self.tasks.goals.records.get(task_id)
+                world = observed.get("world") or {}
+                if (record is not None and self.external_board and control.get("mode") == "autonomous"
+                        and not control.get("instruction") and not control.get("messages")):
+                    record["confirmed_stop"] = self.stay_ack
+                    if (world.get("phase") in ("night","dusk") and type(world.get("day")) is int
+                            and any(w in (control.get("goal") or "") for w in ("生存","建家","过冬","survive"))):
+                        record.setdefault("rest_night", world["day"])
+            if self.pending_work:
+                if (action["status"]=="completed" and action.get("reason")=="work_finished"
+                        and self.pending_work["id"]==finished_id):
+                    self.sweep = dict(self.pending_work,until=time.monotonic()+24,left=10,seen=set())
+                self.pending_work = None
+            if kind == "loose_pickup":
+                if action["status"]!="completed" and task_id!="trail_ore":
+                    self.loot_retry = time.monotonic()+5
+                    self.sweep = None
+                return
+            if action.get("reason") == "game_resumed_refresh":
+                self.tasks.pause_search()
+                return
+            if kind == "stop":
+                return
+            leg = self.tasks.search.inflight
+            locally_handled = self.tasks.on_result(task_id, action, observed)
+            review = self.tasks.search.last_leg_result
+            if leg and leg["task_id"] == task_id and review:
+                if control.get("mode") == "autonomous" and review.get("objective"):
+                    key = review["objective"]
+                    if key in (observed.get("_unsafe_products") or ()):
+                        review["source_filter"] = "hazard"
+                    elif key in (observed.get("_team_claimed_products") or ()):
+                        review["source_filter"] = "claimed"
+                    elif review.get("reason") == "resource_found" and key not in products:
+                        review["source_filter"] = "not_in_nearby"
+                self.trace("search_leg_review", action_id=finished_id, task_id=task_id, **review)
+            if kind == "idle_search":
+                return
+            if self.external_board and self.buddy_id and autonomous and self.plan:
+                task=next((t for t in self.plan.get("tasks",()) if t["id"]==task_id),None)
+                if not self.plan.get("residence_constraint") and supply_route_blocked(
+                        control,observed,task,self.tasks.goals.records.get(task_id),action,self.task_time()):
+                    # Keep the job visible. Do not drop other jobs or interrupt the escape reflex.
+                    reason="repeated_enemy_targeting"
+                    self.tasks.defer_task(task_id,reason)
+                    if self.external_review_reason not in URGENT_EXTERNAL_ALERTS:
+                        self.external_review_reason=reason
+                    self.trace("supply_route_blocked",task_id=task_id,reason=reason)
+                    return
+            if action["status"] != "completed" and not locally_handled:
+                reason = action.get("reason", "unknown")
+                if self.continue_other_tasks(task_id, "action_failed:" + reason, keep_blocked=self.external_board) or self.external_board:
+                    return
+                self.failed("action", reason)
+                self.previous = self.board()
+                self.plan = None
+                self.reason = "action_failed:" + reason
+            else:
+                self.prerequisite_replans = 0
+                if action["status"] == "completed" and (action.get("reason") in {
+                        "one_item_transferred", "one_item_dropped", "inventory_increased", "equipped", "unequipped",
+                        "work_progressed", "work_finished", "new_structure_observed", "arrived", "building_arrived",
+                        "target_killed", "combat_progressed", "pot_loaded", "pot_started", "tree_ignited",
+                        "water_refilled","weed_removed","giant_split","farm_loot_stored","giant_on_ground","tended","fertilized_soil","watered","plow_deployed", "tilled", "sown", "produce_in_inventory", "food_eaten", "healed", "fuel_added"}
+                        or str(action.get("reason") or "").startswith("meal_harvested:")):
+                    self.failures = 0  # Only real progress breaks a consecutive failure streak.
+            # The result may arrive after the observation read at the start of this cycle.
+            # Read a new snapshot next cycle before selecting another target or verifying completion.
+            return
+        elif (observed.get("action") or {}).get("status") == "running":
+            # A restarted local host may observe an action issued by its prior
+            # process. Wait for its real result before planning competing work.
+            return
+        if observed.get("escape"):
+            self.sweep = None
+            self.waiting_at = self.waiting_position = None
+            return
+        ores = ()
+        if (autonomous and self.buddy_id and not observed.get("is_self") and not dialogue_pending
+                and time.monotonic()>=self.loot_retry and not (self.plan or {}).get("residence_constraint")
+                and self.external_review_reason not in URGENT_EXTERNAL_ALERTS):
+            sweep = self.sweep
+            if sweep and sweep["world"] != (observed.get("world") or {}).get("world_id"):
+                self.sweep = None
+            else:
+                guid = nearby_loot(observed,sweep)
+                if guid:
+                    args = {"target_guid":guid}
+                    self.loot_retry = time.monotonic()+.5
+                    action = await self.rpc("buddy_action",op="collect",observation_id=packet["observation_id"],args=args)
+                    task_id = ("chop_loot" if sweep.get("work")=="CHOP" else "mine_loot") if sweep else "hunt_loot"
+                    self.active = (action["id"],task_id,"loose_pickup")
+                    self.trace("action_queued",action_id=action["id"],task_id=task_id,op="collect",args=args)
+                    if sweep:
+                        sweep["seen"].add(guid)
+                        sweep["left"] -= 1
+                        self.loot_retry = 0
+                    return
+                self.sweep = None
+            if (not sweep and control.get('enabled') and self.external_board and self.execute and time.monotonic()>=self.trail_retry
+                    and not control.get("instruction") and not control.get("messages")
+                    and any(term in (goal or "") for term in ("生存","过冬","建家","survive"))):
+                tasks=(self.board() or {}).get("tasks") or []
+                terminal=(tasks and all(t.get("status") in ("done","failed","expired","cancelled") and
+                          t.get("id","").startswith(("bulk_","0_snack_")) for t in tasks))
+                if not terminal:self.idle_since=None
+                elif self.idle_since is None:self.idle_since=time.monotonic()
+                ores = _trail_ores(observed,tasks)
+                now = time.monotonic()
+                self.ore_retry = {g:end for g,end in self.ore_retry.items() if end > now}
+                stop=trail_stop(observed,self.buddy_id,tasks,ores=ores,ore_skip=self.ore_retry)
+                if stop:
+                    op,value=stop
+                    if op in ("craft","equip"):
+                        label="trail_garland"
+                        args={"recipe_id":value} if op=="craft" else {"item_guid":value}
+                    elif op=="collect":
+                        label,args="trail_flower",{"target_guid":value}
+                    else:
+                        label="trail_flower" if value=="petals" else "emergency_meal"
+                        args={"prefab":value,"total_count":1,"task_key":uuid.uuid4().hex}
+                        actor=observed.get("buddy") or {}
+                        if (value in ("meat","smallmeat","drumstick","froglegs")
+                                and actor.get("hunger",0)>0
+                                and max(len(actor.get("items") or ()),len(actor.get("inventory") or {}))<12
+                                and any(f.get("lit") and f.get("prefab") in ("campfire","firepit")
+                                        and number(f.get("distance")) and 0<=f["distance"]<=3
+                                        for f in (observed.get("refueling") or {}).get("targets") or ())):
+                            args["roast_nearby"]=True
+                    if op=="collect" and any(r.get("guid")==value and r.get("product") in ores
+                                             for r in observed.get("nearby") or ()):
+                        # Also cover an RPC rejected before an action ID is assigned.
+                        label="trail_ore"
+                        self.ore_retry[value]=now+30
+                    else:
+                        self.trail_retry=now+(12 if value=="petals" else 3)
+                    action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
+                    self.active=(action["id"],label,"loose_pickup")
+                    self.trace("action_queued",action_id=action["id"],task_id=label,op=op,args=args)
+                    self.idle_since=None
+                    return
+                if terminal and time.monotonic()-self.idle_since>=6:
+                    self.idle_since=time.monotonic()
+                    step=idle_leg(observed,self.buddy_id,self.idle_points,search=self.tasks.search)
+                    if step:
+                        op,args=step
+                        action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
+                        self.active=(action["id"],"idle_supply","idle_search" if op=="search" else "loose_pickup")
+                        if op=="search":
+                            self.tasks.search.strategy="idle_supply"
+                            self.tasks.search.start_leg("idle_supply",args,target={"type":"idle_supply"})
+                            self.idle_points=(self.idle_points+[(args["x"],args["z"])])[-12:]
+                        self.trace("action_queued",action_id=action["id"],task_id="idle_supply",op=op,args=args)
+                        return
+        if self.failures >= 3 and not dialogue_pending and not self.external_board:
+            kind, reason = self.last_failure
+            if kind == "planning" and self.plan and any(
+                    task.get("at")
+                    and task["status"] in {"scheduled", "ready", "in_progress"}
+                    for task in self.board()["tasks"]):
+                self.planning_unavailable = True
+                self.failures = 0
+                await self.reply("规划多次失败，已安排的返程会继续。", control["revision"])
+                return
+            label = "规划" if kind == "planning" else "伙伴动作"
+            await self.reply(f"{label}多次失败，最后原因为 {reason[:100]}。已结束本轮并返回跟随。", control["revision"], True)
+            return
+        if self.future and self.future.done():
+            future, self.future = self.future, None
+            try:
+                plan = future.result()
+                if return_advisory:
+                    response = validate_reply(plan, {"interaction": control})
+                    if not response or response["outcome"] != "reply":
+                        raise ValueError("Return timing advisory requires a reply")
+                    await self.reply(response["reply"], control["revision"])
+                    return
+                if plan.get("kind") == "agent_reply":
+                    current = self.tasks.view(observed)
+                    plan = validate_reply(plan, {"interaction": control, "current_task_board": current})
+                    has_work = current and any(t["status"] != "done" for t in current["tasks"])
+                    if dialogue_pending:
+                        # A conversation can answer or reject a new request while prior work continues.
+                        finish = not autonomous and (plan["outcome"] == "completed" or self.plan is None)
+                        keep_mode = finish and plan["outcome"] != "completed"
+                    else:
+                        finish = not autonomous and (plan["outcome"] in {"completed", "blocked"} or not has_work)
+                        keep_mode = False
+                    await self.reply(plan["reply"], control["revision"], finish, keep_mode=keep_mode)
+                    self.history = recent_exchanges([*self.history,
+                        (json.dumps(self.pending_context, ensure_ascii=False), json.dumps(plan, ensure_ascii=False))])
+                    if dialogue_pending:
+                        return
+                    if autonomous and (plan["outcome"] == "blocked" or not has_work):
+                        self.wait_for_autonomous_review("autonomous_waiting")
+                    elif not finish and self.tasks.plan:
+                        self.plan = self.tasks.plan
+                    else:
+                        self.finished_basis = basis
+                    return
+                for task in plan["tasks"]:
+                    target = task["target"]
+                    if target["type"] == "inventory":
+                        canonical = collection_prefab(target["prefab"], observed)
+                        if canonical != target["prefab"]:
+                            self.trace("prefab_normalized", task_id=task["id"], source=target["prefab"], product=canonical)
+                            target["prefab"] = canonical
+                # Merge against fresh facts at the action boundary, then commit
+                # only if the bridge still accepts this dialogue's version.
+                runtime = copy.deepcopy(self.tasks) if dialogue_pending else self.tasks
+                adopted = runtime.adopt(plan, observed)
+                await self.reply(plan.get("reply") or plan["goal"], control["revision"])
+                self.tasks, self.plan = runtime, adopted
+                self.waiting_at, self.waiting_position = None, None
+                self.trace("plan_adopted", tasks=plan["tasks"])
+                if dialogue_pending:
+                    self.failures, self.retry_at = 0, 0.0
+                    self.prerequisite_replans, self.reviews = 0, 0
+                    self.idle_marker = None
+                self.history = recent_exchanges([*self.history,
+                    (json.dumps(self.pending_context, ensure_ascii=False), json.dumps(plan, ensure_ascii=False))])
+                board = self.board()
+                name = observed.get("buddy_name") or self.buddy_id or "伙伴"
+                width = shutil.get_terminal_size((100, 24)).columns
+                print(f"[{name}]\n{format_board(board, width)}")
+                if autonomous and board["status"] == "completed":
+                    self.retry_at = time.monotonic() + AUTONOMY_REVIEW_SECONDS
+            except Exception as exc:
+                detail = (getattr(exc, "safe_detail", None) or
+                          (str(exc) if isinstance(exc, (ValueError, TypeError, KeyError)) else type(exc).__name__))[:1000]
+                if hasattr(exc, "code"):
+                    detail += ":" + str(exc.code)
+                if getattr(exc, "http_status", None) == 402:
+                    self.planning_unavailable = True
+                    self.trace("planning_unavailable", reason=detail, http_status=402)
+                    finish = dialogue_pending and not autonomous and self.plan is None
+                    await self.reply("DeepSeek API 余额不足（HTTP 402）。请检查余额后再发送消息。",
+                                     control["revision"], finish, keep_mode=finish)
+                    return
+                if return_advisory:
+                    self.trace("return_advisory_failed", reason=detail)
+                    return
+                if dialogue_pending:
+                    self.trace("dialogue_plan_failed", reason=detail)
+                    finish = not autonomous and self.plan is None
+                    await self.reply("这次没能处理你的消息，请再说一次。", control["revision"], finish, keep_mode=finish)
+                    return
+                self.failed("planning", detail)
+                self.retry_at = time.monotonic() + 5
+                self.reason = "planning_retry"
+                print(f"companion_plan_error type={type(exc).__name__} reason={' '.join(detail.split())[:220]}")
+        background_planning = self.future is not None and (dialogue_pending or return_advisory)
+        if ((self.future and not background_planning) or time.monotonic() < self.retry_at) and not (
+                self.plan and self.tasks.due_returns(self.board())):
+            return
+        if self.thermal_alert_sent:
+            buddy_snap = observed.get("buddy") or {}
+            snap_temp = buddy_snap.get("temperature")
+            if (seasonal_alert_reason(observed, None) is None
+                    and not buddy_snap.get("freezing") and not buddy_snap.get("overheating")
+                    and (not number(snap_temp) or 12 <= snap_temp <= 58)):
+                self.thermal_alert_sent = None
+                if self.external_review_reason in THERMAL_ALERTS:
+                    self.external_review_reason = None
+        if self.plan:
+            if self.future is None and not self.planning_unavailable and not self.external_board:
+                seasonal_alert = seasonal_alert_reason(observed, self.board())
+                if seasonal_alert and seasonal_alert != self.thermal_alert_sent:
+                    self.thermal_alert_sent = seasonal_alert
+                    self.previous, self.plan = self.board(), None
+                    self.reason = seasonal_alert
+                    self.trace("seasonal_alert", reason=seasonal_alert)
+                    self.request_plan(control, observed, seasonal_alert)
+                    return
+                alert = self.tasks.next_return_alert(self.board())
+                if alert:
+                    task_id, reason, timing = alert
+                    self.trace("return_timing_alert", task_id=task_id, reason=reason, **timing)
+                    self.request_plan(control, observed, reason)
+                    background_planning = True
+            task, op, args = self.tasks.next_action(observed)
+            if self.holding_stay(task, op, observed, control):
+                return
+            if (background_planning or self.planning_unavailable) and op in {"completed", "idle", "blocked", "unsupported", "needs_replan"}:
+                return
+            if self.external_board and op in {"completed", "idle", "blocked", "unsupported", "needs_replan"}:
+                self.external_review_reason = args.get("reason", op)
+                if task:
+                    self.tasks.defer_task(task["id"], self.external_review_reason)
+                return
+            if op == "waiting_storage":
+                marker = (task["id"], args["container_guid"])
+                if self.storage_wait_marker != marker:
+                    self.trace("storage_wait", task_id=task["id"], **args)
+                    self.storage_wait_marker = marker
+                return
+            if op in {"awaiting_items", "waiting_resource"}:
+                return  # Player gives voluntarily; no polling-driven model calls.
+            if op == "waiting":
+                if (task or {}).get("target", {}).get("type") != "return_owner":
+                    self.waiting_at = self.waiting_position = None
+                    return
+                point = (observed.get("buddy") or {}).get("position") or {}
+                position = tuple(point[k] for k in ("x", "z")) if all(number(point.get(k)) for k in ("x", "z")) else None
+                progressed = position is not None and (self.waiting_position is None or
+                    math.hypot(position[0] - self.waiting_position[0], position[1] - self.waiting_position[1]) >= .5)
+                now = self.task_time()
+                if self.waiting_at is None or progressed:
+                    self.waiting_at, self.waiting_position = now, position
+                if now - self.waiting_at < 20 or dialogue_pending:
+                    return
+                if self.continue_other_tasks(task["id"], "return_owner_stalled", keep_blocked=self.external_board) or self.external_board:
+                    return
+                self.failed("action", "return_owner_stalled")
+                self.previous, self.plan = self.board(), None
+                self.reason, self.waiting_at = "return_owner_stalled", None
+                self.waiting_position = None
+            elif op == "completed":
+                if autonomous:
+                    self.reason = "autonomous_milestone_complete"
+                else:
+                    self.reason = "milestone_complete_verify_original_instruction"
+                    self.reviews += 1
+                    if self.reviews > 3:
+                        await self.reply("当前看板步骤已完成，但尚无法确认完整要求，已结束本轮并返回跟随。", control["revision"], True)
+                        return
+            elif op == "idle":
+                view = self.board()
+                if view["execution_task_ids"]:
+                    return  # Search budget exhaustion can release a focused branch this cycle.
+                marker = idle_review_marker(view)
+                if marker == self.idle_marker:
+                    return
+                self.idle_marker = marker
+                self.reason = idle_review_reason(view) or "no_actionable_tasks"
+            elif op == "unsupported":
+                if self.continue_other_tasks(task["id"], args["reason"], keep_blocked=True):
+                    return
+                await self.reply("当前伙伴能力不可用：" + args["reason"], control["revision"], True)
+                return
+            elif op == "needs_replan":
+                if self.continue_other_tasks(task["id"], "prerequisite_required:" + args["reason"]):
+                    return
+                self.prerequisite_replans += 1
+                if self.prerequisite_replans > 3:
+                    await self.reply("当前前置条件仍未满足：" + args["reason"] + "。已停止本轮并返回跟随。", control["revision"], True)
+                    return
+                self.previous, self.plan = self.board(), None
+                self.reason = "prerequisite_required:" + args["reason"]
+                self.trace("prerequisite_blocked", task_id=task["id"], **args)
+            elif op == "blocked":
+                # No native action was attempted. Replanning the same empty
+                # resource set three times only burns tokens and mislabels it.
+                details = {}
+                if args["reason"] == "no_safe_unsearched_frontier":
+                    perception = observed.get("perception") or {}
+                    details = {"search_diagnostics": {
+                        "position": (observed.get("buddy") or {}).get("position"),
+                        "walkable_points": perception.get("walkable_points"),
+                        "offered_points": len(perception.get("points", [])),
+                        "hazards": len(perception.get("hazards", [])),
+                        "paused_points": len(self.tasks.search.paused),
+                        "observed_cells": len(self.tasks.search.cells),
+                    }}
+                self.trace("resource_blocked", task_id=task["id"], **args, available_products=products, **details)
+                if self.continue_other_tasks(task["id"], args["reason"], keep_blocked=True):
+                    return
+                labels = {"cutgrass": "草", "twigs": "树枝", "berries": "浆果", "carrot": "胡萝卜", "cutreeds": "芦苇"}
+                product = args["prefab"]
+                name = labels.get(product, product)
+                if autonomous:
+                    message = f"附近暂时找不到{name}（{product}），我会稍后重新查看。"
+                    await self.reply(message, control["revision"])
+                    self.wait_for_autonomous_review("autonomous_resource_unavailable")
+                    return
+                if args["reason"] == "no_safe_unsearched_frontier":
+                    message = f"当前感知范围内没有找到{name}（{product}），也没有可安全继续搜索的新落点。已停止本轮并返回跟随。"
+                else:
+                    message = f"我目前观察到的15单位范围资源中，没有可采集的{name}（{product}）。当前任务或模组未开启搜索，请靠近对应资源后重试，已返回跟随。"
+                await self.reply(message, control["revision"], True)
+                return
+            else:
+                self.waiting_at = None
+                self.waiting_position = None
+                self.idle_marker = None
+                if self.external_review_reason not in URGENT_EXTERNAL_ALERTS:
+                    self.external_review_reason = None
+                if op=="search" and ores and args.get("products") and not self.tasks.search.sightings:
+                    # Lua may also stop for a mineable boulder. Never arm a visible
+                    # source or the leg immediately following resource_found.
+                    seen = {r.get("product") for r in observed.get("nearby") or ()}
+                    seen.update(p for r in observed.get("work_targets") or () for p in r.get("products") or ())
+                    extra = [p for p in ores if p not in seen and p not in args["products"]]
+                    args = dict(args, products=(args["products"]+extra)[:6])
+                if (op == "search" and self.tasks.search.watch_supply and task["target"]["type"] == "inventory"
+                        and args.get("products") and observed.get("_unsafe_products")):
+                    # Lua sees these masked resources too. Do not stop for the same
+                    # inaccessible object on every leg. Recheck on the next scan.
+                    unsafe = observed["_unsafe_products"]
+                    args = dict(args, products=[p for p in args["products"] if p not in unsafe])
+                action = await self.rpc("buddy_action", op=op, observation_id=packet["observation_id"], args=args)
+                if op in {"deposit", "withdraw"} and self.storage_wait_marker == (task["id"], args["container_guid"]):
+                    self.trace("storage_resume", task_id=task["id"], container_guid=args["container_guid"])
+                    self.storage_wait_marker = None
+                if autonomous and self.buddy_id and op=="work" and args.get("work") in ("MINE","CHOP"):
+                    source = next((r for r in observed.get("work_targets") or ()
+                                 if r.get("guid")==args.get("target_guid")), {})
+                    if number(source.get("x")) and number(source.get("z")):
+                        self.pending_work = dict(id=action["id"],work=args["work"],x=source["x"],z=source["z"],
+                                           world=(observed.get("world") or {}).get("world_id"))
+                self.tasks.note_action(task, op, args)
+                self.active = (action["id"], task["id"], task["target"]["type"])
+                self.trace("action_queued", action_id=action["id"], task_id=task["id"], op=op, args=args)
+                return
+        if self.future is None and not self.planning_unavailable:
+            self.request_plan(control, observed, self.reason)
+
+    async def close(self):
+        if self.cancel:
+            self.cancel.set()
+        self.executor.shutdown(wait=False, cancel_futures=True)
+        if self.execute:
+            try:
+                packet = await self.rpc("buddy_observe")
+                if packet["state"].get("ready") and (not self.external_board or self.active):
+                    await self.rpc("buddy_action", op="stop", observation_id=packet["observation_id"])
+            except Exception:
+                pass
+
+
+CompanionAgent = ActorRunner
+
+
+class Ticket:
+    def __init__(self, identity, context, cancel):
+        self.identity, self.context, self.cancel = identity, context, cancel
+        self.at = time.monotonic()
+        self.event = threading.Event()
+        self.result = None
+        self.error = None
+
+    def finish(self, result=None, error=None):
+        self.result, self.error = result, error
+        self.event.set()
+
+
+class PlanningProxy:
+    """Local actor requests are tickets, not independent model calls."""
+
+    def __init__(self, host, identity):
+        self.host, self.identity = host, identity
+
+    def __call__(self, context, history, cancel):
+        ticket = Ticket(self.identity, context, cancel)
+        with self.host.lock:
+            self.host.pending[self.identity] = ticket
+        while not ticket.event.wait(.1):
+            if cancel.is_set() or self.host.closed:
+                raise RuntimeError("Planning superseded by newer player intent")
+        if ticket.error:
+            raise ticket.error
+        return ticket.result
+
+
+class ActorClient:
+    def __init__(self, host, identity):
+        self.host, self.identity = host, identity
+
+    async def call_tool(self, name, args):
+        args = {**args, "buddy_id": self.identity}
+        claim = None
+        if name == "buddy_action" and args.get("op") in {"collect", "work"}:
+            claim = (args.get("args") or {}).get("target_guid")
+            if not self.host.claim(self.identity, claim):
+                raise RuntimeError("Resource is being worked by a teammate")
+        try:
+            result = await self.host.client.call_tool(name, args)
+        except Exception:
+            if claim is not None:
+                self.host.release(self.identity)
+            raise
+        if claim is not None:
+            if result.is_error:
+                self.host.release(self.identity)
+            else:
+                self.host.claims[claim].update(action_id=result.structured_content["id"], op=args["op"])
+        if name == "buddy_result" and not result.is_error and result.structured_content.get("status") in {"completed", "failed", "interrupted"}:
+            self.host.finish_claim(self.identity, args["action_id"], result.structured_content)
+        if name == "buddy_observe" and not result.is_error:
+            packet = copy.deepcopy(result.structured_content)
+            observed = packet["state"].get("companion") or {}
+            busy = {guid for guid, row in self.host.claims.items() if row["owner"] != self.identity and row["until"] > time.monotonic()}
+            # A contested resource may be worth waiting for. A dangerous
+            # one is different: mask only that GUID and let search continue.
+            world = (observed.get("world") or {}).get("world_id")
+            unsafe = self.host.unsafe_guids(world) if getattr(self.host,"unsafe_nodes",None) else set()
+            if self.identity!="self" and (packet["state"].get("control") or {}).get("mode")=="autonomous":
+                unsafe.update(exposed_resources(observed))
+            if busy or unsafe:
+                products = {r.get("product") for r in observed.get("nearby", []) if r.get("guid") in busy}
+                for row in observed.get("work_targets", []):
+                    if row.get("guid") in busy:
+                        products.update(row.get("products", []))
+                busy.update(unsafe)
+                if unsafe:
+                    masked = {r.get("product") for r in observed.get("nearby", []) if r.get("guid") in unsafe}
+                    for row in observed.get("work_targets", []):
+                        if row.get("guid") in unsafe:
+                            masked.update(row.get("products", []))
+                    observed["_unsafe_products"] = sorted(p for p in masked if p)
+                observed["_team_claimed_guids"] = list(busy)
+                observed["_team_claimed_products"] = list(products)
+                observed["nearby"] = [row for row in observed.get("nearby", []) if row.get("guid") not in busy]
+                observed["work_targets"] = [row for row in observed.get("work_targets", []) if row.get("guid") not in busy]
+                observed["resources_complete"] = False
+            return SimpleNamespace(is_error=False, structured_content=packet)
+        return result
+
+
+class TeamRunner:
+    """Unified server-side Task Executor host managing self and buddy1..buddy4 slots."""
+
+    def __init__(self, client, planner=None, *, execute=False, log_path=None):
+        self.client, self.planner, self.execute = client, planner, execute
+        self.log_path = log_path
+        self.events = TransportRecorder(log_path)
+        self.agents = {}
+        self.pending = {}
+        self.lock = threading.RLock()
+        self.closed = False
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="team-deepseek")
+        self.future = None
+        self.cancel = None
+        self.inflight = {}
+        self.context = None
+        self.basis = None
+        self.state = None
+        self.history = []
+        self.claims = {}
+        self.unsafe_nodes = {}
+        self.interrupt_history = {}
+        self.member_bases = {}
+        self.completed_team_tasks = set()
+        self.dispatched_revision = None
+        self.world_graph = WorldGraph(persist_root=DATA_DIR / "agent_memory")
+        if hasattr(planner, "set_error_handler"):
+            planner.set_error_handler(lambda stage, detail: self.trace("planning_detail", stage=stage, detail=detail))
+        if hasattr(planner, "set_query_handler"):
+            loop = asyncio.get_running_loop()
+
+            def query(args, context, cancel):
+                args = dict(args)
+                identity = args.pop("buddy_id")
+                actor = context["members"][identity]
+                future = asyncio.run_coroutine_threadsafe(self.rpc(
+                    "buddy_recipes", buddy_id=identity, **args,
+                    revision=actor["interaction"]["revision"], binding_token=actor["observation"]["token"],
+                ), loop)
+                try:
+                    for _ in range(100):
+                        if cancel.is_set():
+                            raise RuntimeError("Planning superseded by newer player intent")
+                        try:
+                            return future.result(timeout=.1)
+                        except FutureTimeout:
+                            continue
+                    raise RuntimeError("Companion recipe query timed out")
+                finally:
+                    if not future.done():
+                        future.cancel()
+
+            planner.set_query_handler(query)
+
+    def trace(self, event, **fields):
+        self.events.write({"timestamp_utc": datetime.now(timezone.utc).isoformat(), "event": event,
+                           "team_revision": self.basis[1] if self.basis else None, **fields})
+
+    async def rpc(self, name, **args):
+        result = await self.client.call_tool(name, args)
+        if result.is_error:
+            raise RuntimeError("; ".join(getattr(c, "text", "") for c in result.content)[:300])
+        return result.structured_content
+
+    def release(self, identity, action_id=None):
+        self.claims = {g: r for g, r in self.claims.items() if not (r["owner"] == identity and (action_id is None or r.get("action_id") == action_id))}
+
+    def unsafe_guids(self, world):
+        now = time.monotonic()
+        self.unsafe_nodes = {key: until for key, until in self.unsafe_nodes.items() if until > now}
+        return {guid for (wid, guid) in self.unsafe_nodes if wid == world}
+
+    def finish_claim(self, identity, action_id, result):
+        for guid, row in list(self.claims.items()):
+            if row["owner"] != identity or row.get("action_id") != action_id:
+                continue
+            if result.get("reason") == "enemy_targeting" and row.get("world_id"):
+                key = (row["world_id"], guid)
+                now = time.monotonic()
+                self.interrupt_history = {k:v for k,v in self.interrupt_history.items() if now-v[0]<180}
+                count = min(3,self.interrupt_history.get(key,(0,0))[1]+1)
+                self.interrupt_history[key] = now,count
+                if len(self.interrupt_history)>128:
+                    del self.interrupt_history[min(self.interrupt_history,key=self.interrupt_history.get)]
+                buddy = getattr(self,"agents",{}).get(identity)
+                obs = getattr(buddy,"observed",None) or {}
+                moving = any(h.get("prefab") in ("frog","hound","spider","killerbee")
+                             for h in (obs.get("perception") or {}).get("hazards") or ())
+                self.unsafe_nodes[key] = now + (0,10 if moving else 15,30,60)[count]
+                if len(self.unsafe_nodes)>128:
+                    del self.unsafe_nodes[min(self.unsafe_nodes,key=self.unsafe_nodes.get)]
+            # Other members can still be on a pre-pick snapshot for one poll.
+            # Only suppress the GUID actually collected, never an entire product.
+            if (row.get("op") == "collect" and result.get("status") == "completed"
+                    and result.get("reason") == "inventory_increased"):
+                source = self.world_graph.sources.get(guid)
+                if source:
+                    source["available"] = False
+                row.pop("action_id")
+                row["until"] = time.monotonic() + 1.5
+            else:
+                self.claims.pop(guid)
+
+    def claim(self, identity, guid):
+        now = time.monotonic()
+        row = self.claims.get(guid)
+        if row and row["owner"] != identity and row["until"] > now:
+            return False
+        world = self.world_graph.world_id
+        if world and guid in self.unsafe_guids(world):
+            return False
+        self.claims[guid] = {"owner": identity, "until": now + 12, "world_id":world}
+        return True
+
+    def abort_plan(self):
+        if self.cancel:
+            self.cancel.set()
+        if self.future:
+            self.future.cancel()
+        with self.lock:
+            for identity, ticket in self.inflight.items():
+                if not ticket.cancel.is_set():
+                    self.pending.setdefault(identity, ticket)
+        self.future = None
+        self.inflight = {}
+
+    def update(self, packet):
+        state = packet["state"]
+        roster = tuple(sorted((identity, (entry.get("companion") or {}).get("token")) for identity, entry in state["members"].items()))
+        basis = (packet["session_id"], state["control"]["revision"], roster)
+        if self.basis != basis:
+            if self.basis and self.basis[0] != basis[0]:
+                self.history = []
+                self.claims.clear()
+                self.unsafe_nodes.clear()
+                self.interrupt_history.clear()
+                self.dispatched_revision = None
+            self.abort_plan()
+            self.basis = basis
+        self.state = state
+        for identity, entry in state["members"].items():
+            actor_basis = ((entry.get("companion") or {}).get("token"), entry["control"]["revision"])
+            if self.member_bases.get(identity) != actor_basis:
+                self.release(identity)
+            self.member_bases[identity] = actor_basis
+        for row in self.claims.values():
+            actor = self.agents.get(row["owner"])
+            if actor and actor.active and actor.active[0] == row.get("action_id") and state["members"].get(row["owner"], {}).get("ready"):
+                row["until"] = time.monotonic() + 12
+        self.claims = {g: r for g, r in self.claims.items() if r["until"] > time.monotonic() and r["owner"] in state["members"]}
+
+    def build_context(self, requests):
+        members = {}
+        names = {r["id"]: r["name"] for r in self.state["roster"]}
+        for identity, entry in self.state["members"].items():
+            observed = copy.deepcopy(entry.get("companion") or {})
+            runtime = self.agents.get(identity)
+            members[identity] = {"name": names[identity], "interaction": copy.deepcopy(entry["control"]), "observation": observed,
+                "current_task_board": runtime.board() if runtime else None, "supported_capabilities": capabilities(observed)}
+            if identity in requests:
+                members[identity]["replan_reason"] = requests[identity].context.get("replan_reason")
+            if runtime and runtime.active:
+                members[identity]["active_task_id"] = runtime.active[1]
+        control = copy.deepcopy(self.state["control"])
+        return {"interaction": control, "long_term_goal": control.get("goal") if control["mode"] == "autonomous" else None,
+                "members": members, "request_ids": sorted(requests),
+                "replan_reasons": {i: t.context.get("replan_reason") for i, t in requests.items()},
+                "resource_claims": [{"guid": g, "buddy_id": r["owner"]} for g, r in self.claims.items()]}
+
+    async def flush(self):
+        if self.future and self.future.done():
+            future, self.future = self.future, None
+            requests, self.inflight = self.inflight, {}
+            try:
+                result = future.result()
+                catalogs = result.get("_catalogs")
+                clean = validate_team_plan(result, self.context, catalogs)
+                # All assignments are checked before any actor is released to execute.
+                for item in clean["assignments"]:
+                    identity = item["buddy_id"]
+                    ticket = requests[identity]
+                    current = self.state["members"].get(identity) or {}
+                    control = current.get("control", {})
+                    requested = ticket.context["interaction"]
+                    if (ticket.cancel.is_set() or control.get("revision") != requested["revision"]
+                            or control.get("dialogue_revision") != requested.get("dialogue_revision")
+                            or (current.get("companion") or {}).get("token") != ticket.context["observation"].get("token")):
+                        raise RuntimeError("Planning superseded by newer player intent")
+                for item in clean["assignments"]:
+                    requests[item["buddy_id"]].finish(item["plan"])
+                self.history = recent_exchanges([*self.history, (json.dumps(self.context, ensure_ascii=False), result.get("_assistant_message") or json.dumps(clean, ensure_ascii=False))])
+                self.trace("team_plan_adopted", buddy_ids=list(requests), outcome=clean["outcome"])
+            except Exception as exc:
+                for ticket in requests.values():
+                    ticket.finish(error=exc)
+            return
+        if self.future or not self.execute or self.planner is None:
+            return
+        with self.lock:
+            requests = {}
+            for identity, ticket in list(self.pending.items()):
+                entry = self.state["members"].get(identity) or {}
+                if ticket.cancel.is_set() or not entry.get("control", {}).get("enabled"):
+                    self.pending.pop(identity, None)
+                    ticket.finish(error=RuntimeError("Planning cancelled"))
+                    continue
+                current = entry["control"]
+                requested = ticket.context["interaction"]
+                if ((entry.get("companion") or {}).get("token") != ticket.context["observation"].get("token")
+                        or current["revision"] != requested["revision"]
+                        or current.get("dialogue_revision") != requested.get("dialogue_revision")):
+                    self.pending.pop(identity, None)
+                    ticket.finish(error=RuntimeError("Planning superseded"))
+                    continue
+                if entry.get("ready"):
+                    requests[identity] = ticket
+            if not requests or time.monotonic() - min(t.at for t in requests.values()) < .1:
+                return
+            c = self.state["control"]
+            if self.dispatched_revision != c["revision"] and c.get("request_kind") in {"message", "autonomy"}:
+                expected = {i for i in c["target_ids"] if self.state["members"].get(i, {}).get("control", {}).get("enabled")}
+                if not expected <= set(requests):
+                    return
+            for identity in requests:
+                self.pending.pop(identity, None)
+            self.inflight = requests
+        self.context = self.build_context(requests)
+        self.cancel = threading.Event()
+        self.future = self.executor.submit(self.planner, copy.deepcopy(self.context), list(self.history), self.cancel)
+        self.dispatched_revision = self.state["control"]["revision"]
+        self.trace("team_plan_requested", buddy_ids=list(requests), reasons=self.context["replan_reasons"])
+
+    def member_positions(self):
+        positions = {}
+        for mid, entry in ((self.state or {}).get("members") or {}).items():
+            pos = ((entry.get("companion") or {}).get("buddy") or {}).get("position") or {}
+            if number(pos.get("x")) and number(pos.get("z")):
+                positions[mid] = (float(pos["x"]), float(pos["z"]))
+        return positions
+
+    def _refresh_completed_team_tasks(self):
+        done = set()
+        for mid, agent in self.agents.items():
+            board = agent.board()
+            if not board:
+                continue
+            for task in board.get("tasks") or []:
+                if task.get("status") == "done" and isinstance(task.get("id"), str):
+                    done.add(f"{mid}:{task['id']}")
+        self.completed_team_tasks = done
+
+    async def cycle(self):
+        packet = await self.rpc("buddy_observe")
+        if packet["state"].get("team") is not True:
+            raise ValueError("Companion team snapshot required; update Fern-DST: Team Capabilities")
+        self.update(packet)
+        if self.state.get("paused"):
+            return
+        for identity in list(self.agents):
+            if identity not in self.state["members"]:
+                agent = self.agents.pop(identity)
+                await agent.close()
+                self.release(identity)
+        for identity in self.state["members"]:
+            if identity not in self.agents:
+                self.agents[identity] = ActorRunner(ActorClient(self, identity), PlanningProxy(self, identity) if self.planner else None, execute=self.execute,
+                                                    log_path=self.log_path, buddy_id=identity, external_board=self.planner is None,
+                                                    world_graph=self.world_graph,
+                                                    team_completed_provider=lambda: self.completed_team_tasks,
+                                                    team_positions_provider=self.member_positions)
+        self._refresh_completed_team_tasks()
+        results = await asyncio.gather(*(agent.cycle() for agent in self.agents.values()), return_exceptions=True)
+        self._refresh_completed_team_tasks()
+        for identity, result in zip(self.agents, results):
+            if isinstance(result, Exception):
+                self.trace("member_cycle_error", buddy_id=identity, kind=type(result).__name__, detail=str(result)[:250])
+        self.update(await self.rpc("buddy_observe"))
+        await self.flush()
+
+    async def close(self):
+        self.closed = True
+        self.abort_plan()
+        with self.lock:
+            for ticket in self.pending.values():
+                ticket.finish(error=RuntimeError("Team host stopped"))
+            self.pending.clear()
+        await asyncio.gather(*(a.close() for a in self.agents.values()), return_exceptions=True)
+        self.world_graph.save()
+        self.executor.shutdown(wait=False, cancel_futures=True)
+
+
+CompanionTeamAgent = TeamRunner

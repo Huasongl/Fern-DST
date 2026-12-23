@@ -1,27 +1,34 @@
-.env
+# runtimes & models
+venv/
+Breeze/
+kokoro-multi-lang-v1_1/
+sherpa-onnx-*/
+*.tar.bz2
 __pycache__/
 *.pyc
-logs/
-.venv-mcp/
-archive/mods/dst_player_agent/scripts/jev_bridge_config.lua
-mods/dst_buddy_agent/scripts/jev_companion_config.lua
-dist/
-.vscode/
-data/agent_memory/
 
-# Skin pipeline generated previews, backups, and large local art sources
-skins/*.zip
-skins/*/work/
-skins/*/reference/
-skins/*/preview/
-skins/*/gifs/
-skins/*/review_data/
-skins/*/player_data/
-skins/*/tuner_data/
-skins/*/review.html
-skins/*/anim_player.html
-skins/*/skin_tuner.html
-skins/*/rework_plan.json
-assets/*-[12].png
-assets/*-[12].jpg
-promo-video/
+# runtime data (generated)
+decision_history/
+role_state/
+冒险记录/
+world_backups/
+logs/
+_archive/
+*.flag
+*.out
+*.err
+*.log
+*.wav
+
+# secrets / machine-local
+team_config.json
+qwen-local.dat
+qwen-devices.json
+autostart/wake.key
+autostart/installed.json
+autostart/merge-status.json
+autostart/game.txt
+cli.txt
+
+# per-machine voice settings (Setup.cmd writes enabled=false)
+voice.json

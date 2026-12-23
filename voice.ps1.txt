@@ -1,0 +1,38 @@
+﻿$ErrorActionPreference='Stop'
+$payload=[Console]::In.ReadToEnd()
+$cfg=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json
+if($cfg.voice -match '^Microsoft (Kokoro-[0-9]{1,3}|Breeze)$'){
+    $dir=Join-Path $env:LOCALAPPDATA 'DST-Xiaobai'
+    $si=New-Object System.Diagnostics.ProcessStartInfo
+    $si.FileName=Join-Path $dir 'venv\Scripts\python.exe'
+    $si.WorkingDirectory=$dir
+    $si.Arguments=if($cfg.voice -eq 'Microsoft Breeze'){'-m team_capabilities.voice.buddy_breeze'}else{'-m team_capabilities.voice.buddy_kokoro'}
+    $si.UseShellExecute=$false
+    $si.CreateNoWindow=$true
+    $si.EnvironmentVariables['DST_KOKORO_LINE']=$payload
+    $si.RedirectStandardOutput=$true
+    $proc=[System.Diagnostics.Process]::Start($si)
+    $proc.StandardOutput.BaseStream.CopyTo([Console]::OpenStandardOutput())
+    $proc.WaitForExit()
+    exit $proc.ExitCode
+}
+
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$s=[Windows.Media.SpeechSynthesis.SpeechSynthesizer,Windows.Media.SpeechSynthesis,ContentType=WindowsRuntime]::new()
+$streamType=[Windows.Media.SpeechSynthesis.SpeechSynthesisStream,Windows.Media.SpeechSynthesis,ContentType=WindowsRuntime]
+$v=[Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices | Where-Object DisplayName -eq $cfg.voice | Select-Object -First 1
+if(!$v){throw 'voice unavailable'}
+$s.Voice=$v
+$s.Options.SpeakingRate=[double]$cfg.speed
+$s.Options.AudioVolume=[double]$cfg.volume
+$op=$s.SynthesizeTextToStreamAsync([string]$cfg.text)
+$m=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetGenericArguments().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation' + [char]96 + '1' } | Select-Object -First 1
+$task=$m.MakeGenericMethod($streamType).Invoke($null,@($op))
+$stream=$task.GetAwaiter().GetResult()
+$inputStream=[System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+$outputStream=[Console]::OpenStandardOutput()
+$inputStream.CopyTo($outputStream)
+$outputStream.Flush()
+$inputStream.Dispose()
+$s.Dispose()

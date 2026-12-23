@@ -1,0 +1,113 @@
+{
+  "guide_file": "生存分工.txt",
+  "guide_max_chars": 6000,
+  "shared_codex_planner": true,
+  "team_strategy": true,
+  "port": 8766,
+  "default_backend": {
+    "type": "codex",
+    "model": "gpt-6.3-astra",
+    "effort": "low",
+    "session_mode": "persistent",
+    "command": null,
+    "dsh_url": null,
+    "api_url": null,
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "timeout": 120
+  },
+  "buddies": {
+    "buddy1": {
+      "name": "肥鱼",
+      "aliases": [
+        "大肥鱼"
+      ],
+      "character": "wendy",
+      "role": "forager",
+      "backend": {
+        "type": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "low"
+      },
+      "allow_external_handoff": true,
+      "restricted_actions": [
+        "give_owner",
+        "receive_item",
+        "attack",
+        "defend_owner",
+        "ignite_tree",
+        "withdraw",
+        "deposit",
+        "inspect_storage",
+        "drop_item",
+        "farm_plot"
+      ]
+    },
+    "buddy2": {
+      "name": "小克",
+      "aliases": [
+        "小可",
+        "小柯",
+        "小科",
+        "小客",
+        "小课"
+      ],
+      "character": "wilson",
+      "role": "camp_manager",
+      "backend": {
+        "type": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "low"
+      },
+      "allow_external_handoff": true,
+      "restricted_actions": []
+    },
+    "buddy3": {
+      "name": "阿吉",
+      "aliases": [
+        "小吉",
+        "吉哥"
+      ],
+      "character": "winona",
+      "role": "transplanter",
+      "backend": {
+        "type": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "low"
+      },
+      "allow_external_handoff": true,
+      "restricted_actions": [
+        "give_owner",
+        "receive_item",
+        "ignite_tree",
+        "withdraw",
+        "deposit",
+        "inspect_storage",
+        "farm_plot"
+      ]
+    },
+    "buddy4": {
+      "name": "米妮",
+      "aliases": [
+        "小米",
+        "米尼"
+      ],
+      "character": "wathgrithr",
+      "role": "combat_scout",
+      "backend": {
+        "type": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "low"
+      },
+      "allow_external_handoff": true,
+      "restricted_actions": [
+        "give_owner",
+        "receive_item",
+        "ignite_tree",
+        "withdraw",
+        "deposit",
+        "inspect_storage",
+        "farm_plot"
+      ]
+    }
+  }
+}

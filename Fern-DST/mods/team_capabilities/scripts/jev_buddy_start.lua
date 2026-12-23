@@ -1,0 +1,180 @@
+-- One flow per world/client. Only the local controller wake-up may repeat.
+local M={}
+local roles={
+    {id="buddy1",name="肥鱼",prefab="wendy"},
+    {id="buddy2",name="小克",prefab="wilson"},
+    {id="buddy3",name="阿吉",prefab="winona"},
+    {id="buddy4",name="米妮",prefab="wathgrithr"},
+}
+local delays={8,20,30}
+local function busy(control)
+    return control.enabled or control.mode=="autonomous" or control.revision~=0
+        or control.request_kind or control.instruction or next(control.messages or {})
+end
+
+function M.new(options)
+    local mode,goal=options.mode,options.goal
+    local hosted=options.team=="host_squad"
+    local size=(hosted or options.team=="squad") and 4 or options.team=="duo" and 2 or options.team=="feiyu" and 1 or 0
+    local expected={}
+    for i=1,size do expected[roles[i].id]=roles[i] end
+    local flow={done=false}
+    local attempts,total,next_wake=0,0,-math.huge
+    local synced,deadline,pending,client_ref
+    local issued={}
+
+    function flow:tick(client,now,online,wake,notice)
+        if mode~="controller" and mode~="summon" and mode~="auto" then return end
+        if not online then
+            if now>=next_wake and attempts<#delays and total<6 then
+                attempts,total=attempts+1,total+1
+                next_wake=now+delays[attempts]
+                wake()
+            elseif now>=next_wake and (attempts==#delays or total>=6) then
+                next_wake=math.huge
+                notice("本机伙伴后台未连接，请检查启动助手和配对设置。")
+            end
+            return
+        end
+        if next_wake==math.huge then next_wake=now+delays[1] end
+        attempts=0
+        if mode=="controller" or self.done or not client then return end
+        local function stop(text)
+            self.done=true
+            if text then notice(text) end
+        end
+        if size==0 then return stop("未识别伙伴组合，已跳过自动召唤。") end
+        if client_ref and client~=client_ref then return stop() end
+        client_ref=client
+
+        -- A pause also increments revision, even if no member is enabled now.
+        if busy(client.control) or next(client.deleting) or #client.summon_queue>0
+            or (client.summon_pending and not pending) then return stop() end
+        if not deadline then
+            deadline=now+15
+            client:fetch_roster(function(ok) synced=ok==true end)
+            return
+        end
+        if synced==false or now>=deadline then
+            return stop("伙伴名册或绑定未确认，已停止自动启动，请查看伙伴面板。")
+        end
+        if not synced or client.summon_pending or client.resume_versions then return end
+
+        -- set_autonomy affects every token in the roster, including self.
+        local rows={}
+        local conflict="伙伴名册或角色与预设不符，已保留当前队伍，请在面板确认。"
+        for _,row in ipairs(client.roster) do
+            local role=expected[row.id]
+            if not role or rows[row.id] or row.is_self or row.name~=role.name
+                or (row.dead and not (hosted and mode=="auto" and row.guid)) then
+                return stop(conflict)
+            end
+            rows[row.id]=row
+        end
+        for id,c in pairs(client.children) do
+            local role=expected[id]
+            if not role or c.team_name~=role.name then return stop(conflict) end
+            if busy(c.control) or c.after_intent or (c.snapshot or {}).action then return stop() end
+            for _,request in pairs(c.requests) do
+                if request.request.op~="state" then return stop() end
+            end
+        end
+        local missing
+        for i=1,size do
+            local role=roles[i]
+            local id=role.id
+            local row,c=rows[id],client.children[id]
+            if row and row.bound and c and c.token then
+                local s=c.snapshot
+                if not c:ready() then return end
+                local a=s.buddy
+                if s.is_self or s.buddy_id~=id or s.buddy_name~=role.name or not a
+                    or (a.dead and not (hosted and mode=="auto"))
+                    or a.prefab~=role.prefab or not a.guid or a.guid~=row.guid
+                    or ((s.owner and s.owner.guid==a.guid or false)~=(hosted and id=="buddy2"))
+                    or (hosted and id=="buddy2" and not s.host_manager) then return stop(conflict) end
+            elseif issued[id] or (row and row.bound) or (c and c.token) then
+                return stop("伙伴绑定未完成，已停止自动召唤，请在面板确认。")
+            else
+                missing=missing or role
+            end
+        end
+        if missing then
+            pending=missing.id
+            issued[pending]=true
+            deadline=now+25
+            if not client:summon(missing.name.." "..missing.prefab,hosted and missing.id=="buddy2") then
+                return stop("自动召唤未受理，请在伙伴面板重试。")
+            end
+            return
+        end
+        stop()
+        if mode=="auto" and type(goal)=="string" and goal:find("%S") then
+            client:set_autonomy(true,goal)
+        elseif mode=="auto" then
+            notice("伙伴已就绪，请在伙伴面板填写自主目标。")
+        end
+    end
+    return flow
+end
+
+local goals={
+    survive="自主合作生存，出生门附近安全建家，采集备料、种田做饭、储粮过冬。",
+    explore="先保三值和照明，白天探索不同区域，带回营地缺少的基础物资，不反复搜空区。",
+    camp="优先建立安全营地，准备科技、石火坑、烹饪锅和仓储，保持稳定食物来源。",
+    winter="先保温饱和照明，储粮备冬，安全时收集犬牙，在远离营地处布防。"
+}
+
+-- Only the player hosting this world can wake the local controller.
+function M.host(G,get,notice)
+    local net=G.TheNet
+    if not net or net:IsDedicated() or not net:GetIsHosting() then return end
+    local mode=get("buddy_start") or "auto"
+    if mode=="off" then return end
+    local team=get("buddy_team") or "duo"
+    local goal=goals[get("buddy_goal")] or goals.survive
+    if team=="host_squad" and (mode~="auto" or not G.ThePlayer or G.ThePlayer.prefab~="wilson") then
+        notice("房主小克需要选威尔逊和召唤并自主生存。未托管，未额外召唤。")
+        return
+    end
+    if team=="squad" or team=="host_squad" then goal=goal.."肥鱼觅食，小克建家，阿吉移栽，米妮护卫。" end
+    if team=="duo" then goal=goal.."肥鱼外出，小克管农田和后勤。" end
+    local ok,key=G.pcall(require,"jev_buddy_wake_key")
+    if not ok or type(key)~="string" or #key~=64 or not key:match("^%x+$") then
+        notice("自动启动未配对，请运行 Windows 安装包的 Install.cmd。仍可手动启动。")
+        return
+    end
+    local flow=M.new({mode=mode,team=team,goal=goal})
+    local world,warned=G.TheWorld,false
+    local function wake()
+        G.TheSim:QueryServer("http://127.0.0.1:18766/v1/wake",function(_,success,code)
+            if code~=204 and not warned and G.TheWorld==world then
+                warned=true
+                notice("本机助手未就绪，正在重试。也可手动启动控制器。")
+            end
+        end,"POST",key)
+    end
+    return function(client,now,online)
+        if G.TheWorld==world and net:GetIsHosting() then
+            flow:tick(client,now,online,wake,notice)
+            if team=="host_squad" and not world.ismastersim then
+                local child=client and client.children and client.children.buddy2
+                local s=child and child.snapshot
+                local p=G.ThePlayer
+                if p and p.EnableMovementPrediction and s and s.host_manager and s.bound
+                    and s.owner and s.buddy and s.owner.guid==s.buddy.guid and p.prefab=="wilson" then
+                    local active=child.control.enabled and child.control.mode=="autonomous"
+                    if active and p.components.locomotor then
+                        p:EnableMovementPrediction(false)
+                        p._jev_resume_prediction=true
+                    elseif not active and p._jev_resume_prediction then
+                        p:EnableMovementPrediction(true)
+                        p._jev_resume_prediction=nil
+                    end
+                end
+            end
+        end
+    end
+end
+
+return M
