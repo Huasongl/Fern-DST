@@ -1,9 +1,14 @@
 """One autonomous bulk gathering goal per actor. Store product names, never stale GUIDs."""
 from collections import Counter
 from uuid import uuid4
+from team_capabilities.perception.safety import recovered_at_cap
 
 # Vanilla stack sizes. Gold for the first science machine is an exact prerequisite.
 STACK = {"cutgrass":40,"twigs":40,"flint":40,"log":20,"rocks":40}
+# Before science the host needs a torch reserve, both basic tools and
+# enough logs for the lab plus emergency heat. Do not chase whole stacks.
+SOLO_START = {"cutgrass":5,"twigs":6,"flint":3,"log":6,"rocks":6}
+SOLO_KITCHEN = dict(SOLO_START, twigs=8, rocks=9)
 FINISHED = {"done","expired","failed","cancelled"}
 PREFIX = "bulk_"
 
@@ -42,17 +47,18 @@ def visible_first_gold(row, slot, restricted):
     return False
 
 
-def safe_window(row):
+def safe_window(row, *, stack_limit=14):
     o = row["observation"]
     b,w = o["buddy"],o.get("world") or {}
     if (w.get("phase") not in ("day","dusk") or (w.get("phase")=="dusk" and w.get("seconds_until_next_phase",0)<45)
             or b.get("dead") or b.get("freezing") or b.get("overheating")
-            or not 10 < b.get("temperature",30) < 60 or len(b.get("inventory") or {})>=14
+            or not 10 < b.get("temperature",30) < 60 or len(b.get("inventory") or {})>=stack_limit
             or row.get("review_reason") in ("return_at_risk","return_deadline_missed")
             or row.get("_urgent_offers")):
         return False
-    return all(b.get(k,0)>fraction*b.get(k+"_max",1)
-               for k,fraction in (("health",.45),("hunger",.5),("sanity",.35)))
+    return ((recovered_at_cap(b) or b.get("health",0)>.45*b.get("health_max",1))
+            and b.get("hunger",0)>.5*b.get("hunger_max",1)
+            and b.get("sanity",0)>.35*b.get("sanity_max",1))
 
 
 def available(row,restricted):
@@ -146,6 +152,18 @@ class GatherQueue:
             return
         bag=Counter(b.get("inventory") or {})
         opening=first_gold_shift(row)
+        from team_capabilities.runtime.buddy_config import is_wendy_host
+        from team_capabilities.camp.buddy_supply import needs_lab
+        hh=row.get("household") or {}
+        solo_start=(is_wendy_host(row,slot) and set(hh.get("members") or {})=={slot}
+                    and hh.get("world_id")==o["world"].get("world_id") and needs_lab(o,hh))
+        limits=SOLO_START if solo_start else STACK
+        if not solo_start and slot=="buddy1" and is_wendy_host(row,slot):
+            from team_capabilities.camp.solo_kitchen import stage
+            if stage(row)=="build":
+                # Keep incidental gathering local until the first pot is built.
+                solo_start=True
+                limits=SOLO_KITCHEN
         mission=(row.get("_strategy") or {}).get("job")
         if mission in ("hunt","fish","silk","deliver","camp","charcoal"):
             return
@@ -160,15 +178,19 @@ class GatherQueue:
             # Let a one-step tool supply request through unchanged.
             return
         # Preserve committed work. Pick a distinct first material when possible.
-        order=sorted(opts,key=lambda p:(p in reserved,p!=preferred,opts[p],p))
+        if solo_start:
+            # Do not stretch a local pickup into a frontier search. Only
+            # dedicated tool/mineral jobs should lead the host out of sight.
+            self.queue.clear()
+        order=sorted(opts,key=lambda p:(p in reserved,solo_start and p not in ("flint","twigs"),p!=preferred,opts[p],p))
         for p in order:
-            if p not in self.queue and bag[p]<STACK[p]:self.queue.append(p)
+            if p not in self.queue and bag[p]<limits[p]:self.queue.append(p)
         # The same task can resume beyond the last visible patch. Never search
         # on the strength of a stale GUID. The executor chooses the next frontier.
-        can_search="search" in o["capabilities"] and "search" not in restricted
+        can_search=not solo_start and "search" in o["capabilities"] and "search" not in restricted
         if "inventory" in restricted or "collect" in restricted or "collect" not in o["capabilities"]:return
         resume=self.queue[0] if self.queue else None
-        candidates=[p for p in self.queue if self.retry.get(p,0)<=now and bag[p]<STACK[p]
+        candidates=[p for p in self.queue if self.retry.get(p,0)<=now and bag[p]<limits[p]
                     and not (opening and p=="flint")
                     and p not in (row.get("unsafe_products") or ())
                     and (p in opts or (can_search and p==resume and bag[p] and p in {"cutgrass","twigs","flint"}))]
@@ -185,7 +207,6 @@ class GatherQueue:
         if not p:return
         self.queue.remove(p)
         self.queue.insert(0,p)
-        target=dict(type="inventory",prefab=p,count=STACK[p],
-                    allow_search="search" in o["capabilities"] and "search" not in restricted)
-        return dict(id=PREFIX+uuid4().hex[:12],title="整组采集",focus=True,priority=1,
+        target=dict(type="inventory",prefab=p,count=limits[p],allow_search=can_search)
+        return dict(id=PREFIX+uuid4().hex[:12],title="开局小批采集" if solo_start else "整组采集",focus=True,priority=1,
                     search_budget_seconds=50,search_budget_distance=140,target=target)

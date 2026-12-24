@@ -111,11 +111,15 @@ def seek_warmth(row,slot,restricted):
             or "thermal" not in caps or set(restricted)&{"thermal_comfort","equip","inventory","refuel","structure"}):
         return
     pits=[v for v in (o.get("places") or {}).get("buildings") or []
-          if v.get("prefab") in ("firepit","campfire") and v.get("status") not in ("missing","unavailable")]
+          if v.get("prefab") in ("firepit","campfire") and v.get("status")=="observed"
+          and (v.get("arrived") or _distance(v,b.get("position"))<=15)]
     night=(o.get("world") or {}).get("phase")=="night"
     if pits:
-        # Thermal executor ranks all known fires. Reject unknown or distant routes.
+        # Only the closest live heat source matters. A stale campfire is not heat.
         fuels={v.get("building_id"):v for v in (o.get("refueling") or {}).get("targets") or []}
+        if any(fuels.get(p.get("id"),{}).get("lit") for p in pits):
+            pits=[min((p for p in pits if fuels.get(p.get("id"),{}).get("lit")),
+                      key=lambda p:_distance(p,b.get("position")))]
         for pit in pits:
             if (pit.get("status")!="observed" or not pit.get("id")
                     or not pit.get("arrived") and ("visit_building" not in caps or "visit_building" in restricted

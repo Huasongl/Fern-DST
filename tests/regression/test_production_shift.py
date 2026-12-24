@@ -191,6 +191,7 @@ class NativeIgnition(unittest.TestCase):
         package.loaded.jev_pond_fishing=package.loaded.jev_home_farm
         """)
         path=Path(__file__).resolve().parents[2]/"Fern-DST/mods/team_capabilities/scripts/jev_companion_actions.lua"
+        lua.globals().package.path=path.parent.as_posix()+"/?.lua;"+lua.globals().package.path
         lua.globals().module=lua.execute(path.read_text("utf-8"))
         lua.execute("""
         local function unit(x,tag)

@@ -67,7 +67,14 @@ def _construction(o,home,free,existing,household=None):
     existing_bin=field.get("seed_bin") if seed else field.get("supplies_bin")
     boxes=[p for p in planning_sites(o,household) if p.get("prefab")=="treasurechest"
            and p.get("status") in ("observed","unconfirmed") and _distance(home,p)<=14]
-    if any(p.get("status")=="unconfirmed" for p in boxes) or len(boxes)>int(seed or supplies):
+    owned={existing_bin}
+    if field.get("solo_storage") and supplies:
+        from team_capabilities.camp.buddy_stockpile import solo_chests
+        owned={c["guid"] for c in solo_chests(o)}
+        if not owned or len(owned)!=field.get("solo_bin_count"):
+            return {}
+        purpose="物资箱"
+    if any(p.get("status")=="unconfirmed" for p in boxes) or len(boxes)>(len(owned) if seed or supplies else 0):
         return {"状态":"附近有归属未核实的木箱，暂缓自动建箱"}
     raw=o.get("structures")
     if not isinstance(raw,list) and raw!={}:
@@ -76,7 +83,7 @@ def _construction(o,home,free,existing,household=None):
                if v.get("prefab")=="treasurechest" and _distance(v,home)<=14]
     if (seed or supplies) and not any(v.get("guid")==existing_bin for v in positions+boxes):
         return {"状态":"核实原箱位置，避免选址重叠"}
-    if any(v.get("guid")!=existing_bin for v in positions if v.get("guid")):
+    if any(v.get("guid") not in owned for v in positions if v.get("guid")):
         return {"状态":"未知木箱不认领，先复核选址"}
     missing=materials(recipe,o["recipes"],free)
     if missing:
@@ -95,6 +102,8 @@ def _construction(o,home,free,existing,household=None):
            for dx,dz in ((3,0),(0,0),(0,3),(0,-3),(-3,0))]
     if seed or supplies:
         sites=sites[1:]+sites[:1]
+    if field.get("solo_storage") and supplies:
+        sites.extend(dict(x=home["x"]+dx,z=home["z"]+dz) for dx in (-4,4) for dz in (-4,4))
     old=positions+boxes
     for site in sites:
         gap=min((_distance(site,p) for p in old),default=6)

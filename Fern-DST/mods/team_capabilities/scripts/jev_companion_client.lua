@@ -193,7 +193,11 @@ function M.new(env)
     function self:tick()
         local now=env.now()
         local expired={}
-        for id,pending in pairs(self.requests) do if now-pending.at>(pending.request.op=="pond_fish" and 65 or 10) then expired[#expired+1]=id end end
+        for id,pending in pairs(self.requests) do
+            local req=pending.request
+            local limit=req.op=="pond_fish" and 65 or req.op=="work" and req.args and req.args.continuous and 17 or 10
+            if now-pending.at>limit then expired[#expired+1]=id end
+        end
         for _,id in ipairs(expired) do
             local p=self.requests[id];self.requests[id]=nil
             if p.request.op=="state" then self.state_pending=nil end
@@ -645,7 +649,8 @@ function M.new_team(env)
             or s.buddy_id~=row.id or s.buddy_name~=row.name or row.guid~=a.guid
             or (s.owner or {}).guid~=owner or snapshot_world(s)~=world
             or (a.guid==owner)~=(s.host_manager==true)
-            or (s.host_manager and (row.id~="buddy2" or a.prefab~="wilson")) then return false end
+            or (s.host_manager and not ((row.id=="buddy2" and a.prefab=="wilson")
+                or (row.id=="buddy1" and a.prefab=="wendy"))) then return false end
         return true
     end
     local function checkpoint()

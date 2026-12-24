@@ -10,6 +10,21 @@ local function farmer(a,slot)
     return slot and slot.id=="buddy2" and (a.prefab=="wickerbottom" or a.prefab=="wilson")
         and (not a.userid or a.userid=="" or (slot.host_manager==true and a._jev_companion_owner==a.userid))
 end
+-- Only the native builder event writes this marker. Keep it on the chest,
+-- since the managed player is saved separately from companion pawns.
+function M.attach_storage(inst)
+    local save,load=inst.OnSave,inst.OnLoad
+    inst.OnSave=function(chest,data,...)
+        if chest._jev_solo_owner then data.jev_solo_owner=chest._jev_solo_owner end
+        if save then return save(chest,data,...) end
+    end
+    inst.OnLoad=function(chest,data,...)
+        if data and type(data.jev_solo_owner)=="string" and data.jev_solo_owner~="" then
+            chest._jev_solo_owner=data.jev_solo_owner
+        end
+        if load then return load(chest,data,...) end
+    end
+end
 local function number(v)
     return type(v)=="number" and v==v and math.abs(v)<100000
 end
@@ -42,11 +57,33 @@ function M.new(G,E,push)
         end
         return a._jev_seed_bin,a._jev_supplies_bin
     end
-    function F.mark_bin(a,item)
+    local function solo(a,slot)
+        return slot and slot.id=="buddy1" and slot.host_manager==true and a.prefab=="wendy"
+            and a.userid and a.userid~="" and a._jev_companion_owner==a.userid
+            and E.is_host_manager and E.is_host_manager(a)
+    end
+    local function at_home(e,home,limit)
+        if not home or not number(home.x) or not number(home.z) then return false end
+        local x,z=E.position(e)
+        return (x-home.x)^2+(z-home.z)^2<=limit*limit
+    end
+    function F.can_mark_bin(a)
+        return farmer(a,a._jev_companion_slot) or solo(a,a._jev_companion_slot)
+    end
+    function F.mark_bin(a,item,new_build)
         local slot=a._jev_companion_slot
-        if not farmer(a,slot)
-            or not valid_bin(item) then return end
+        if not F.can_mark_bin(a) or not valid_bin(item) then return end
         local seed,supplies=actor_bins(a)
+        if solo(a,slot) then
+            local home=a._jev_companion_places and a._jev_companion_places.home
+            if (not supplies or new_build==true) and not item._jev_solo_owner and at_home(item,home,10) then
+                item._jev_solo_owner=a.userid
+                a._jev_supplies_bin=supplies or item
+                a._jev_solo_bins=a._jev_solo_bins or {}
+                a._jev_solo_bins[item.GUID]=item
+            end
+            return
+        end
         if item==seed or item==supplies then return end
         -- A replacement fills only the vacant role. Never relabel the survivor.
         if not supplies and slot.camp_manager then
@@ -71,9 +108,38 @@ function M.new(G,E,push)
         return safe(e) and E.distance(a,e)<=radius and e.GUID or nil
     end
     -- Only publish the manager's actual tagged supplies bin, never a nearby lookalike.
-    function F.shared_storage(a)
+    function F.shared_storage(a,entities)
         local slot=a._jev_companion_slot
         local owner=a._jev_companion_owner
+        if solo(a,slot) and not E.dead(a) then
+            local home=a._jev_companion_places and a._jev_companion_places.home
+            local near=at_home(a,home,8)
+            local _,bin=actor_bins(a)
+            local known=a._jev_solo_bins or {}
+            a._jev_solo_bins=known
+            if bin then known[bin.GUID]=bin end
+            if near then
+                for _,e in ipairs(entities or {}) do
+                    if e._jev_solo_owner==owner and valid_bin(e) and at_home(e,home,10) then
+                        known[e.GUID]=e
+                    end
+                end
+            end
+            local ids,count={},0
+            local primary
+            for guid,e in pairs(known) do
+                if valid_bin(e) and e._jev_solo_owner==owner and at_home(e,home,10) then
+                    count=count+1
+                    if not primary or guid<primary.GUID then primary=e end
+                    if near and visible_bin(a,e) then ids[#ids+1]=guid end
+                else known[guid]=nil end
+            end
+            table.sort(ids)
+            a._jev_supplies_bin=primary
+            return {team_storage=true,shared_supplies=true,solo_storage=true,near_home=near,
+                    has_seed_bin=false,has_supplies_bin=count>0,supplies_bin=ids[1],
+                    supplies_bins=ids,solo_bin_count=count}
+        end
         if not slot or not slot.camp_manager or slot.id=="buddy2" or not owner or owner=="" then return end
         local manager=slot.camp_manager()
         if not manager or manager._jev_companion_owner~=owner or not farmer(manager,manager._jev_companion_slot)

@@ -14,14 +14,31 @@ def _ratio(b, key):
     return 0
 
 
-def immediate_risk(o):
+def by_fire(o):
+    """Older game snapshots omit LightWatcher. Require a live, close cooking fire."""
+    if (o.get("buddy") or {}).get("in_light") is False:
+        return False
+    return any(f.get("lit") and f.get("prefab") in ("firepit","campfire")
+               and _number(f.get("distance")) and 0 <= f["distance"] <= 3
+               for f in (o.get("refueling") or {}).get("targets") or ())
+
+
+def recovered_at_cap(b):
+    """Ordinary work only. Do not lower combat or night travel thresholds."""
+    hp,cap,base=(b.get(k) for k in ("health","health_cap","health_max"))
+    return all(_number(n) for n in (hp,cap,base)) and 30<=cap<base and cap<=hp<=base
+
+
+def immediate_risk(o, *, gathering=False):
     """An emergency may interrupt ordinary work, even between native actions."""
     b = o.get("buddy") or {}
     if b.get("dead") or o.get("escape") or b.get("freezing") or b.get("overheating"):
         return True
-    if (o.get("world") or {}).get("phase") == "night" and not b.get("in_light"):
+    if (o.get("world") or {}).get("phase") == "night" and not (b.get("in_light") or by_fire(o)):
         return True
-    if any(_ratio(b, key) <= .25 for key in ("hunger","health","sanity")):
+    if any(_ratio(b, key) <= .25 for key in ("hunger","sanity")):
+        return True
+    if _ratio(b,"health")<=.25 and not (gathering and recovered_at_cap(b)):
         return True
     return any(e.get("targeting_buddy") or e.get("hostile") and
                (not _number(e.get("distance")) or e["distance"] < 10)

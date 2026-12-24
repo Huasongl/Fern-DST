@@ -242,6 +242,18 @@ class Tests(unittest.TestCase):
         self.r["current_task_board"]=dict(tasks=[task])
         return task
 
+    def test_release_only_local_unreachable_recovery_leg(self):
+        task=self.blocked_patch()
+        task.update(title="回收遗物",blocked_reason="move_to_blocked_destination",
+                    target=dict(type="move_to",x=57.68,z=-370.37))
+        self.f.owned.clear()
+        self.assertIsNone(self.f.stalled_batch(self.r,1))
+        self.f.owned.add(task["id"])
+        self.assertIsNone(self.f.stalled_batch(self.r,7))
+        self.assertTrue(self.step(11))
+        self.assertNotIn(task["id"],self.f.owned)
+        self.assertEqual(self.client.rpc.await_args.args[0],"delete_task")
+
     def test_blocked_local_batch_yields_only_after_stable_shortfall(self):
         task=self.blocked_patch()
         with patch.object(self.f,"patch",return_value=None), patch.object(self.f,"bulk_step",new=AsyncMock(return_value=False)):

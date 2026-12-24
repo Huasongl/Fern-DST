@@ -97,7 +97,7 @@ def miner_handoff(local,rows):
             return {src:dict(type="give_buddy",target_buddy_id="buddy3",prefab="flint",count=1)}
 
 
-def opening_safe(row,slot,*,until=4,confirmed_dead=()):
+def opening_safe(row,slot,*,until=4,confirmed_dead=(),solo_host=False):
     from team_capabilities.survival.buddy_evening import spectator
     from team_capabilities.camp.buddy_foundation import survival_goal
     o=row.get("observation") or {}
@@ -105,7 +105,10 @@ def opening_safe(row,slot,*,until=4,confirmed_dead=()):
     w=o.get("world") or {}
     hh=row.get("household") or {}
     member=(hh.get("members") or {}).get(slot) or {}
-    return (slot in LANES and set(hh.get("members") or {})==set(LANES)
+    if solo_host:
+        from team_capabilities.runtime.buddy_config import is_wendy_host
+        if not is_wendy_host(row,slot):return False
+    return (slot in LANES and set(hh.get("members") or {})==({slot} if solo_host else set(LANES))
             and (hh.get("complete") or (confirmed_dead and all(
                 m.get("verified") or k in confirmed_dead for k,m in hh["members"].items())))
             and member.get("verified") and not member.get("jobs")

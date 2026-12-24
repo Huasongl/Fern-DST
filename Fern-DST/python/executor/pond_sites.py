@@ -5,6 +5,18 @@ from common.task_timing import number
 from executor.world_graph import CELL, cell_at
 
 
+def hunting_sites(graph, observed, limit=8):
+    """Static landmarks from the current shared map. No live target IDs."""
+    world = (observed.get("world") or {}).get("world_id")
+    pos = (observed.get("buddy") or {}).get("position") or {}
+    if not world or world != getattr(graph, "world_id", None) or not all(number(pos.get(k)) for k in ("x","z")):
+        return []
+    hints = [dict(kind=p["prefab"], x=p["x"], z=p["z"], world_id=world)
+             for p in graph.pois.values() if p.get("prefab") in {"pond","tallbirdnest"}
+             and number(p.get("x")) and number(p.get("z"))]
+    return sorted(hints, key=lambda p: math.hypot(pos["x"]-p["x"], pos["z"]-p["z"]))[:limit]
+
+
 def pond_sites(graph, observed, limit=8):
     """Only send shore hints. Neither GUIDs nor a remembered site authorize an action."""
     world = (observed.get("world") or {}).get("world_id")

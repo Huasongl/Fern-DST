@@ -1,52 +1,144 @@
 """Ephemeral peer speech. Never enqueue a user command or an extra planning turn."""
 import threading,time,re
+from math import hypot
+from team_capabilities.perception.safety import by_fire, immediate_risk
 from team_capabilities.runtime.buddy_config import buddy_names
 from team_capabilities.voice.team_feed import post
 from collections import deque
 NAMES = buddy_names()
 CHAT_INTERVAL = 90
-# Used only when the planner hasn't supplied a line. No action or model request.
-SMALL_TALK = {
-    "vein": ("我包里终于有金子啦！","这一趟总算没白跑。"),
-    "pickaxe": ("镐子到手！就差块石头给我试试了。","先说好，别拿门柱试。"),
-    "revived": ("我又活过来啦，刚才可真悬。","回来就好，先缓口气。"),
-    "stone": ("我这包还差一块石头就够造一本了。","金子都找到了，倒让石头难住了。"),
-    "lab": ("科学机器的材料我这儿齐啦！","这回总算能把木头从包里卸下来了。"),
-    "stalled": ("这丛树枝可真难伺候。","换一丛吧，别跟它较劲。"),
-    "snack": ("肚子里那只小鼓又开始敲了。","我还以为是脚步声呢。"),
-    "menu": ("你说咱们什么时候能吃上大餐啊？","先把菜单想好，走路都有劲了。"),
-    "soup": ("我现在闭上眼睛都能闻到炖肉香。","先睁开，别撞树上啦。"),
-    "rain": ("下雨啦，你喜欢听雨声吗？","喜欢，前提是我在屋里。"),
-    "night": ("要是影子也得过夜，它怕不怕黑？","它要是怕黑，那我可就放心了。"),
-    "dusk": ("你说天边这颜色像不像烤南瓜？","我刚才还不饿的，谢谢你啊。"),
-    "autumn": ("秋天要是能多待几天就好了。","可以啊，谁去跟冬天商量一下？"),
-    "winter": ("冬天你最想念什么？","秋天。还有秋天的浆果。"),
-    "logs": ("木头背久了，我都快长年轮了。","那我得数数你今年几岁了。"),
-    "flowers": ("你觉得花环配什么衣服好看？","随便配，别让牛先尝一口就行。"),
-    "pond": ("青蛙在池塘边开会，都聊些什么呀？","估计在讨论谁把鱼钓走了。"),
-    "grass": ("我现在看见草，脑子里就自动搓绳子。","那你看见树枝，是不是就想扎篱笆？"),
-    "gold": ("要是金子会发光就好找了。","那我晚上第一个去找，白天睡懒觉。"),
-    "home": ("以后咱家门口种点什么好？","浆果吧，出门就能吃早饭。"),
-    "trail": ("你给自己这条路起个名呗。","就叫差一点就到了。"),
-    "cooking": ("假如今晚能点菜，你选什么？","肉丸。记得给我捏个大点儿的。"),
-    "map": ("你认路靠什么呀？","靠直觉。迷路了再靠地图。"),
-    "backpack": ("要是能多长一只手就好了。","我猜不到半天，你又得嫌包小了。"),
-    "breakfast": ("早饭和晚饭，你觉得哪顿最重要？","夹在中间那顿，你怎么给忘了？"),
-}
-# item -> (spoken name, useful quantity, question). No request to change tasks.
-SUPPLIES={
-    'goldnugget':('金子',1,'找到金子没呀？'),
-    'cutgrass':('草',8,'你那儿攒了多少草呀？'),
-    'twigs':('树枝',8,'树枝攒得怎么样啦？'),
-    'log':('木头',5,'你那边木头多不多？'),
-    'rocks':('石头',4,'你包里有多少石头呀？'),
-    'flint':('燧石',2,'燧石有着落了吗？'),
-    'silk':('蛛丝',1,'你那儿有蛛丝吗？'),
-    'smallmeat':('小肉',1,'今天有肉吃吗？'),
-    'froglegs':('蛙腿',1,'有蛙腿吃吗？'),
-    'berries':('浆果',2,'路上采到浆果了吗？'),
-    'carrot':('胡萝卜',2,'你带了多少胡萝卜呀？'),
-}
+# The team planner supplies the full exchange in a single response.
+# Text never enters the task board or produces another model request.
+FOLLOW_INTERVAL = 120
+FOLLOW_DELAY = 5
+REPORT_TTL = 14
+
+
+class PlanConversation:
+    def __init__(self):
+        self.pending=None
+        self.last_follow=float('-inf')
+        self.recent=deque(maxlen=16)
+        self.camp_pair=None
+
+    @staticmethod
+    def together(rows,speakers):
+        idle={}
+        for k,row in rows.items():
+            o=row.get('observation') or {}
+            if (row.get('active_task_id') or (o.get('action') or {}).get('status')=='running'
+                    or (o.get('world') or {}).get('phase')!='night' or not by_fire(o)
+                    or immediate_risk(o)):continue
+            pos=(o.get("buddy") or {}).get("position") or {}
+            if all(isinstance(pos.get(c),(int,float)) for c in ("x","z")):idle[k]=pos
+        if not speakers or not all(k in idle for k in speakers):return False
+        p=idle[speakers[0]]
+        near={k for k,q in idle.items() if hypot(p['x']-q['x'],p['z']-q['z'])<=7}
+        return len(near)>=2 and all(k in near for k in speakers)
+
+    def fireside_turn(self, director, rows, channel, now):
+        """Consume a dusk anecdote once, only with its intended listeners at camp."""
+        from team_capabilities.planning.buddy_campaign import identity
+        if not director.fireside or self.pending:return
+        day,lines=director.fireside
+        if any(k not in rows or identity(rows[k])!=owner for k,_,owner in lines):
+            director.fireside=None
+            return
+        w=rows[lines[0][0]]['observation']['world']
+        if w.get('day')!=day:
+            director.fireside=None
+            return
+        if (w.get('phase')!='night' or not channel.safe or
+                any(now-t<22 for t,_,_ in channel.recent)):return
+        speakers=tuple(k for k,_,_ in lines)
+        if not self.together(rows,speakers):return
+        director.fireside=None
+        return now,lines,speakers
+
+    def next_line(self,report,rows,channel,now,interrupted=False):
+        from team_capabilities.planning.buddy_campaign import allowed, identity
+        from team_capabilities.perception.safety import immediate_risk
+        pending,self.pending=self.pending,None
+        if interrupted or not channel.local_active or any(
+                (r.get('interaction') or {}).get('messages') or
+                (r.get('interaction') or {}).get('instruction') for r in rows.values()):
+            return
+        if report:
+            at,lines=report[:2]
+            self.camp_pair=report[2] if len(report)>2 else None
+            if not lines:return
+            first,follow=lines[0],lines[1:]
+            if now-at>REPORT_TTL:return
+            if any(now-t<10 for t,_,_ in channel.recent):return
+        elif pending:
+            at,previous,first=pending
+            if self.camp_pair and not self.together(rows,self.camp_pair):return
+            if now-at>REPORT_TTL or not channel.recent or channel.recent[-1][1:]!=previous:return
+            if now-at<FOLLOW_DELAY:
+                self.pending=pending
+                return
+            follow=()
+        else:return
+        k,text,owner=first
+        row=rows.get(k) or {}
+        if (k not in channel.available or not row.get('version') or not allowed(row)
+                or identity(row)!=owner or immediate_risk(row['observation'])
+                or any(now-t<15 for t,_,_ in channel.players)
+                or any(not r.get('version') for r in rows.values())):return
+        if not report and not channel.safe:return
+        key=re.sub(r'[\W_]+','',text).casefold()
+        if not key or key in self.recent:return
+        return k,text,follow
+
+    def sent(self,turn,now):
+        k,text,follow=turn
+        self.recent.append(re.sub(r'[\W_]+','',text).casefold())
+        if follow and now-self.last_follow>=FOLLOW_INTERVAL:
+            self.pending=now,(k,text),follow[0]
+            self.last_follow=now
+
+
+class SoloRemarks:
+    """Throttle only optional replies attached to normal solo plans."""
+    def __init__(self):
+        self.identity=None
+        self.last=-1e9
+        self.recent=deque(maxlen=6)
+        self.slot=None
+        self.safe=False
+        self.direct=False
+
+    def update(self,data):
+        rows=data.get("members") or {}
+        self.slot=next(iter(rows)) if len(rows)==1 else None
+        row=rows.get(self.slot) or {}
+        o=row.get("observation") or {}
+        b=o.get("buddy") or {}
+        c=row.get("interaction") or {}
+        world=(o.get("world") or {}).get("world_id")
+        key=(world,self.slot,b.get("guid"),b.get("prefab")) if world and self.slot else None
+        if key!=self.identity:
+            self.identity=key
+            self.last=-1e9
+            self.recent.clear()
+        self.direct=bool(c.get("messages") or c.get("instruction") or c.get("mode")!="autonomous")
+        self.safe=bool(key and b.get("guid") and row.get("ready") and o.get("bound")
+                       and not data.get("paused") and not row.get("paused") and c.get("enabled")
+                       and not row.get("is_self") and not o.get("is_self") and not immediate_risk(o)
+                       and (o.get("action") or {}).get("op") not in ("attack","sleep_in_tent"))
+
+    def optional(self,k,text,outcome):
+        return bool(self.slot and k==self.slot and not self.direct and not outcome
+                    and table.category(text,outcome)=="casual")
+
+    def allow(self,text,now):
+        return self.safe and now-self.last>=CHAT_INTERVAL and text not in self.recent
+
+    def sent(self,text,now):
+        self.last=now
+        self.recent.append(text)
+
+
 class Table:
     def __init__(self):
         self.lock=threading.Lock()
@@ -59,17 +151,8 @@ class Table:
         self.world=None
         self.players=deque(maxlen=3)
         self.label=None
-        self.answer=None
-        self.retry_at=0
         self.first=True
-        self.reported={}
-        self.turns={}
         self.last_call=time.monotonic()
-        self.prefer_chat=True
-        self.changes={}
-        self.previous={}
-        self.used_topics=set()
-        self.stock_seen={}
         self.next_speech={}
         self.safe=False
         self.waiting=None
@@ -103,10 +186,9 @@ class Table:
             worlds={x[0] for x in ids} if self.local_active else set()
             if len(worlds)==1 and None not in worlds and self.world!=next(iter(worlds)):
                 self.world=next(iter(worlds));self.players.clear();post('clear')
-                self.reported.clear();self.turns.clear();self.retry_at=0;self.first=True
-                self.prefer_chat=True;self.answer=self.waiting=None;self.recent.clear()
-                self.changes.clear();self.previous.clear()
-                self.used_topics.clear();self.stock_seen.clear()
+                self.first=True
+                self.waiting=None
+                self.recent.clear()
             if self.first and self.local_active:
                 self.last_call=time.monotonic()-CHAT_INTERVAL+12
                 self.first=False
@@ -120,14 +202,12 @@ class Table:
             for slot,row in rows.items():
                 obs=row.get('observation') or {}
                 b=obs.get('buddy') or {}
-                if self.local_active and b.get('guid') and not snap.get('paused'):
-                    self.observe_context(slot,row)
                 if (not b.get('guid') or b.get('dead') or b.get('freezing') or b.get('overheating')
                     or (b.get('health') or 0)<30
                     or any(e.get('targeting_buddy') or (e.get('hostile') and e.get('distance',0)<10)
                            for e in obs.get('enemies') or [])
                     or obs.get('escape') or ((obs.get('world') or {}).get('phase')=='night'
-                        and not lit_here(obs))
+                        and not (lit_here(obs) or by_fire(obs)))
                     or (obs.get('action') or {}).get('op') in ('attack','sleep_in_tent')):
                     self.safe=False
                     continue
@@ -136,7 +216,6 @@ class Table:
             if self.ident!=ident:
                 if self.ident is None and ident:
                     self.next_speech.clear()
-                self.answer=None
                 self.recent.clear()
                 self.waiting=None
             self.present=tuple(living)
@@ -158,13 +237,17 @@ class Table:
             if kind!='casual':return now>=self.next_speech.get((kind,k),0)
             if not self.active or not self.safe:return False
             return now-self.last_call>=CHAT_INTERVAL or bool(self.waiting and self.waiting[0]==k and now-self.waiting[1]<20)
-    def said(self,k,text,direct=False,outcome=None):
+    def said(self,k,text,direct=False,outcome=None,planned=False):
         if k not in NAMES or not text:return
         with self.lock:
             post("text",text,NAMES[k])
             now=time.monotonic()
             self.recent.append((now,k,text))
             kind=self.category(text,outcome)
+            if planned:
+                self.last_call=now
+                self.waiting=None
+                return
             if direct:
                 self.last_call=max(self.last_call,now-CHAT_INTERVAL+45)
                 self.waiting=None
@@ -181,136 +264,6 @@ class Table:
                 other=next((i for i in self.present if i!=k and NAMES.get(i)
                             and NAMES[i].lower() in text.lower()),None)
                 self.waiting=(other,now,text) if other else None
-    def observe_context(self,slot,row):
-        """Retain only the onset of facts that are still true in this world."""
-        o=row['observation']
-        b=o['buddy']
-        bag=b.get('inventory') or {}
-        old=self.previous.get(slot)
-        dead=bool(b.get('dead'))
-        self.previous[slot]=(b['guid'],dead)
-        if dead or (old and old[0]!=b['guid']):
-            self.changes.pop(slot,None)
-        if dead:return
-        facts=set()
-        last=self.changes.get(slot,{})
-        if old==(b['guid'],True) or 'revived' in last:facts.add('revived')
-        if bag.get('pickaxe'):facts.add('pickaxe')
-        if bag.get('goldnugget'):
-            facts.add('vein')
-            recipe=(o.get('recipes') or {}).get('researchlab') or {}
-            buildings=(row.get('household') or {}).get('buildings') or {}
-            if 'researchlab' not in buildings and 'researchlab2' not in buildings and bag.get('log',0)>=4:
-                if bag.get('rocks')==3:facts.add('stone')
-                if bag.get('rocks',0)>=4 and recipe.get('ready'):facts.add('lab')
-        tasks=(row.get('current_task_board') or {}).get('tasks') or []
-        if any(t.get('status')=='blocked' and (t.get('target') or {}).get('prefab')=='twigs' for t in tasks):
-            facts.add('stalled')
-        now=time.monotonic()
-        self.changes[slot]={topic:last.get(topic,now) for topic in facts}
-
-    def small_talk(self,rows,bags,now):
-        speakers=sorted(self.available.intersection(rows),key=lambda k:(self.turns.get(k,0),k))
-        if len(speakers)<2:return
-        for topic in ('lab','stone','revived','vein','stalled','pickaxe'):
-            if topic in self.used_topics:continue
-            for ask in speakers:
-                age=now-self.changes.get(ask,{}).get(topic,float('-inf'))
-                if age>45 or (topic=='stalled' and age<2):continue
-                who=next(k for k in speakers if k!=ask)
-                return ask,NAMES[who]+'，'+SMALL_TALK[topic][0],(who,'chat/'+topic)
-        ask,who=speakers[:2]
-        o=rows[ask]['observation']
-        w=o.get('world') or {}
-        if not w.get('day'):return
-        topics=['rain' if w.get('israining') else w.get('phase'),w.get('season')]
-        if bags[ask].get('log',0)>=5:topics.append('logs')
-        if bags[ask].get('petals'):topics.append('flowers')
-        if any(p.get('prefab')=='pond' for p in (o.get('perception') or {}).get('pois') or ()):topics.append('pond')
-        if bags[ask].get('cutgrass',0)>=8:topics.append('grass')
-        if (o['buddy'].get('hunger') or 0)<30:
-            topics=['snack']
-        for topic in topics:
-            if topic in SMALL_TALK and topic not in self.used_topics:
-                return ask,NAMES[who]+'，'+SMALL_TALK[topic][0],(who,'chat/'+topic)
-
-    def local_turn(self,rows):
-        """One short exchange; only inventory replies consult current quantities."""
-        now=time.monotonic()
-        with self.lock:
-            if not self.local_active or len(self.available)<2:
-                self.answer=None
-                return
-            if now<self.retry_at:return
-            if any(now-at<30 for at,_,_ in self.players):
-                self.answer=None
-                return
-            if any(not r.get('version') or not (r.get('observation') or {}).get('buddy')
-                   or r.get('interaction',{}).get('instruction') or r.get('interaction',{}).get('messages')
-                   for r in rows.values()):return
-            bags={k:r['observation']['buddy'].get('inventory') or {} for k,r in rows.items()}
-            if self.answer:
-                who,item,when,ask=self.answer
-                if (who not in self.available or ask not in self.available or
-                    not self.waiting or self.waiting[0]!=who or now-when>=18):
-                    self.answer=None
-                    return
-                if now-when<3.5:return
-                if item.startswith('chat/'):
-                    topic=item[5:]
-                    if topic in ('lab','stone','revived','vein','stalled','pickaxe') and topic not in self.changes.get(ask,{}):
-                        self.answer=None
-                        return
-                    if topic=='stone' and bags[who].get('rocks',0)>0:
-                        return who,'我包里有石头，碰头的时候提醒我。',None
-                    return who,SMALL_TALK[topic][1],None
-                n=bags[who].get(item,0)
-                self.stock_seen[who,item]=n
-                label=SUPPLIES[item][0]
-                text=f'有，{label}我这儿有{n}份。' if n else f'刚看了眼，{label}用完了。'
-                return who,text,None
-            if self.waiting and now-self.waiting[1]<20:return
-            if now-self.last_call<CHAT_INTERVAL or any(now-at<45 for at,_,_ in self.recent):return
-            chat=self.small_talk(rows,bags,now)
-            if chat and (self.prefer_chat or chat[2][1] in ('chat/lab','chat/stone','chat/revived','chat/vein')):return chat
-            # Leave direct instructions and model-driven boards alone.
-            if not any(str(t.get('id','')).startswith(('bulk_','0_','hunt_'))
-                       for r in rows.values() for t in (r.get('current_task_board') or {}).get('tasks',[])):
-                return chat
-            choices=[]
-            # When hungry, keep moving and chatting, skip routine stock reports.
-            stocked={k for k in self.available if k in rows and
-                     (rows[k]['observation']['buddy'].get('hunger') or 0)>=30}
-            for item,(label,minimum,prompt) in SUPPLIES.items():
-                for who,bag in bags.items():
-                    if who not in stocked or bag.get(item,0)<minimum:continue
-                    for ask,own in bags.items():
-                        if ask not in stocked or ask==who or own.get(item,0)>=minimum:continue
-                        if 'stone' in self.changes.get(ask,{}) and item!='rocks':continue
-                        if item in ('carrot','berries') and rows[ask]['observation']['buddy'].get('prefab')=='wathgrithr':continue
-                        key=(who,item)
-                        if self.reported.get(('team',item),0)>now:continue
-                        if self.stock_seen.get(key)==bag[item]:continue
-                        if now < self.reported.get(key,0):continue
-                        score=(self.turns.get(who,0)+self.turns.get(ask,0),own.get(item,0),-bag[item])
-                        choices.append((score,ask,who,item,prompt))
-            if choices:
-                _,ask,who,item,prompt=min(choices)
-                return ask,NAMES[who]+'，'+prompt,(who,item)
-            return chat
-
-    def sent_local(self,k,follow):
-        with self.lock:
-            self.turns[k]=self.turns.get(k,0)+1
-            self.answer=None
-            if follow:
-                self.prefer_chat=not follow[1].startswith('chat/')
-                if self.prefer_chat:
-                    self.reported[follow]=time.monotonic()+600
-                    self.reported['team',follow[1]]=time.monotonic()+600
-                else:
-                    self.used_topics.add(follow[1][5:])
-                self.answer=(*follow,time.monotonic(),k)
 
     def read(self,requested):
         with self.lock:

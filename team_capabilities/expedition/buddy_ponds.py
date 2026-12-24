@@ -374,7 +374,8 @@ class PondDispatch:
                     and remaining > 12+dist(pos,home)/3 and "return_home" not in denied):
                 return (0,), trip.site, BACK, dict(type="return_home", home_id=home["id"])
             return
-        if (w.get("phase") != "day" or w.get("season") == "winter"
+        dusk = w.get("phase") == "dusk"
+        if (w.get("season") == "winter" or (dusk and not fish.get("rod"))
                 or "pond_fish" not in cap or "pond_fish" in denied or not fish
                 or remaining < 60 or max(len(bag), len(b.get("items") or ())) >= 12
                 or not point(home) or not hh.get("world_id") == w["world_id"]
@@ -397,6 +398,10 @@ class PondDispatch:
             if d > 100 or remaining < 55 + (d + dist(home,site))/3:
                 continue
             seen = next((p for p in live if dist(p,site) <= 1), None)
+            # At dusk fish only a confirmed safe bank already in reach. Leave
+            # the full native cast timeout and a walk home before darkness.
+            if dusk and (not seen or remaining < 70+dist(site,home)/3):
+                continue
             if b["health"]<=.5*b["health_max"] and not seen:continue
             if not seen and (d <= 7 or not point(site.get("approach")) or
                              "move" not in cap or "move_to" in denied or (d > 20 and "search" not in cap)):

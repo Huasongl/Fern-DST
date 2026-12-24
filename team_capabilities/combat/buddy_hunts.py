@@ -71,7 +71,19 @@ class HuntBoard:
         self.seen.update(current)
         live=[(k,v) for k,v in self.seen.items() if 0<=now-v[0]<(120 if k[0] in POIS else 8 if k[0] in SMALL_GAME else 35)]
         self.seen=dict(sorted(live,key=lambda kv:-kv[1][0])[:24])
-        return [dict(m,age=int(now-t)) for key,(t,m) in self.seen.items() if key not in self.visited]
+        marks=[dict(m,age=int(now-t)) for key,(t,m) in self.seen.items() if key not in self.visited]
+        # Reuse Fern's world graph beyond the live sighting window. A known
+        # bank or nest only suggests a scouting destination, never a target.
+        known=set(self.seen)|set(self.visited)
+        for row in rows.values():
+            for p in row.get("hunting_sites") or ():
+                if (not point(p) or p.get("world_id")!=world or p.get("kind") not in ("pond","tallbirdnest")):
+                    continue
+                key=(p["kind"],int(p["x"]//12),int(p["z"]//12))
+                if key in known:continue
+                known.add(key)
+                marks.append(dict(kind=p["kind"],x=p["x"],z=p["z"],age=120,remembered=True))
+        return marks
 
 def share(rows):
     """Deliver surplus to a hungry teammate or the cook. Never bounce food between hunters."""
@@ -371,6 +383,12 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     armed=equipped and not short
     local=[e for e in o.get("enemies") or () if e.get("health",1)>0 and (e.get("hostile") or e.get("prefab") in GAME)]
     if local:
+        # A lone, confirmed frog does not require the full tallbird kit.
+        if (combat and "equip" in caps and len(local)==1 and local[0].get("prefab")=="frog"
+                and gear.intersection({"spear","spear_wathgrithr","hambat","axe","goldenaxe","pickaxe","goldenpickaxe"})
+                and (b.get("health") or 0)>=.65*(b.get("health_max") or 200)
+                and local[0].get("distance",99)<=10 and dist(local[0],pos)<=10.1):
+            return guard_quarry(o,local,tried,restricted)
         if equipped and local[0].get("prefab") in QUARRY:
             return guard_quarry(o,local,tried,restricted)
         if (not guard and "move" in caps and "move_to" not in restricted
@@ -433,7 +451,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
             if d<=(16 if guard else 10) or d>(20 if short else 100) or (d>20 and "search" not in caps):continue
             if d+dist(m,home)>3*(left-55):continue
             family=POND_HUNT if m["kind"] in POND_HUNT else {"tallbird","tallbirdnest"}
-            if any(x["kind"] not in family|SMALL_GAME and dist(m,x)<18 for x in hh["hunt_marks"]):continue
+            if any(not x.get("remembered") and x["kind"] not in family|SMALL_GAME and dist(m,x)<18 for x in hh["hunt_marks"]):continue
             # Silk is useful, but a spider is not a source of edible frog legs.
             rank=int((guard or need_legs) and m["kind"] not in ("frog","pond"))
             if guard and m["kind"] not in POND_HUNT:

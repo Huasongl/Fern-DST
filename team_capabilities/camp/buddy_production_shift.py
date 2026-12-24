@@ -194,7 +194,7 @@ def timber(row, remaining):
     return dict(type="inventory",prefab="log",count=20 if row.get("_strategy") else min(20,start+min(remaining,10)),allow_search=False)
 
 
-def isolated_tree(row):
+def isolated_tree(row, *, solo=False):
     """Only an engine-approved solitary tree away from camp, with a usable exit kit."""
     o = row["observation"]
     b,w = o["buddy"],o["world"]
@@ -203,7 +203,11 @@ def isolated_tree(row):
     back = _distance(pos,home)
     camp = o.get("camp_work") or {}
     equipment = [i for i in o.get("equipment") or () if i.get("usable")]
-    if (not isfinite(back) or back < 30 or b.get("prefab") != "winona"
+    if solo:
+        from team_capabilities.runtime.buddy_config import is_wendy_host
+        if not is_wendy_host(row,"buddy1") or set((row.get("household") or {}).get("members") or {})!={"buddy1"}:
+            return
+    if (not isfinite(back) or back < 30 or (not solo and b.get("prefab") != "winona")
             or w.get("phase")!="day" or w.get("season")!="autumn"
             or (w.get("seconds_until_next_phase") or 0)<90+back/3
             or w.get("israining") or w.get("issnowing") or o.get("escape")

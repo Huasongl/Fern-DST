@@ -1,13 +1,13 @@
 """Speak only accepted reply events, at most one recent line per live actor."""
 from team_capabilities.paths import PROJECT_ROOT
-import asyncio,threading,time,re
+import asyncio,threading,time,re,os
 from collections import OrderedDict
 from pathlib import Path
 import logging
 from logging.handlers import RotatingFileHandler
 from team_capabilities.voice import fish_cloud as cloud
 from team_capabilities.runtime.buddy_config import buddy_names
-from team_capabilities.voice.buddy_exchange import table
+from team_capabilities.voice.buddy_exchange import PlanConversation, table
 SLOTS = buddy_names()
 log=logging.getLogger('buddy.game_voice')
 def setup_log():
@@ -60,6 +60,7 @@ class Speech:
                     self.pending.pop(k,None);self.last.pop(k,None);self.generation[k]+=1
             self.rows=rows;self.seen=time.monotonic()
     def push(self,k,raw):
+        if os.environ.get("TEAM_CAPABILITIES_TEXT_ONLY")=="1":return
         s=line(raw)
         with self.cv:
             now=time.monotonic()
@@ -108,48 +109,57 @@ def with_speech(base):
             global live
             self.audio=live=Speech()
             self.next_voice_status=0
+            self.conversation=PlanConversation()
             for slot in SLOTS:threading.Thread(target=self.audio.run,args=(slot,),daemon=True).start()
-        async def local_exchange(self):
-            # Local boards often run for minutes without a model call. A chat
-            # reply is version checked and never submits/replaces a task.
-            if self.pending or not getattr(self,'local_routines',False):return
-            if getattr(getattr(self,'ptt',None),'busy',None) and self.ptt.busy.is_set():return
-            rows=self.speech_rows
-            if time.monotonic()>=self.next_voice_status:
-                self.next_voice_status=time.monotonic()+30
-                log.info('state active=%s audio=%s available=%s pair=%s',table.active,','.join(self.audio.rows),','.join(sorted(table.available)),table.local_active)
-            turn=table.local_turn(rows)
+        async def plan_feedback(self):
+            director=getattr(self,'director',None)
+            if not director:return
+            report=director.take_dialogue()
+            if not report and director.fireside:
+                report=self.conversation.fireside_turn(director,self.speech_rows,table,time.monotonic())
+            if not report and not self.conversation.pending:return
+            mic=getattr(getattr(self,'ptt',None),'busy',None)
+            turn=self.conversation.next_line(report,self.speech_rows,table,time.monotonic(),
+                interrupted=bool(mic and mic.is_set()) or not getattr(self,'local_routines',False))
             if not turn:return
-            k,text,follow=turn
-            if k not in self.audio.rows:return
-            result=await self.rpc('send_planning_reply',buddy_id=k,version=rows[k]['version'],
-                                  text=text,_local_turn=True)
-            if accepted(result):table.sent_local(k,follow)
-            else:table.retry_at=time.monotonic()+5
+            k,text,_=turn
+            if k not in self.audio.rows or not line(text):return
+            version=self.reply_versions.get(k,self.speech_rows[k]['version'])
+            result=await self.rpc('send_planning_reply',buddy_id=k,version=version,
+                                  text=text,_strategy_line=True)
+            if accepted(result):self.conversation.sent(turn,time.monotonic())
 
         async def cycle(self):
             self.speech_rows={}
+            self.reply_versions={}
             await super().cycle()
             try:
-                if self.speech_rows:await self.local_exchange()
+                if time.monotonic()>=self.next_voice_status:
+                    self.next_voice_status=time.monotonic()+30
+                    log.info('state active=%s audio=%s',table.active,','.join(self.audio.rows))
+                await self.plan_feedback()
             except Exception as exc:
-                table.retry_at=time.monotonic()+5
-                log.info('local_deferred %s',type(exc).__name__)
+                log.info('plan_feedback_skipped %s',type(exc).__name__)
 
         async def rpc(self,name,**kw):
-            local=kw.pop('_local_turn',False)
+            planned=kw.pop('_strategy_line',False)
             if name=='send_planning_reply':
                 k=kw.get('buddy_id')
                 row=getattr(self,'speech_rows',{}).get(k) or {}
-                direct=not local and (not row or row.get('interaction',{}).get('mode')!='autonomous'
+                direct=not planned and (not row or row.get('interaction',{}).get('mode')!='autonomous'
                     or self.new_intent(k,row) or kw.get('outcome')=='completed')
-                if not local and not direct and not table.allow(k,line(kw.get('text')),kw.get('outcome')):
+                solo=getattr(self,"remarks",None)
+                aside=solo and solo.optional(k,line(kw.get('text')) or "",kw.get("outcome"))
+                if not planned and not direct and not aside and not table.allow(k,line(kw.get('text')),kw.get('outcome')):
                     print('自主执行，略过日常对白',SLOTS.get(k),flush=True)
                     return {'accepted':False,'quiet':True}
             try:data=await super().rpc(name,**kw)
             except Exception:
                 if name=='get_planning_state':self.audio.state({});table.update({})
                 raise
+            if name=="submit_task_board" and data.get("accepted"):
+                if hasattr(self,"reply_versions"):
+                    self.reply_versions.update(data.get("versions") or {})
             if name=='get_planning_state':
                 self.speech_rows=data.get("members") or {}
                 self.audio.state(data);table.update(data)
@@ -159,10 +169,10 @@ def with_speech(base):
             if name=='send_planning_reply' and accepted(data):
                 k=kw.get('buddy_id')
                 text=line(kw.get('text'))
-                table.said(k,text,direct,kw.get('outcome'))
+                table.said(k,text,direct,kw.get('outcome'),planned=planned)
                 from team_capabilities.observability.dialogue import remember, file_for
                 remember(file_for(getattr(self.context,'world_id',None)),SLOTS[k]+'说，'+text)
-                log.info('queued %s source=%s',k,'local' if local else 'planner')
+                log.info('queued %s source=%s',k,'strategy' if planned else 'planner')
                 self.audio.push(k,text)
             return data
         def close(self):

@@ -21,7 +21,8 @@ function M.install(G,E)
         local a=r.buddy
         local slot=a._jev_companion_slot
         local host=r.host_return and r.is_self and a==r.player and slot and slot.host_manager
-            and slot.id=="buddy2" and a.prefab=="wilson" and E.is_host_manager and E.is_host_manager(a)
+            and ((slot.id=="buddy2" and a.prefab=="wilson") or (slot.id=="buddy1" and a.prefab=="wendy"))
+            and E.is_host_manager and E.is_host_manager(a)
         if not host and (r.is_self or a==r.player or (a.userid and a.userid~="") or not r.portal_auto) then return false end
         if not a:HasTag("playerghost") or a._jev_companion_owner~=r.player.userid
             or not a.components.locomotor then return false end

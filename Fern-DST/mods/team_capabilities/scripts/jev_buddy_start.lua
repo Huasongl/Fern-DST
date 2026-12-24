@@ -15,7 +15,9 @@ end
 function M.new(options)
     local mode,goal=options.mode,options.goal
     local hosted=options.team=="host_squad"
-    local size=(hosted or options.team=="squad") and 4 or options.team=="duo" and 2 or options.team=="feiyu" and 1 or 0
+    local solo=options.team=="host_wendy"
+    local host_id=solo and "buddy1" or hosted and "buddy2" or nil
+    local size=(hosted or options.team=="squad") and 4 or options.team=="duo" and 2 or (solo or options.team=="feiyu") and 1 or 0
     local expected={}
     for i=1,size do expected[roles[i].id]=roles[i] end
     local flow={done=false}
@@ -66,7 +68,7 @@ function M.new(options)
         for _,row in ipairs(client.roster) do
             local role=expected[row.id]
             if not role or rows[row.id] or row.is_self or row.name~=role.name
-                or (row.dead and not (hosted and mode=="auto" and row.guid)) then
+                or (row.dead and not (host_id and mode=="auto" and row.guid)) then
                 return stop(conflict)
             end
             rows[row.id]=row
@@ -89,10 +91,10 @@ function M.new(options)
                 if not c:ready() then return end
                 local a=s.buddy
                 if s.is_self or s.buddy_id~=id or s.buddy_name~=role.name or not a
-                    or (a.dead and not (hosted and mode=="auto"))
+                    or (a.dead and not (host_id and mode=="auto"))
                     or a.prefab~=role.prefab or not a.guid or a.guid~=row.guid
-                    or ((s.owner and s.owner.guid==a.guid or false)~=(hosted and id=="buddy2"))
-                    or (hosted and id=="buddy2" and not s.host_manager) then return stop(conflict) end
+                    or ((s.owner and s.owner.guid==a.guid or false)~=(id==host_id))
+                    or (id==host_id and not s.host_manager) then return stop(conflict) end
             elseif issued[id] or (row and row.bound) or (c and c.token) then
                 return stop("伙伴绑定未完成，已停止自动召唤，请在面板确认。")
             else
@@ -103,7 +105,7 @@ function M.new(options)
             pending=missing.id
             issued[pending]=true
             deadline=now+25
-            if not client:summon(missing.name.." "..missing.prefab,hosted and missing.id=="buddy2") then
+            if not client:summon(missing.name.." "..missing.prefab,missing.id==host_id) then
                 return stop("自动召唤未受理，请在伙伴面板重试。")
             end
             return
@@ -137,6 +139,13 @@ function M.host(G,get,notice)
         notice("房主小克需要选威尔逊和召唤并自主生存。未托管，未额外召唤。")
         return
     end
+    if team=="host_wendy" then
+        if mode~="auto" or not G.ThePlayer or G.ThePlayer.prefab~="wendy" then
+            notice("房主肥鱼需要选温蒂和召唤并自主生存。未托管，未额外召唤。")
+            return
+        end
+        goal="温蒂独立生存，依次采集、制作工具、建科学机器、烧炭、建锅做饭，储备过冬。独自完成，每次专注一项任务。"
+    end
     if team=="squad" or team=="host_squad" then goal=goal.."肥鱼觅食，小克建家，阿吉移栽，米妮护卫。" end
     if team=="duo" then goal=goal.."肥鱼外出，小克管农田和后勤。" end
     local ok,key=G.pcall(require,"jev_buddy_wake_key")
@@ -157,12 +166,13 @@ function M.host(G,get,notice)
     return function(client,now,online)
         if G.TheWorld==world and net:GetIsHosting() then
             flow:tick(client,now,online,wake,notice)
-            if team=="host_squad" and not world.ismastersim then
-                local child=client and client.children and client.children.buddy2
+            if (team=="host_squad" or team=="host_wendy") and not world.ismastersim then
+                local role=roles[team=="host_wendy" and 1 or 2]
+                local child=client and client.children and client.children[role.id]
                 local s=child and child.snapshot
                 local p=G.ThePlayer
                 if p and p.EnableMovementPrediction and s and s.host_manager and s.bound
-                    and s.owner and s.buddy and s.owner.guid==s.buddy.guid and p.prefab=="wilson" then
+                    and s.owner and s.buddy and s.owner.guid==s.buddy.guid and p.prefab==role.prefab then
                     local active=child.control.enabled and child.control.mode=="autonomous"
                     if active and p.components.locomotor then
                         p:EnableMovementPrediction(false)

@@ -11,6 +11,7 @@ from collections import OrderedDict
 from common import autonomy
 from common.game_rules import ROAST_ONLY_MEATS
 from common.camp_work import SAFE_MEALS, query_meals
+from common.gather_chain import valid_batch
 from common.companion_transfer import COUNTED_TARGETS, guid, query_storage
 from common.places import query_places
 from common.refueling import FUEL_PREFABS
@@ -286,6 +287,8 @@ class CompanionBridge:
                 capability = "storage" if op in {"deposit", "withdraw"} else op
                 extra_fields = {"container_guid"} if capability == "storage" else ({"target_buddy_id"} if op == "give_buddy" else set())
                 expected = {"prefab", "total_count", "task_key"} | extra_fields
+                if op=="eat" and args.get("prefab") in ROAST_ONLY_MEATS and args.get("roast_nearby") is not True:
+                    raise BridgeError("Raw meat requires a native cooking step")
                 if (op=="eat" and args.get("roast_nearby") is True and args.get("total_count")==1
                         and not snapshot.get("is_self") and args.get("prefab") in (*ROAST_ONLY_MEATS,"carrot","berries","berries_juicy")):
                     expected.add("roast_nearby")
@@ -323,6 +326,8 @@ class CompanionBridge:
                 nearby = ((self.state.get("companion") or {}).get("nearby") or [])
                 if not any(row.get("guid") == args["target_guid"] for row in nearby):
                     raise BridgeError("Target was not offered in the current companion snapshot")
+                if "follow_guids" in args and not valid_batch(nearby,args):
+                    raise BridgeError("Invalid nearby gathering batch")
             if op == "work":
                 if type(args.get("target_guid")) is not int or args.get("work") not in {"CHOP", "MINE", "DIG"}:
                     raise BridgeError("work requires target_guid and CHOP/MINE/DIG")

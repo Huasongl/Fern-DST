@@ -179,6 +179,28 @@ def load_config(path: Path | None = None) -> dict:
     return cfg
 
 
+def is_wendy_host(row: dict, slot: str) -> bool:
+    """Only the mod can certify the automated Wendy host. Absence of peers is insufficient."""
+    o = row.get("observation") or {}
+    b = o.get("buddy") or {}
+    return (slot == "buddy1" and o.get("host_manager") is True and not row.get("is_self")
+            and not o.get("is_self") and b.get("prefab") == "wendy" and bool(b.get("guid"))
+            and b["guid"] == (o.get("owner") or {}).get("guid"))
+
+
+def for_roster(cfg: dict, members: dict) -> dict:
+    """Project the opted-in solo host for this observation only. Never infer it from missing peers."""
+    if (set(members or {}) != {"buddy1"} or "buddy1" not in cfg.get("buddies", {})
+            or not is_wendy_host(members["buddy1"] or {}, "buddy1")):
+        return cfg
+    actor = dict(cfg["buddies"]["buddy1"])
+    actor["role"] = "camp_manager"
+    # Only replace standard team job restrictions. Preserve a custom policy.
+    if set(actor.get("restricted_actions") or ()) == set(DEFAULT_FORAGER_BLOCKED):
+        actor["restricted_actions"] = ["give_owner", "receive_item", "defend_owner", "farm_plot"]
+    return {**cfg, "buddies": {"buddy1": actor}, "solo_wendy": True}
+
+
 def buddy_slots(cfg: dict | None = None) -> tuple[str, ...]:
     data = cfg or load_config()
     return tuple(s for s in VALID_SLOTS if s in (data.get("buddies") or {})) or ("buddy1", "buddy2")

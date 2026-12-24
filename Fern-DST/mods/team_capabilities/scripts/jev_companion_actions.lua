@@ -1,6 +1,7 @@
 -- Server components only. No owner inventory, free materials or console execution.
 local M={}
 local Storage=require("jev_companion_storage")
+local Continuous=require("jev_continuous")
 local TREES={evergreen={"log","pinecone"},evergreen_sparse={"log","pinecone"},deciduoustree={"log","acorn"},twiggytree={"log","twigs","twiggy_nut"}}
 local ROCKS={rock1={"rocks","flint","nitre"},rock2={"rocks","flint","goldnugget"},rock_flintless={"rocks"},rock_flintless_med={"rocks"},rock_flintless_low={"rocks"},rock_ice={"ice"}}
 local DIGGABLES={grass={"dug_grass"},sapling={"dug_sapling"},berrybush={"dug_berrybush"},berrybush2={"dug_berrybush2"},berrybush_juicy={"dug_berrybush_juicy"}}
@@ -365,6 +366,11 @@ function M.new(G,E)
     end
     local roast_meat={meat="cookedmeat",smallmeat="cookedsmallmeat",froglegs="froglegs_cooked",drumstick="drumstick_cooked",
         pondfish="fishmeat_small_cooked",fishmeat_small="fishmeat_small_cooked"}
+    local function managed_host(a,r)
+        local slot=a._jev_companion_slot
+        return r.is_self and r.host_return and not r.lease_expired and a==r.buddy and a==r.player
+            and slot and slot.host_manager and E.is_host_manager and E.is_host_manager(a)
+    end
     local function eat(a,q,r)
         local args=q.args
         if args.container_guid~=nil then return false,"invalid_food_target" end
@@ -377,10 +383,13 @@ function M.new(G,E)
         end)[1]
         if not item then return false,"food_not_carried_or_inedible" end
         -- One native cook, then a distinct native eat. Only eating earns a receipt.
-        if args.roast_nearby==true and not r.is_self and not q.cooked and args.total_count==1
+        if args.roast_nearby==true and (not r.is_self or managed_host(a,r)) and not q.cooked and args.total_count==1
             and (item.prefab=="carrot" or item.prefab=="berries" or item.prefab=="berries_juicy" or roast_meat[item.prefab])
             and not a.components.inventory:IsFull() and (roast_meat[item.prefab] or a.components.hunger.current>20) then
-            for _,pit in ipairs(nearby(a,3)) do
+            local pits=A.fire_scan(a,nearby(a,3),3)
+            local own=a._jev_cooking_fire and G.Ents[a._jev_cooking_fire]
+            if own and own:IsValid() and not own:HasTag("INLIMBO") then table.insert(pits,1,own) end
+            for _,pit in ipairs(pits) do
                 local function ready()
                     return pit:IsValid() and E.distance(a,pit)<=3 and pit.components.cooker
                         and pit.components.cooker:CanCook(item,a)
@@ -397,9 +406,15 @@ function M.new(G,E)
         end
         if args.roast_nearby and roast_meat[item.prefab] then return false,"need_lit_fire" end
         local action=G.BufferedAction(a,nil,G.ACTIONS.EAT,item)
+        local hunger=a.components.hunger
+        local before=hunger and hunger.current
         action.validfn=function() return carried(a,item.GUID)==item and edible_for(a,item) end
         action:AddSuccessAction(function()
-            receipt.count=receipt.count+1
+            if q.cooked and before and hunger.current<=before then
+                q.native_failure="meal_no_hunger_gain"
+                return
+            end
+            Storage.record_items(r,q,1)
             q.eat_complete=true
         end)
         return push(a,q,action)
@@ -418,7 +433,7 @@ function M.new(G,E)
         local action=G.BufferedAction(a,a,G.ACTIONS.HEAL,item)
         action.validfn=function() return carried(a,item.GUID)==item and not E.dead(a) end
         action:AddSuccessAction(function()
-            receipt.count=receipt.count+1
+            Storage.record_items(r,q,1)
             q.heal_complete=true
         end)
         return push(a,q,action)
@@ -449,10 +464,26 @@ function M.new(G,E)
         action.distance=3.5
         action.validfn=function() return target:IsValid() and carried(a,item.GUID)==item end
         action:AddSuccessAction(function()
-            receipt.count=receipt.count+1
+            Storage.record_items(r,q,1)
             q.refuel_complete=true
         end)
         return push(a,q,action)
+    end
+    -- Campfires are not necessarily tagged "structure". A small tag query
+    -- supplements the generic scan only when the actor actually needs heat.
+    function A.fire_scan(a,entities,radius)
+        local seen={}
+        for _,v in ipairs(entities) do
+            if FIRE_PREFABS[v.prefab] then seen[v.GUID]=true end
+        end
+        local x,z=position(a)
+        for _,v in ipairs(G.TheSim:FindEntities(x,0,z,radius,{"campfire"},{"INLIMBO","burnt"})) do
+            if FIRE_PREFABS[v.prefab] and not seen[v.GUID] and v:IsValid() and E.distance(a,v)<=radius then
+                entities[#entities+1]=v
+                seen[v.GUID]=true
+            end
+        end
+        return entities
     end
     function A.refueling(a,entities)
         local targets={}
@@ -462,7 +493,9 @@ function M.new(G,E)
                 local percent=fueled and fueled.GetPercent and fueled:GetPercent() or nil
                 local section=fueled and fueled.GetCurrentSection and fueled:GetCurrentSection() or nil
                 local lit=(fueled and fueled.IsEmpty and not fueled:IsEmpty()) or e:HasTag("fire") or false
+                local fx,fz=position(e)
                 targets[#targets+1]={building_id="building:"..tostring(e.GUID),guid=e.GUID,prefab=e.prefab,
+                    x=fx,z=fz,
                     distance=E.distance(a,e),is_cold=(e.prefab=="coldfire" or e.prefab=="coldfirepit"),
                     lit=lit,fuel_percent=percent,fire_section=section,fire_data_source="server_fueled"}
             end
@@ -796,13 +829,27 @@ function M.new(G,E)
             if not tool or not healthy(tool) or not supports_work(tool,row.work) then return false,"equipped_tool_required" end
             q.work_target=G.Ents[row.guid];q.work_before=row.remaining
             q.work_component=q.work_target.components.workable
-            return push(a,q,G.BufferedAction(a,q.work_target,G.ACTIONS[row.work],tool))
+            local act=G.BufferedAction(a,q.work_target,G.ACTIONS[row.work],tool)
+            if args.continuous==true and (row.work=="CHOP" or row.work=="MINE")
+                and r and (r.portal_auto or managed_host(a,r)) and (tonumber(E.action_delay_ms) or 0)==0 then
+                Continuous.work(G,E,a,q,r,tool,act)
+                a.components.locomotor:PushAction(act,true)
+                return true
+            end
+            return push(a,q,act)
         elseif op=="craft" or op=="place" then
             local builder=a.components.builder
             if builder and builder.EvaluateTechTrees then builder:EvaluateTechTrees() end
             local row,recipe=A.recipe(a,args.recipe_id)
             if not row or not row.ready or row.placement~=(op=="place") then return false,row and row.reason or "unknown_recipe" end
             local point
+            if op=="place" and row.product=="campfire" and (r.portal_auto or managed_host(a,r)) and a._jev_cooking_fire then
+                local last=G.Ents[a._jev_cooking_fire]
+                local fuel=last and last:IsValid() and last.components.fueled
+                if fuel and not fuel:IsEmpty() and E.distance(a,last)<=12 then
+                    return false,"field_fire_already_placed"
+                end
+            end
             if op=="place" then point=site(a,recipe,args);if not point then return false,"no_safe_placement_site" end end
             q.product=row.product;q.before=E.count(a,row.product);q.site=point;q.preexisting={}
             local pre_hand=a.components.inventory and a.components.inventory:GetEquippedItem(G.EQUIPSLOTS.HANDS)
@@ -814,7 +861,7 @@ function M.new(G,E)
             -- Only the builder's event identifies its own chest. The nearby
             -- placement scan in progress() is never evidence of ownership.
             local slot=a._jev_companion_slot
-            if point and row.product=="treasurechest" and slot and slot.id=="buddy2" and (a.prefab=="wickerbottom" or a.prefab=="wilson") then
+            if point and row.product=="treasurechest" and farm.can_mark_bin(a) then
                 if not a._jev_bin_listener then
                     a._jev_bin_listener=true
                     a:ListenForEvent("buildstructure",function(actor,data)
@@ -824,7 +871,7 @@ function M.new(G,E)
                             and (pending.starting or pending.record.active==pending.request)
                             and pending.slot==actor._jev_companion_slot and not pending.request.preexisting[item.GUID] then
                             actor._jev_pending_bin=nil
-                            farm.mark_bin(actor,item)
+                            farm.mark_bin(actor,item,true)
                         end
                     end)
                 end
@@ -1024,6 +1071,7 @@ function M.new(G,E)
             if item and a.components.inventory:IsItemEquipped(item) then return "completed","equipped" end
         elseif q.op=="unequip" and q.stowed then return "completed","unequipped"
         elseif q.op=="work" then
+            if q.repeat_pending then return end
             local e=q.work_target
             -- The final chop replaces CHOP workable with a fresh DIG workable on the stump.
             -- Compare the original component; the new stump's counter is unrelated.
@@ -1054,7 +1102,9 @@ function M.new(G,E)
         elseif q.op=="place" and q.native_succeeded then
             for _,e in ipairs(G.TheSim:FindEntities(q.site.x,0,q.site.z,2)) do
                 if e:IsValid() and e.prefab==q.product and not q.preexisting[e.GUID] then
-                    a._jev_companion_last_build=e.GUID;return "completed","new_structure_observed"
+                    a._jev_companion_last_build=e.GUID
+                    if e.prefab=="campfire" or e.prefab=="firepit" then a._jev_cooking_fire=e.GUID end
+                    return "completed","new_structure_observed"
                 end
             end
         end

@@ -1096,6 +1096,9 @@ class CompanionTasks:
         if task.get("timing_error"):
             return
         kind = task["target"]["type"]
+        if kind=="structure" and record.get("field_fire_built"):
+            task.update(progress={"current":1,"required":1}, status="done", blocked_reason="")
+            return
         if kind == "stay" and "rest_night" in record:
             # Bound only an open-ended autonomous overnight pause. The
             # scheduler owns explicit timers, deadlines and stay_home orders.
@@ -1371,6 +1374,10 @@ class CompanionTasks:
         record = self.goals.records.get(task_id)
         data = action.get("data") or {}
         task = next((t for t in (self.plan or {}).get("tasks", []) if t["id"] == task_id), None)
+        if (task and record is not None and task["target"].get("type")=="structure"
+                and task["target"].get("prefab")=="campfire" and action.get("status")=="completed"
+                and action.get("reason")=="new_structure_observed"):
+            record["field_fire_built"]=True
         if record and task and task["target"]["type"] == "move_to":
             start = record.pop("move_origin", None)
             if start and action.get("status") == "completed" and action.get("reason") == "arrived":
@@ -1544,8 +1551,11 @@ class CompanionTasks:
         # Never burn a survival torch as the preferred weapon or swap out
         # an equipped light during darkness. Explicit equip orders stay separate.
         lights = {"torch", "lantern", "lighter", "minerhat", "molehat"}
+        lit = any(f.get("lit") and f.get("prefab") in ("firepit","campfire")
+                  and number(f.get("distance")) and 0<=f["distance"]<=2.5
+                  for f in (observed.get("refueling") or {}).get("targets") or ())
         protected = {r.get("slot") for r in gear if r.get("equipped") and r.get("prefab") in lights
-                     and (observed.get("world") or {}).get("phase") == "night"}
+                     and (observed.get("world") or {}).get("phase") == "night" and not lit}
         if prey=="tallbird" and (observed.get("buddy") or {}).get("prefab")=="wathgrithr":
             required={"head":"wathgrithrhat","hands":"spear_wathgrithr"}
             gear=[r for r in gear if r.get("slot") not in required or r.get("prefab")==required[r["slot"]]]
@@ -1583,7 +1593,9 @@ class CompanionTasks:
         buildings = [r for r in (observed.get("places") or {}).get("buildings", []) if r.get("status") not in {"missing", "unavailable"}]
         refuel_rows = {r.get("building_id"): r for r in (observed.get("refueling") or {}).get("targets", []) if r.get("building_id")}
         inv = (observed.get("buddy") or {}).get("inventory") or {}
-        fires = [r for r in buildings if r.get("prefab") in fire_prefabs]
+        fires = [r for r in buildings if r.get("prefab") in fire_prefabs
+                 and r.get("status")=="observed" and r.get("id")
+                 and (r.get("arrived") or number(r.get("distance")) and 0<=r["distance"]<=15)]
         if not fires:
             placed = _place_thermal_fire(observed, place_kind)
             if placed is not None:
@@ -1591,9 +1603,9 @@ class CompanionTasks:
             return task, "needs_replan", {"reason": missing_reason}
         fire = max(fires, key=lambda r: (
             1 if (refuel_rows.get(r["id"]) or {}).get("lit") else 0,
-            1 if r.get("prefab") == fire_prefabs[0] else 0,
             1 if r.get("arrived") else 0,
-            -(r.get("distance") or 999),
+            -r["distance"] if number(r.get("distance")) else -999,
+            1 if r.get("prefab") == fire_prefabs[0] else 0,
         ))
         if not fire.get("arrived"):
             navigation.append((task, "visit_building", {"building_id": fire["id"]}))
@@ -1632,10 +1644,11 @@ class CompanionTasks:
             return task, op, args
         x, z = site["x"], site["z"]
         distance = math.hypot(x-pos["x"],z-pos["z"])
-        if distance <= 20:
+        shore=self.search.shore_check(x,z)
+        if distance <= 20 and not shore:
             return task, op, args
-        leg = self.search.select_waypoint(x,z,observed)
-        if leg is None:
+        leg = self.search.select_waypoint(x,z,observed,connected_only=bool(shore))
+        if leg is None and not shore:
             # The shared region graph may not yet cover a remembered lab.
             # Use only points in the current scan and require forward progress.
             leg = self.search.approach_waypoint(x,z,observed)
@@ -1991,13 +2004,16 @@ class CompanionTasks:
                                     "products": [], "timeout_seconds": 8}))
                                 continue
                         return task, "needs_replan", {"reason": "target_buddy_out_of_range"}
+                roast = kind=="eat" and target["prefab"] in ROAST_ONLY_MEATS
+                # Lua validates the cooker again at execution and fails closed if it is gone.
+                if roast and (observed.get("is_self") or target["count"]!=1):
+                    return task,"needs_replan",{"reason":"need_lit_fire"}
                 record = self.goals.records[task["id"]]
                 return task, kind, {"prefab": target["prefab"], "total_count": target["count"],
                                    "task_key": record["transfer_key"],
                                    **({"container_guid": target["container_guid"]} if kind in STORAGE_TARGETS else {}),
-                                   **({"roast_nearby": True} if kind=="eat" and task["id"].startswith("0_snack_")
-                                       and not observed.get("is_self") and (target["prefab"] in ROAST_ONLY_MEATS or
-                                       target["prefab"] in ("carrot","berries","berries_juicy") and
+                                   **({"roast_nearby": True} if roast or (kind=="eat" and task["id"].startswith("0_snack_")
+                                       and not observed.get("is_self") and target["prefab"] in ("carrot","berries","berries_juicy") and
                                        (observed.get("buddy") or {}).get("hunger",0)>20) else {}),
                                    **({"target_buddy_id": target["target_buddy_id"]} if kind == "give_buddy" else {})}
             if kind == "receive_item":
@@ -2013,8 +2029,24 @@ class CompanionTasks:
             if kind == "inspect_storage":
                 return task, "needs_replan", {"reason": "chest_unavailable"}
             if kind == "inventory":
+                # A resource can be visible from across a narrow inlet. Keep
+                # the same job, approach by land, then rescan before acting.
+                visible = [r for r in observed.get("nearby", ()) if _nearby_matches(r, target)]
+                workable = [r for r in observed.get("work_targets", ()) if _work_matches(r, target)]
+                def accessible(r):
+                    return not self.search.shore_check(r.get("x"), r.get("z"))
+                candidates = [r for r in visible if accessible(r)]
+                works = [r for r in workable if accessible(r)]
+                if (not candidates and not works and (visible or workable) and not target.get("recipe_id")
+                        and "search" in capabilities(observed)):
+                    for r in sorted(visible+workable,key=lambda v:v.get("distance",99))[:4]:
+                        if self.search.shore_check(r.get("x"),r.get("z"))!="shore_detour":continue
+                        point=self.search.select_waypoint(r["x"],r["z"],observed,connected_only=True)
+                        if point:
+                            return task,"search",dict(point_id=point["id"],x=point["x"],z=point["z"],
+                                                      products=[],timeout_seconds=8)
                 if "pickup_guid" in target:
-                    if any(_nearby_matches(row,target) for row in observed.get("nearby",())):
+                    if candidates:
                         return task, "collect", {"target_guid":target["pickup_guid"]}
                     return task, "needs_replan", {"reason":"recovery_item_unavailable"}
                 if target["prefab"] in DRIED_MEATS and "dry_meat" in capabilities(observed):
@@ -2027,12 +2059,10 @@ class CompanionTasks:
                             navigation.append((task, "visit_building", {"building_id": bid}))
                             continue
                         return task, "harvest_rack", {"building_id": bid}
-                candidates = [row for row in observed.get("nearby", []) if _nearby_matches(row, target)]
                 if candidates:
                     return task, "collect", {"target_guid": min(candidates, key=lambda r: r["distance"])["guid"]}
                 if target.get("recipe_id"):
                     return task, *self.recipe_action(target, observed)
-                works = [r for r in observed.get("work_targets", []) if _work_matches(r, target)]
                 if works and {"work", "equip"}.issubset(capabilities(observed)):
                     work = min(works, key=lambda r: _work_score(r, observed))
                     tools = [r for r in observed.get("equipment", []) if r.get("usable") and work["work"] in r.get("tools", [])]
@@ -2217,10 +2247,16 @@ class CompanionTasks:
                 if record.get("short_arrivals",0) >= 2:
                     record["short_arrivals"] = 0
                     return task, "needs_replan", {"reason":"move_arrival_without_progress"}
+                shore = self.search.shore_check(target["x"], target["z"])
+                if shore == "blocked_destination":
+                    return task, "needs_replan", {"reason":"move_to_blocked_destination"}
+                if shore and "search" not in capabilities(observed):
+                    return task, "needs_replan", {"reason":"move_to_shore_blocked"}
                 if (number(pos.get("x")) and number(pos.get("z"))
-                        and math.hypot(pos["x"] - target["x"], pos["z"] - target["z"]) > 20
+                        and (shore or math.hypot(pos["x"] - target["x"], pos["z"] - target["z"]) > 20)
                         and "search" in capabilities(observed)):
-                    point = self.search.select_waypoint(target["x"], target["z"], observed)
+                    point = self.search.select_waypoint(target["x"], target["z"], observed,
+                                                        connected_only=bool(shore))
                     if point:
                         navigation.append((task, "search", {"point_id": point["id"], "x": point["x"], "z": point["z"],
                             "products": [], "timeout_seconds": 8}))

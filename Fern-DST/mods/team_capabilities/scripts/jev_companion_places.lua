@@ -44,10 +44,17 @@ function M.new(G,E)
             visible[id]=true
         end
         local rows,anchors={},{};local x,z=E.position(a)
+        local home_arrived=false
         for _,id in ipairs(memory.order) do
             local known=memory.rows[id]
             local distance=math.sqrt((known.x-x)^2+(known.z-z)^2)
+            -- Match progress/set_home at the boundary even with rounded map coordinates.
+            local live=visible[id] and G.Ents and G.Ents[known.guid]
+            if live and live:IsValid() then distance=E.distance(a,live) end
             local arrived=visible[id]==true and not known.invalid and distance<=3
+            if (memory.home and id==memory.home.anchor_id) or (not memory.home and portal and known.guid==portal.guid) then
+                home_arrived=arrived
+            end
             local status=known.invalid or (visible[id] and "observed" or "unconfirmed")
             rows[#rows+1]={id=id,guid=known.guid,prefab=known.prefab,name=known.name,x=known.x,z=known.z,
                 last_seen_at=known.last_seen_at,shared_from=known.shared_from,distance=math.floor(distance*10+.5)/10,
@@ -69,7 +76,7 @@ function M.new(G,E)
                 local distance=math.sqrt((anchor.x-x)^2+(anchor.z-z)^2)
                 home={id=memory.home.id,anchor_id=memory.home.anchor_id,prefab=anchor.prefab,
                     x=anchor.x,z=anchor.z,distance=math.floor(distance*10+.5)/10,
-                    arrived=visible[memory.home.anchor_id]==true and not anchor.invalid and distance<=3}
+                    arrived=home_arrived}
             else
                 memory.home=nil
             end

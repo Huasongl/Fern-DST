@@ -241,6 +241,7 @@ class CampDispatch:
         self.views = {}
         self._recent = {}
         self._garden_turns = {}
+        self.solo_quarry = None
 
     @staticmethod
     def _identity(row):
@@ -252,6 +253,8 @@ class CampDispatch:
         title = task.get("title")
         if title=="营地建设":
             self.projects.shift.accepted(slot,row,task,now)
+            if self.solo_quarry and slot=="buddy1" and len(self.views)==1:
+                self.solo_quarry.accepted(row,task["target"])
             return
         if title == SCIENCE:
             self.memory.receipt(slot, task, True, now)
@@ -298,6 +301,22 @@ class CampDispatch:
         return any(p.get("id")==target["plot_id"] and p.get("action") in ("farm_pick","farm_gather")
                    for p in options)
 
+    def _solo_plan(self,row,now,denied,cfg):
+        from team_capabilities.camp.solo_kitchen import propose
+        world=(row["observation"].get("world") or {}).get("world_id")
+        shift=self.projects.shift
+        shift.observe(world,{"buddy1":row},now)
+        allow_fire=cfg.get("controlled_charcoal",True) is True and "ignite_tree" not in denied
+        target=propose(row,denied,self.solo_quarry,shift,now,allow_fire)
+        if not target or target["type"] in denied or not camp_constraint(row,"buddy1",target):
+            return
+        if any(t.get("status") in ("expired","failed") and t.get("target")==target for t in _tasks(row)):
+            return
+        title={"eat":PANTRY,"cook_meal":KITCHEN}.get(target["type"],"营地建设")
+        self.enabled=True
+        self.views["buddy1"]=dict(row,_local_charcoal=allow_fire)
+        self.orders["buddy1"]=(title,target)
+
     def plan(self,rows,now,restrictions,busy=(),*,after_science=None,cfg=None):
         self.orders, self.views, self.receivers = {}, {}, set()
         self.enabled = set(rows)==SLOTS
@@ -306,7 +325,10 @@ class CampDispatch:
             row.pop("_camp_team",None)
             row.pop("_camp_slot",None)
         if not self.enabled:
-            return {}
+            if (set(rows)=={"buddy1"} and self.solo_quarry and (cfg or {}).get("solo_wendy")
+                    and "buddy1" not in busy):
+                self._solo_plan(rows["buddy1"],now,restrictions.get("buddy1",()),cfg)
+            return self.orders
         world = team_world(r.get("observation") or {} for r in rows.values())
         if not world:
             self.enabled=False
@@ -460,8 +482,9 @@ class CampDispatch:
         title,target=self.orders[slot]
         if target["type"]=="ignite_tree":
             from team_capabilities.camp.buddy_production_shift import isolated_tree
-            if (slot!="buddy3" or not self.views[slot].get("_local_charcoal")
-                    or not _preview(row,slot) or isolated_tree(row)!=target):
+            solo=slot=="buddy1" and self.solo_quarry is not None and set(self.views)=={"buddy1"}
+            if ((slot!="buddy3" and not solo) or not self.views[slot].get("_local_charcoal")
+                    or not _preview(row,slot) or isolated_tree(row,solo=solo)!=target):
                 return
         ids=[t["id"] for t in _tasks(row)
              if t.get("id","").startswith((CAMP_PREFIX,"0_snack_","bulk_"))]
@@ -486,8 +509,11 @@ class CampDispatch:
         long_action = travel or target["type"] == "cook_meal"
         # The native meal executor checks the local snack prefix before roasting.
         prefix = "0_snack_" if title==PANTRY and target["type"]=="eat" else CAMP_PREFIX
+        short_trip=(slot=="buddy1" and self.solo_quarry is not None and len(self.views)==1
+                    and (target.get("allow_search") or target["type"]=="explore"))
         task=dict(id=prefix+uuid4().hex[:12],title=title,target=target,priority=1,focus=True,
-                  search_budget_distance=700 if travel else 160,search_budget_seconds=180 if long_action else 55)
+                  search_budget_distance=90 if short_trip else 700 if travel else 160,
+                  search_budget_seconds=32 if short_trip else 180 if long_action else 55)
         board=dict(goal=row["interaction"].get("goal") or "自主合作生存",tasks=[task],cancel_task_ids=ids)
         validate_plan(board,row)
         return board

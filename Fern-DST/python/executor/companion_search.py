@@ -15,6 +15,7 @@ from executor.world_graph import CELL, NEIGHBORS, MAX_SOURCES, WorldGraph, cell_
 LOCAL_ROUTE_LIMIT = 80
 KNOWN_ROUTE_LIMIT = 320
 KNOWN_SOURCE_TTL = 900
+ORE_SOURCE_TTL = 1600
 EMPTY_AREA_TTL = 300
 EMPTY_AREA_LIMIT = 320
 ARRIVAL_RADIUS = .5  # jev_companion_perception.lua
@@ -44,6 +45,11 @@ SURVEY_TITLES = {r: f"沿岸远探·{r}" for r in (100, 160, 220)}
 # and blocked terrain are not shoreline observations.
 COAST_TILES = frozenset((201, 202))
 SHORE_SCAN = tuple((i,j) for i in range(-2,3) for j in range(-2,3) if 0<i*i+j*j<=5)
+
+
+def _fresh_source(source, now):
+    ore=source.get("prefab")=="rock2" and source.get("work")=="MINE"
+    return source["available"] and 0<=now-source["seen_at"]<=(ORE_SOURCE_TTL if ore else KNOWN_SOURCE_TTL)
 
 
 def survey_band(task):
@@ -333,7 +339,7 @@ class ResourceSearch:
                 "z": row["z"],
                 "node_id": nid,
                 "seen_at": stamp,
-                "available": True,
+                "available": row.get("can_take") is not False,
             }
             self.sources.move_to_end(identity)
         work_targets = observed.get("work_targets")
@@ -379,16 +385,21 @@ class ResourceSearch:
             else:
                 if observed.get("resources_complete") is True and dist <= radius:
                     source["available"] = False
-        while len(self.sources) > MAX_SOURCES:
-            self.sources.popitem(last=False)
+        if len(self.sources)>MAX_SOURCES:
+            # Protect scarce gold targets from churn in dense grass/forest
+            # scans without growing the shared index or pinning exhausted ore.
+            for key,source in list(self.sources.items()):
+                if source["product"]=="goldnugget" and _fresh_source(source,stamp):continue
+                del self.sources[key]
+                if len(self.sources)<=MAX_SOURCES:break
+            while len(self.sources)>MAX_SOURCES:self.sources.popitem(last=False)
         leases = self.graph.area_reservations
         active_leases = () if self._preview else leases.active()
         for lease in active_leases:
             if lease.guid is None or lease.product == "pond":
                 continue
             source = self.sources.get((lease.guid, lease.product)) or self.sources.get(lease.guid)
-            if (not source or not source["available"] or source.get("product") != lease.product
-                    or not 0 <= stamp - source["seen_at"] <= KNOWN_SOURCE_TTL
+            if (not source or not _fresh_source(source,stamp) or source.get("product") != lease.product
                     or not lease.covers(source["x"], source["z"])):
                 leases.release(lease.actor, lease.product)
         now = self.clock()
@@ -526,13 +537,12 @@ class ResourceSearch:
         for row in self.sources.values():
             if row.get("guid") in claimed:
                 continue
-            if not row["available"] or row["product"] != product:
+            if (row["product"] != product or not _fresh_source(row,now)
+                    or self.cells.get(cell_at(row["x"],row["z"]),{}).get("land") is False):
                 continue
             if any(math.dist((row["x"], row["z"]), loc) <= 2*CELL for loc in avoided):
                 continue
             if row.get("work") and row["work"] not in tools:
-                continue
-            if not 0<=now-row["seen_at"]<=KNOWN_SOURCE_TTL:
                 continue
             if prefab_filter is not None and row.get("prefab") not in prefab_filter:
                 continue
@@ -565,7 +575,8 @@ class ResourceSearch:
         x, z = source["x"], source["z"]
         # Nearby nodes are estimates, not promises of inventory. Limit a
         # worker's first pass through a dense field to leave a second lane.
-        capacity = sum(math.hypot(m["x"] - x, m["z"] - z) <= 12 for m in self._candidate_supply)
+        capacity = sum(m["product"] == product and math.hypot(m["x"] - x, m["z"] - z) <= 12
+                       for m in self._candidate_supply)
         spare = self.graph.area_reservations.available(self.actor, product, x, z, capacity=capacity)
         if spare < 1:
             return
@@ -643,6 +654,8 @@ class ResourceSearch:
             cell = cell_at(point["x"], point["z"])
             if not 3 <= distance <= min(20, max_distance) or not self.cells.get(cell, {}).get("land"):
                 continue
+            if self._crosses_water(point["x"],point["z"]):
+                continue
             first_legs[identity] = point
             heapq.heappush(queue, (distance, -distance, identity, cell))
         if not first_legs and not relax_recent:
@@ -656,7 +669,9 @@ class ResourceSearch:
         if not first_legs:
             return None
         visited = {origin}
-        best_cell_dist = math.inf
+        # An unreachable portal on the opposite shore must not lure us into
+        # the same dead end on consecutive passes.
+        best_cell_dist = math.dist(self.position,(target_x,target_z)) - 1
         best_first = None
         while queue:
             distance, first_distance, first, cell = heapq.heappop(queue)
@@ -675,11 +690,25 @@ class ResourceSearch:
                     ncell = (gx + dx, gz + dz)
                     if ncell not in visited and self.cells.get(ncell, {}).get("land"):
                         heapq.heappush(queue, (distance + CELL, first_distance, first, ncell))
-        if best_first is not None:
-            return first_legs[best_first]
-        return min(first_legs.values(), key=lambda p: math.hypot(p["x"] - target_x, p["z"] - target_z))
+        return first_legs.get(best_first)
 
-    def select_waypoint(self, target_x, target_z, observed, *, max_distance=20):
+    def _crosses_water(self,x,z):
+        ax,az=self.position
+        steps=max(1,math.ceil(math.hypot(ax-x,az-z)))
+        return any(self.cells.get(cell_at(ax+(x-ax)*i/steps,az+(z-az)*i/steps),{}).get("land") is False
+                   for i in range(1,steps))
+
+    def shore_check(self, x, z):
+        """Classify a target against the current observation's shared land grid."""
+        if (not self.position or self.world_id != self.graph.world_id
+                or not number(x) or not number(z)):
+            return None
+        if self.cells.get(cell_at(x,z),{}).get("land") is False:
+            return "blocked_destination"
+        if math.dist(self.position,(x,z))<=20 and self._crosses_water(x,z):
+            return "shore_detour"
+
+    def select_waypoint(self, target_x, target_z, observed, *, max_distance=20, connected_only=False):
         """Two-level routing to any observed land coordinate (local grid <=320u, else region-graph portal)."""
         self.observe(observed)
         self.strategy = None
@@ -688,6 +717,8 @@ class ResourceSearch:
             return None
         points = perception.get("points", [])
         target_cell = cell_at(target_x, target_z)
+        if self.cells.get(target_cell,{}).get("land") is False:
+            return None
         # Level 1: direct local grid Dijkstra if target cell is known land within 320u
         if self.cells.get(target_cell, {}).get("land"):
             origin, first_legs, queue = self._offered_first_legs(points, max_distance)
@@ -706,6 +737,9 @@ class ResourceSearch:
                         ncell = (gx + dx, gz + dz)
                         if ncell not in visited and self.cells.get(ncell, {}).get("land"):
                             heapq.heappush(queue, (distance + CELL, first_distance, first, ncell))
+        if connected_only:
+            # A nearer point on the same shore may never reach the opposite bank.
+            return None
         # Level 2: cross-region topological graph routing
         start_node = self.graph.node_at(*self.position)
         target_node = self.graph.nearest_node_to(target_x, target_z)
@@ -740,6 +774,27 @@ class ResourceSearch:
             self.strategy = "waypoint"
             return point
 
+    def supply_leg(self, observed, products, points, blocked):
+        """Use the shared resource index for idle gathering, then explore fresh land."""
+        self.strategy=None
+        if not self.position or not self.world_id or self.graph.world_id!=self.world_id:
+            return None
+        candidates=[]
+        products=[p for p in products if not self.retry_deferred(p)]
+        if not products:return None
+        for product in products:
+            # Idle workers can pick up loose items but cannot start a tool job.
+            candidates.extend(r for r in self._matching_memory(product,observed)
+                              if not r.get("work") and r.get("guid") not in blocked
+                              and math.dist(self.position,(r["x"],r["z"]))>3)
+        if candidates:
+            self._candidate_supply=candidates
+            leg=self._known_leg(points,candidates,20,1)
+            if leg:return leg
+        # select_explore also checks the shared failed-scan and reservation history.
+        return self.select_explore(dict(observed,perception=dict(observed["perception"],points=points)),
+                                   stop_on_products=products)
+
     def select_known(self, product, observed, *, max_distance=20, source_prefabs=None, needed=1):
         self.observe(observed)
         self.strategy = None
@@ -750,10 +805,13 @@ class ResourceSearch:
             return None
         points = perception.get("points", [])
         memory = self._matching_memory(product, observed, source_prefabs=source_prefabs)
-        if memory:
-            local = self.route_to_frontier(points, memory, set(), max_distance, mode="known_only", needed=needed)
-            if local is not None:
-                return local
+        return self._known_leg(points,memory,max_distance,needed)
+
+    def _known_leg(self,points,memory,max_distance,needed):
+        if not memory:return None
+        local = self.route_to_frontier(points, memory, set(), max_distance, mode="known_only", needed=needed)
+        if local is not None:
+            return local
         # A region's product history survives harvesting and even a reload.
         # Only a still-available, usable source can bypass the search budget.
         start_node = self.graph.node_at(*self.position)
@@ -834,13 +892,8 @@ class ResourceSearch:
                 and "goldnugget" in (stop_on_products or ()) and not stop_on_pois
                 and self.quiet_scan and not (observed["buddy"].get("inventory") or {}).get("goldnugget"))
         if scout and (not direction or survey == "breadth"):
-            limit=survey if survey in SURVEY_TITLES else (60 if self.actor=="buddy1" else 95)
-            marks=[r for r in self._matching_memory("goldnugget",observed)
-                   if 0<math.dist(self.position,(r["x"],r["z"]))<=limit
-                   and not (r.get("work") and r.get("remaining")==0)]
-            if marks:
-                known=self.route_to_frontier(perception.get("points",[]), marks, set(), max_distance,mode="known_only")
-                if known:return known
+            known=self.select_known("goldnugget",observed,max_distance=max_distance)
+            if known:return known
         sources = set()
         if stop_on_products:
             tools = {work for item in observed.get("equipment", []) if item.get("usable")
@@ -1261,6 +1314,12 @@ class ResourceSearch:
         Lua can report resource_found before moving, even when the board
         cannot collect the source. Keep the task and all new stops intact.
         """
+        if self.position:
+            # Never short-circuit a detour on the very same off-bank sighting.
+            across={r["product"] for r in self.sources.values() if r["product"] in products
+                    and r["available"] and math.dist(self.position,(r["x"],r["z"]))<=20
+                    and self.shore_check(r["x"],r["z"])}
+            if across:products=[p for p in products if p not in across]
         if self.watch_supply and self.position and self._dry_patches:
             muted = {p["product"] for p in self._dry_patches if math.dist(self.position, p["origin"]) <= 2*CELL}
             products = [p for p in products if p not in muted]
@@ -1499,8 +1558,7 @@ class ResourceSearch:
         # The planner sees only eight team marks. Avoid crowding a distant
         # ore patch out of that window with eight shrubs in the latest scan.
         now=self.graph.clock()
-        fresh=[r for r in self.sources.values()
-               if r["available"] and 0<=now-r["seen_at"]<=KNOWN_SOURCE_TTL]
+        fresh=[r for r in self.sources.values() if _fresh_source(r,now)]
         groups={}
         for r in reversed(fresh):
             p=r["product"]

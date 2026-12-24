@@ -12,7 +12,7 @@ from common.paths import PROJECT_ROOT
 from executor.board_contract import expand_assignment, validate_plan as validate_companion
 from executor.compact_tasks import TASK_OPTIONS
 from executor.companion_tasks import capabilities, CompanionTasks
-from executor.pond_sites import pond_sites
+from executor.pond_sites import hunting_sites, pond_sites
 from executor.priority_board import idle_review_reason, task_signature
 from executor.team_runner import CycleDiagnostics, DirectBridgeClient, TeamRunner
 from transport.http_bridge import BridgeError
@@ -223,6 +223,9 @@ class TaskService:
                 sites = pond_sites(getattr(self.host, "world_graph", None), observed)
                 if sites:
                     members[identity]["pond_sites"] = sites
+                landmarks = hunting_sites(getattr(self.host, "world_graph", None), observed)
+                if landmarks:
+                    members[identity]["hunting_sites"] = landmarks
             team = self.bridge.observe()["state"]["control"]
             return {"members": members, "interaction": team}
 

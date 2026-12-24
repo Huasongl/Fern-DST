@@ -7,6 +7,9 @@ from team_capabilities.perception.buddy_household import ACTIVE, _as_map, _count
 PRE_WINTER_DAY_THRESHOLD = 15
 PRE_WINTER_REMAINING_DAYS = 6
 PER_BUDDY = {"log": 20, "rocks": 20, "cutgrass": 40, "twigs": 40, "flint": 6, "goldnugget": 4}
+# Keep active kitchen, lighting, tool and food supplies in the solo host's pack.
+SOLO_STORES = ("nitre", "houndstooth", "marble", "pigskin", "beefalowool", "gears", "silk", "spidergland",
+               "goldnugget", "log", "cutgrass", "twigs", "rocks", "flint", "charcoal", "pinecone", "acorn", "cutreeds")
 # Gross team targets for the first expedition, not a per-player quota.
 FIRST_TRIP = {"log":40, "rocks":40, "goldnugget":20, "charcoal":6, "twigs":16, "flint":8}
 LABEL = {"log": "木头", "rocks": "石头", "cutgrass": "草", "twigs": "树枝", "flint": "燧石", "goldnugget": "金子"}
@@ -65,6 +68,8 @@ def supplies_chest(o):
         from team_capabilities.camp.buddy_camp_pantry import PANTRY_FOODS
         allowed.update(PANTRY_FOODS)
         allowed.add("spoiled_food")
+        if shared and farm.get("solo_storage") is True and obs.get("host_manager") is True and buddy.get("prefab")=="wendy":
+            allowed.update(SOLO_STORES)
     for item in items:
         p = _as_map(item).get("prefab")
         if not isinstance(p, str) or p not in allowed or type(item.get("count")) is not int or item["count"] <= 0:
@@ -76,6 +81,21 @@ def supplies_chest(o):
                     return None
                 seen.add(value)
     return chest
+
+
+def solo_chests(o):
+    """Only the host's build-event certified bins in this snapshot."""
+    field = o.get("farm") or {}
+    if not (field.get("solo_storage") is True and o.get("host_manager") is True
+            and o.get("buddy_id")=="buddy1" and o["buddy"].get("prefab")=="wendy"):
+        return []
+    ids = field.get("supplies_bins", [field.get("supplies_bin")])
+    if not isinstance(ids,list) or not all(map(_guid,ids)) or len(set(ids))!=len(ids):
+        return []
+    if field.get("supplies_bin") not in ids:
+        return []
+    return [c for uid in ids
+            if (c:=supplies_chest(dict(o,farm=dict(field,supplies_bin=uid)))) is not None]
 
 
 def _winter(world):
@@ -126,6 +146,9 @@ def stockpile(rows):
         people += 1
         cold |= _winter(world)
         stock.update(_counts(member["stock"]) - _counts(member.get("reserved")))
+        if slot=="buddy1" and set(hh.get("members") or {})=={"buddy1"}:
+            for chest in solo_chests(obs):
+                bins[chest["guid"]] = chest
         if slot == "buddy2":
             chest = supplies_chest(obs)
             if chest is not None:

@@ -75,6 +75,12 @@ function M.stow(a,item)
     if item:IsValid() then inv:Equip(item) end
     return false,"unequip_not_stowed"
 end
+local function recent_receipt(r,key)
+    local order=r.transfer_order
+    for i,k in ipairs(order) do if k==key then table.remove(order,i);break end end
+    if #order>=32 then table.remove(order,1) end
+    order[#order+1]=key
+end
 function M.item_receipt(r,args,op)
     if type(args.task_key)~="string" or #args.task_key<1 or #args.task_key>64 or not args.task_key:match("^[%w_%-]+$")
         or type(args.prefab)~="string" or #args.prefab>60 or not args.prefab:match("^[a-z0-9_]+$")
@@ -82,15 +88,20 @@ function M.item_receipt(r,args,op)
     r.transfer_totals=r.transfer_totals or {};r.transfer_order=r.transfer_order or {}
     local row=r.transfer_totals[args.task_key]
     if row and (row.op~=op or row.prefab~=args.prefab or row.container_guid~=args.container_guid or row.target_buddy_id~=args.target_buddy_id) then return nil,"transfer_identity_changed" end
-    if not row then
-        -- Do not evict receipts: forgetting one would permit replaying its quantity.
-        if #r.transfer_order>=128 then return nil,"transfer_receipt_limit" end
-        row={op=op,prefab=args.prefab,container_guid=args.container_guid,target_buddy_id=args.target_buddy_id,count=0}
-        r.transfer_totals[args.task_key]=row
-    end
-    for i,key in ipairs(r.transfer_order) do if key==args.task_key then table.remove(r.transfer_order,i);break end end
-    r.transfer_order[#r.transfer_order+1]=args.task_key
-    return row
+    if row then recent_receipt(r,args.task_key);return row end
+    -- A failed attempt (e.g. no lit cooker) has moved no items. Keep it on q only.
+    return {op=op,prefab=args.prefab,container_guid=args.container_guid,
+        target_buddy_id=args.target_buddy_id,count=0}
+end
+
+function M.record_items(r,q,n)
+    local row,key=q.receipt,q.args.task_key
+    row.count=row.count+n
+    -- Keep exact replay protection until unbind. Only the latest 32 are
+    -- advertised in snapshots, so never scan the full history on a new job.
+    if not r.transfer_totals then return end
+    r.transfer_totals[key]=row
+    recent_receipt(r,key)
 end
 
 function M.new(G,E)
@@ -183,7 +194,7 @@ function M.new(G,E)
             act:AddFailAction(function() q.give_failed="native_give_interrupted" end)
             act:AddSuccessAction(function()
                 if before-inventory_count(inv,q.args.prefab)==1 and inventory_count(receiver,q.args.prefab)-owner_before==1 then
-                    row.count=row.count+1
+                    M.record_items(r,q,1)
                     q.given=true
                 else
                     q.give_failed="give_not_confirmed"
@@ -228,10 +239,10 @@ function M.new(G,E)
             if moved==0 or inv_delta~=moved or chest_delta~=moved then
                 return "failed",moved==0 and "destination_full_or_rejected" or "storage_transfer_not_confirmed",data()
             end
-            row.count=row.count+moved
+            M.record_items(r,q,moved)
             return "completed",moved==1 and "one_item_transferred" or ("items_transferred:"..tostring(moved)),data()
         end
-        row.count=row.count+1
+        M.record_items(r,q,1)
         return "completed",q.op=="drop_item" and "one_item_dropped" or "one_item_transferred",data()
     end
     function S.snapshot(a,entities,r)
@@ -260,7 +271,8 @@ function M.new(G,E)
                     local item=c.slots[slot]
                     if item and item:IsValid() then
                         row.free_slots=row.free_slots-1
-                        if #row.items<40 then row.items[#row.items+1]={slot=slot,guid=item.GUID,prefab=item.prefab,count=size(item)} end
+                        if #row.items<40 then row.items[#row.items+1]={slot=slot,guid=item.GUID,prefab=item.prefab,count=size(item),
+                            room=item.components.stackable and item.components.stackable:RoomLeft() or 0} end
                     end
                 end
                 row.items_complete=c.numslots<=40

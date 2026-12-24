@@ -51,6 +51,7 @@ function M.new(env)
                 x=x,z=z,motion=env.motion and env.motion(r.buddy) or nil,repaths=r.follow_repaths or 0})
         end
     end
+    local Continuous=require("jev_continuous")
     local function finish(r,status,reason,data)
         local q=r.active;if not q then return end
         if q.close_pond then q.close_pond() end
@@ -285,6 +286,8 @@ function M.new(env)
                 local target=env.collect_target(rec.buddy,a_args.target_guid)
                 if not target then return false,"target_unavailable" end
                 req.product=target.product;req.before=env.count(rec.buddy,target.product)
+                if a_args.follow_guids and a_args.main_product~=target.product then return false,"invalid_collect_batch" end
+                req.origin_x,req.origin_z=target.x,target.z
                 if env.collect(rec.buddy,target)==false then return false,"collect_rejected" end
             elseif NATIVE[req.op] then
                 if req.op=="use_inventory_item" then
@@ -417,10 +420,16 @@ function M.new(env)
                         local status,reason,data=env.visit_progress(r.buddy,q)
                         if status then finish(r,status,reason,data) end
                     elseif q.op=="move" and env.arrived(r.buddy,q.x,q.z) then finish(r,"completed","arrived")
-                    elseif q.op=="collect" and env.count(r.buddy,q.product)>q.before then finish(r,"completed","inventory_increased")
+                    elseif q.op=="collect" and env.count(r.buddy,q.product)>q.before then
+                        if not Continuous.collect(env,r.buddy,r,q,now) then
+                            finish(r,"completed","inventory_increased",q.picked and {picked=q.picked} or nil)
+                        end
+                    elseif q.op=="collect" and q.picked and now-q.started>=7.5 then
+                        finish(r,"completed","inventory_increased",{picked=q.picked})
                     elseif NATIVE[q.op] then
                         local status,reason,data=env.progress(r.buddy,q,r)
-                        local limit=q.op=="pond_fish" and 55 or q.op=="sleep_in_tent" and math.max(30,(tonumber((q.args or {}).max_duration_s) or 90)+20)
+                        local limit=q.op=="pond_fish" and 55 or q.op=="work" and q.args.continuous and 14
+                            or q.op=="sleep_in_tent" and math.max(30,(tonumber((q.args or {}).max_duration_s) or 90)+20)
                             or (q.op=="kite_to_landmark" and 18
                             or (q.op=="attack" and (q.target_prefab=="tallbird" and 66 or 14)
                             or ((q.op=="ignite_ground_item" or q.op=="deploy_structure_item" or q.op=="give_entity") and 14 or 8)))
@@ -521,7 +530,7 @@ function M.new_team(env)
         local slot={id=id,name=name,skin=skin,host_manager=host_manager==true};local wrapped={}
         -- Resolve from the current owner's live roster, never by character or name.
         slot.camp_manager=function()
-            local manager=owner.slots.buddy2
+            local manager=(owner.slots.buddy1 and owner.slots.buddy1.host_manager and owner.slots.buddy1) or owner.slots.buddy2
             local state=manager and manager.engine and manager.engine.owners[owner.userid]
             local actor=state and state.buddy
             if actor and actor:IsValid() and actor._jev_companion_slot==manager
@@ -761,7 +770,8 @@ function M.new_team(env)
         local id=q.buddy_id or "buddy1"
         if not Names.is_valid_id(id) then fail(player,q,owner,"invalid_buddy_id");return end
         local slot=owner.slots[id]
-        if id=="self" and owner.slots.buddy2 and owner.slots.buddy2.host_manager then
+        if id=="self" and ((owner.slots.buddy2 and owner.slots.buddy2.host_manager)
+            or (owner.slots.buddy1 and owner.slots.buddy1.host_manager)) then
             fail(player,q,owner,"manager_already_bound");return
         end
         if slot and slot.host_manager and (q.op=="delete" or q.op=="skin" or not env.is_host_manager(player)) then
@@ -822,7 +832,9 @@ function M.new_team(env)
             if not slot then
                 local explicit_char=type(q.args)=="table" and q.args.character or nil
                 local hosted=type(q.args)=="table" and q.args.host_manager==true
-                if hosted and (id~="buddy2" or name~="小克" or explicit_char~="wilson" or owner.slots["self"]
+                local match=(id=="buddy2" and name=="小克" and explicit_char=="wilson")
+                    or (id=="buddy1" and name=="肥鱼" and explicit_char=="wendy")
+                if hosted and (not match or explicit_char~=player.prefab or owner.slots["self"]
                     or not env.is_host_manager or not env.is_host_manager(player)) then
                     fail(player,q,owner,"manager_requires_wilson_host");return
                 end

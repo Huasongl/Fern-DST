@@ -8,29 +8,76 @@ from team_capabilities.planning.buddy_campaign import allowed
 FIELD_TITLES = frozenset(("持续采集", "区域探路", "团队送货", "沿途交金"))
 
 
-def route(director, slot, row, now, restricted):
+def route(director, slot, row, now, restricted, used=None):
     """Only route to a remembered area. Actual targets require fresh scans."""
     from team_capabilities.survival.buddy_evening import light
     from team_capabilities.expedition.buddy_gather import safe_window
     from team_capabilities.camp.buddy_supply import expedition_risk
     info=row.get('_strategy') or {}
     o=row['observation']
-    if (not info.get('area') or info['job'] in ('camp','local','deliver','hunt','fish','silk','charcoal')
+    if (not info or info['job'] in ('camp','local','deliver','hunt','fish','silk','charcoal')
             or not allowed(row) or not row.get('ready') or row.get('active_task_id')
             or 'move' not in o.get('capabilities',()) or 'move_to' in restricted or 'move' in restricted
             or not safe_window(row) or not light(o) or expedition_risk(o)
             or (o.get('world') or {}).get('phase')!='day' or not position(o['buddy'])):return
-    site=next((z for z in info['areas'] if z['id']==info['area'] and not z['risk'] and z['age']<240),None)
-    if not site or info['job']!='scout' and info['resource'] not in site['items']:return
     x,z=position(o['buddy'])
-    dx,dz=site['x']-x,site['z']-z
-    d=hypot(dx,dz)
-    if d<14 or d>min(240,3*((o['world'].get('seconds_until_next_phase') or 0)-50)):return
+    limit=min(320,3*((o['world'].get('seconds_until_next_phase') or 0)-50))
+    if info['job']=='scout':
+        sites=[a for a in info['areas'] if a['id']==info.get('area') and not a['risk'] and a['age']<240]
+    else:
+        product=info['resource']
+        if (product in (o.get('_team_claimed_products') or ()) or product in (row.get('unsafe_products') or ())
+                or {'inventory','collect'} & set(restricted)):return
+        tools={t for item in o.get('equipment') or () if item.get('usable') for t in item.get('tools') or ()}
+        sites=[p for p in director.survey.resource_sites(product,o.get('_team_claimed_guids') or ())
+               if not p['work'] or (('MINE' if product=='goldnugget' else 'CHOP') in tools
+                  and not {'work','equip'} & set(restricted))]
     last=director.last_leg.get(slot)
-    if last and last[0]==site['id'] and d>=last[1]-2 and now-last[2]<60:return
+    choices=[]
+    for site in sites:
+        d=hypot(site['x']-x,site['z']-z)
+        if info.get('charcoal_home'):
+            hx,hz=info['charcoal_home']
+            back=hypot(site['x']-hx,site['z']-hz)
+            if (not site.get("work") or back<34 or
+                    back+d>3*(o['world']['seconds_until_next_phase']-90)):continue
+        if not 14<d<=limit or used and site['id'] in used:continue
+        if last and last[0]==site['id'] and d>=last[1]-2 and now-last[2]<60:continue
+        choices.append((site,d))
+    if not choices:return
+    site,d=min(choices,key=lambda v:(v[0]['id']!=info.get('area'),v[1],-v[0].get('at',0)))
     director.last_leg[slot]=(site['id'],d,now)
-    f=min(48/d,1)
-    return dict(type='move_to',x=round(x+dx*f,2),z=round(z+dz*f,2))
+    if used is not None:used.add(site['id'])
+    # Let the executor choose each land leg. A point interpolated along the
+    # straight line to this site can easily be in the ocean.
+    return dict(type='move_to',x=round(site['x'],2),z=round(site['z'],2),arrival_radius=4)
+
+
+def charcoal_scout(director, slot, row, now, restricted, used):
+    """Walk to a previously observed timber patch. Only camp dispatch may ignite."""
+    o=row["observation"]
+    if (slot!="buddy3" or o["buddy"].get("prefab")!="winona"
+            or o["world"].get("season")!="autumn" or o["world"].get("israining")
+            or o["world"].get("seconds_until_next_phase",0)<110
+            or {"work","equip","collect"} & set(restricted)
+            or not (o.get("perception") or {}).get("cell_size")):return
+    gear=[v for v in o.get("equipment") or () if v.get("usable")]
+    if (not any("CHOP" in (v.get("tools") or ()) for v in gear)
+            or not any(v.get("prefab")=="torch" and (v.get("fuel_percent") or 0)>=.35 for v in gear)
+            or any(t.get("status") in ("ignitable","burnt","burning")
+                   for t in (o.get("camp_work") or {}).get("trees") or ())):return
+    home=position((o.get("places") or {}).get("home"))
+    if not home:return
+    leg=route(director,slot,dict(row,_strategy=dict(job="log",resource="log",charcoal_home=home)),now,restricted,used)
+    if leg:
+        # Stop outside the ignition exclusion radius. The executor still
+        # checks the final cell and all terrain legs before movement.
+        x,z=position(o["buddy"])
+        d=hypot(x-leg["x"],z-leg["z"])
+        for axis,start in (("x",x),("z",z)):
+            leg[axis]=round(leg[axis]+(start-leg[axis])*6.5/d,2)
+        leg["arrival_radius"]=2.5
+        return leg
 
 
 def select_miner(rows, excluded):
@@ -118,7 +165,8 @@ def field_orders(client, rows, busy, limits, now):
         if not info or slot in busy or not r.get('ready') or not allowed(r):continue
         o=r['observation']
         b=o['buddy']
-        if (r.get('active_task_id') or r.get('paused') or immediate_risk(o)
+        gathering=info['job'] in ('mine','log','twigs','cutgrass')
+        if (r.get('active_task_id') or r.get('paused') or immediate_risk(o,gathering=gathering)
                 or not safe_window(r) or not light(o) or expedition_risk(o)
                 or (o.get('action') or {}).get('status')=='running'
                 or any(t.get('status') not in ('done','failed','expired','cancelled')
@@ -141,6 +189,10 @@ def field_orders(client, rows, busy, limits, now):
                 if pickup:
                     client.offers[slot]=('持续采集',pickup)
                     continue
+                leg=charcoal_scout(client.director,slot,r,now,deny,used)
+                if leg:
+                    client.offers[slot]=('区域探路',leg)
+                    continue
         if slot_offer and slot_offer[0]=='首金协作' and slot_offer[1]['type']=='return_home':
             if (slot=='buddy4' and bag['goldnugget']<=info['guard_gold'] and info['guard_gold']
                     and (o.get('world') or {}).get('phase')=='day' and len(bag)<12):
@@ -155,12 +207,26 @@ def field_orders(client, rows, busy, limits, now):
             if bag[job]<limit and job not in (o.get('_team_claimed_products') or ()):
                 client.offers[slot]=('持续采集',dict(type='inventory',prefab=job,count=limit,allow_search=False))
                 continue
-        if job=='mine' and (not has_pick(o) or any(mineable(o))):continue
-        if info.get('area') and info['area'] not in used:
-            leg=route(client.director,slot,r,now,deny)
+        if job=='mine' and not has_pick(o):
+            # The opening handoff retires once science is online. A lost or
+            # exhausted tool still needs a real recipe and unreserved inputs.
+            from team_capabilities.expedition.buddy_gold19 import mining_step
+            hh=r.get('household') or {}
+            member=(hh.get('members') or {}).get(slot) or {}
+            if (member.get('verified') and hh.get('world_id') and
+                    hh['world_id']==o['world'].get('world_id') and 'craft' not in deny
+                    and 'inventory' not in deny and 'pickaxe' not in (member.get('reserved') or {})
+                    and any(info.get('needs',{}).get(k,0)>0 for k in ('rocks','goldnugget'))):
+                step=mining_step(r,slot,(caps|{'inventory'})-deny,'goldnugget')
+                if step and step[1]['prefab'] not in (o.get('_team_claimed_products') or ()):
+                    client.offers[slot]=('持续采集',step[1])
+            continue
+        if job=='mine' and any(mineable(o)):continue
+        if job in ('mine','log','cutgrass','twigs') or info.get('area') and info['area'] not in used:
+            if job in ('log','twigs','cutgrass') and bag[job]>=(20 if job=='log' else 40):continue
+            leg=route(client.director,slot,r,now,deny,used)
             if leg:
                 client.offers[slot]=('区域探路',leg)
-                used.add(info['area'])
         elif job=='scout' and 'search' in caps and 'explore' not in deny and o['world'].get('phase')=='day':
             pos=position(b)
             if pos and len(bag)<12:

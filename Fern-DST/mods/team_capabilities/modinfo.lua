@@ -42,9 +42,10 @@ configuration_options =
     },
     {
         name="buddy_team", label="自动召唤",
-        hover="房主小克需选威尔逊、召唤并自主生存。仅用于新队伍。/buddy auto off 暂停。",
+        hover="房主小克选威尔逊，单人房主肥鱼选温蒂。需召唤并自主生存。/buddy auto off 暂停。",
         options={{description="四人（另召唤四个伙伴）",data="squad"},
                  {description="四人·房主小克（威尔逊）",data="host_squad"},
+                 {description="单人·房主肥鱼（温蒂）",data="host_wendy"},
                  {description="肥鱼和小克",data="duo"},{description="仅肥鱼",data="feiyu"}},default="squad"
     },
     {

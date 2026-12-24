@@ -72,6 +72,64 @@ def _roasting_step(o,bag):
         return dict(type="move_to",x=p["x"],z=p["z"],arrival_radius=2)
 
 
+def cooking_step(row,slot,restricted):
+    """Reach a fire, refuel, or make a single field fire for a hungry hunter."""
+    from team_capabilities.execution.buddy_forage import choose
+    from team_capabilities.survival.buddy_fire import hot
+    from team_capabilities.camp.buddy_foundation import _placement_target, _point
+    from team_capabilities.camp.buddy_camp import materials
+    from team_capabilities.perception.safety import by_fire
+    o=row["observation"];b=o["buddy"];w=o.get("world") or {}
+    member=((row.get("household") or {}).get("members") or {}).get(slot) or {}
+    bag=_counts(b.get("inventory"))-_counts(member.get("reserved"))
+    if (not member.get("verified") or o.get("is_self") or not _point(b.get("position"))
+            or "eat" not in o.get("capabilities",()) or "eat" in restricted
+            or w.get("phase") not in ("day","dusk") or (w.get("seconds_until_next_phase") or 0)<25
+            or not any(f.get("prefab") in MEAT and bag[f["prefab"]] and f.get("count",1)>0
+                       and not f.get("container_guid") and not _is_food_stale_or_spoiled(f)
+                       for f in o.get("foods") or ())
+            or by_fire(o) or hot(o) or expedition_risk(o)
+            or choose(o,[],False,allow_forage=False)):return
+    approach=_roasting_step(o,bag)
+    if approach:return approach
+    fires=[f for f in (o.get("refueling") or {}).get("targets") or ()
+           if f.get("prefab") in ("campfire","firepit") and _valid(f.get("distance")) and f["distance"]<=15]
+    for f in fires:
+        if (not f.get("lit") and f.get("building_id") and f["distance"]<=3 and bag["log"]
+                and "refuel" in o.get("capabilities",()) and any(v.get("id")==f["building_id"]
+                    and v.get("arrived") and v.get("status")=="observed"
+                    for v in (o.get("places") or {}).get("buildings") or ())):
+            return dict(type="refuel",building_id=f["building_id"],fuel_prefab="log",count=1)
+    rec=(o.get("recipes") or {}).get("campfire") or {}
+    if not fires and row.get("_check_placed_fire") and any(
+            t.get("status")=="done" and (t.get("target") or {}).get("prefab")=="campfire"
+            for t in (row.get("current_task_board") or {}).get("tasks") or ()):
+        # Lua still requires a real cooker within three units, even if the
+        # scan omitted the just-built fire. Never fall back to raw eating.
+        for f in o.get("foods") or ():
+            p=f.get("prefab")
+            if p in MEAT and bag[p] and not f.get("container_guid") and not _is_food_stale_or_spoiled(f):
+                return dict(type="eat",prefab=p,count=1)
+    if (fires or row.get("_no_field_fire") or "place" not in o.get("capabilities",())
+            or {"structure","place"} & set(restricted)
+            or any(v.get("prefab") in ("campfire","firepit") and v.get("status")=="observed"
+                   for v in (o.get("places") or {}).get("buildings") or ())
+            or any((t.get("target") or {}).get("prefab")=="campfire"
+                   for t in (row.get("current_task_board") or {}).get("tasks") or ())
+            or not (rec.get("supported") and rec.get("ready") and rec.get("placement")
+                    and rec.get("product")=="campfire" and (rec.get("ingredients") or rec.get("buffered")))
+            or materials(rec,o["recipes"],bag)):return
+    from team_capabilities.runtime.buddy_config import is_wendy_host
+    if (is_wendy_host(row,slot) and set(row["household"]["members"])=={slot}
+            and not light(o) and not rec.get("buffered") and b["hunger"]>.2*b["hunger_max"]):
+        # A routine roast must not spend the last torch kit.
+        reserve = _counts({"cutgrass":2,"twigs":2})
+        if not reserve<=bag or materials(rec,o["recipes"],bag-reserve):return
+    task=_placement_target("campfire",b["position"],b["position"],[],o)
+    if task:task["radius"]=3
+    return task
+
+
 def ration(rows):
     from team_capabilities.execution.buddy_forage import choose, loose_supply
     guard=(rows.get("buddy4") or {}).get("observation") or {}

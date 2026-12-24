@@ -44,12 +44,12 @@ def _site(o, home, household=None):
             yield item
 
 
-def _projects(o, existing, jobs):
+def _projects(o, existing, jobs, *, expand_storage=False):
     field = o.get("farm") or {}
     for name in PROJECTS:
-        if name in existing or name in jobs:
+        if name in jobs or name in existing and not (name=="treasurechest" and expand_storage):
             continue
-        if name == "treasurechest" and (not field.get("team_storage") or field.get("has_supplies_bin")):
+        if name == "treasurechest" and (not field.get("team_storage") or field.get("has_supplies_bin") and not expand_storage):
             continue
         if name == "firepit" and (hot(o) or o["world"].get("season") == "summer"):
             continue
@@ -65,7 +65,10 @@ def _budget(row, name, free):
     if (name != "firepit" or o["world"].get("phase") != "day" or not light(o)
             or ratios(o).get("hunger",0) < .60):
         return free
-    me = row["household"]["members"][MANAGER]
+    from team_capabilities.runtime.buddy_config import is_wendy_host
+    members = row["household"]["members"]
+    slot = "buddy1" if set(members)=={"buddy1"} and is_wendy_host(row,"buddy1") else MANAGER
+    me = members[slot]
     stock = _counts(me.get("stock")) & _counts(o["buddy"].get("inventory"))
     budget = free.copy()
     budget["log"] = min(free["log"] + min(2, _counts(me.get("keep"))["log"]),
@@ -215,8 +218,9 @@ def _mining(row, slot, denied, need, active, *, pit_first=False, local_only=Fals
                 for site in sites:
                     d = _distance(site,pos)
                     if 15 < d <= budget:
-                        task = dict(type="move_to",x=round(site["x"]+(pos["x"]-site["x"])*6/d,2),
-                                    z=round(site["z"]+(pos["z"]-site["z"])*6/d,2),arrival_radius=2)
+                        from team_capabilities.expedition.buddy_quarry import approach_deposit
+                        task = approach_deposit(o,site,d)
+                        task.setdefault("arrival_radius",2)
                         rank = 5
                         break
             options.append((rank,task))
@@ -382,7 +386,13 @@ class CampProjects:
         actors = (r.get("observation") or {} for k,r in rows.items() if members.get(k,{}).get("verified"))
         urgent_bed = ("tent" not in existing | active and needs_shelter(
             obs for obs in actors if (obs.get("world") or {}).get("world_id")==world))
-        if urgent_bed:
+        kitchen_first = (any(name=="cookpot" for name,_ in projects)
+                         and (any(m.get("verified") and any((m.get("stock") or {}).get(p)
+                                 for p in POT_MEAT) for m in members.values())
+                              or (o.get("world",{}).get("day",0)>=4 and not urgent_bed)))
+        if kitchen_first:
+            projects.sort(key=lambda pair:pair[0]!="cookpot")
+        elif urgent_bed:
             projects.sort(key=lambda pair:REST_FIRST.index(pair[0]))
         b = o["buddy"]
         free = (_counts(me.get("stock")) & _counts(b.get("inventory"))) - _counts(me.get("reserved")) - _counts(me.get("keep"))
@@ -538,11 +548,13 @@ class CampProjects:
         unfilled = _shortage(projects,o["recipes"],team_stock+remote)
         # Stop as soon as the first hearth can be funded. Recompute after
         # every equip, recovery, transfer or construction observation.
-        pit_first = bool(pit_missing.get("rocks"))
+        pit_first = bool(pit_missing.get("rocks")) and not kitchen_first
         if pit_first:
             need["rocks"] = pit_missing["rocks"]
         products = ("rocks","goldnugget","silk","charcoal","log") if pit_first else ("goldnugget","silk","charcoal","rocks","log")
-        if urgent_bed and not pit_first:
+        if kitchen_first:
+            products = ("charcoal","rocks","twigs","log","goldnugget","silk","cutgrass")
+        elif urgent_bed and not pit_first:
             products = ("goldnugget","silk","rocks","log","twigs","cutgrass","charcoal")
         for p in products:
             if not need[p] or p in active:
@@ -560,10 +572,11 @@ class CampProjects:
         # Once the miner has that bill, Wendy can work a known web site in parallel.
         mined = False
         miner = workers.get("buddy3")
-        if (pit_first and miner and "buddy3" not in result and has_pick(miner["observation"])
+        if ((pit_first or (kitchen_first and need["rocks"] and not unfilled["charcoal"]))
+                and miner and "buddy3" not in result and has_pick(miner["observation"])
                 and "rocks" not in active and not self.shift.skip("buddy3",miner,"rocks")):
             mining = _mining(miner,"buddy3",restrictions.get("buddy3",()),need,active,
-                             pit_first=True,local_only=_shift(miner)!="travel")
+                             pit_first=pit_first,local_only=_shift(miner)!="travel")
             mined = offer("buddy3",mining)
         covering_pit = mined or "rocks" in active
         if ((not pit_first or covering_pit) and "silk" not in active and not guard_hungry and "buddy1" in workers
@@ -578,7 +591,7 @@ class CampProjects:
                              scouted=pit_first or now<self.shift.silk_pause,attempt=self.shift.silk_turn)
                 if silk and silk["type"] in ("move_to","return_home","explore"):
                     offer("buddy1",silk)
-        if (not pit_first and unfilled["charcoal"] and "charcoal" not in active
+        if ((not pit_first or covering_pit) and unfilled["charcoal"] and "charcoal" not in active
                 and not any(j.get("kind")=="ignite_tree" for j in jobs)
                 and now>=self.shift.fire_until and "buddy3" in workers and "buddy3" not in result
                 and _shift(workers["buddy3"])=="travel" and workers["buddy3"].get("_local_charcoal")

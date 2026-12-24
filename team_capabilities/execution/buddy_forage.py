@@ -253,8 +253,9 @@ def need_light_supplies(o):
 
 
 def lit_here(o):
+    from team_capabilities.perception.safety import by_fire
     from team_capabilities.execution.buddy_craft_guard import _at_lit_pit
-    return _at_lit_pit(o) or any(
+    return by_fire(o) or _at_lit_pit(o) or any(
         e.get("equipped") and e.get("usable")
         and e.get("prefab") in {"torch","lantern","minerhat","lighter","molehat"}
         and (not num(e.get("fuel_percent")) or e["fuel_percent"]>.07)
@@ -386,6 +387,8 @@ class Forager:
         self.search_day=None
         self.farm_backoff={}
         self.build_after=0.0
+        self.cook_fire_until=0.0
+        self.fire_check_until=0.0
         self.placed_pot=None
         self.rest_day=None
         self.rest_after=0.0
@@ -491,7 +494,8 @@ class Forager:
                 and row.get("review_reason") not in DUE):
             if ("_urgent_offers" in row and now>=max(self.cooldown,self.dodge_until)
                     and not any(set(t.get("depends_on") or []) & self.owned for t in all_tasks)):
-                urgent=survival_step(row,self.slot,restricted)
+                urgent=survival_step(dict(row,_no_field_fire=now<max(self.cook_fire_until,self.build_after),
+                                          _check_placed_fire=now<self.fire_check_until),self.slot,restricted)
                 # Daylight detours for a spare kit must not consume the hunter's
                 # window or delay an already reachable pile of minerals.
                 if (urgent and urgent[0]=="个人照明" and phase=="day" and light(o)
@@ -1108,6 +1112,16 @@ class Forager:
         task=tasks[0]
         target=task.get("target") or {}
         product=target.get("prefab")
+        if (task.get("title")=="回收遗物" and target.get("type")=="move_to"
+                and task.get("status")=="blocked" and task.get("id") in self.owned
+                and task["id"].startswith(PREFIX) and not task.get("depends_on") and not task.get("at")
+                and not row["interaction"].get("messages")
+                and task.get("blocked_reason") in {"move_to_blocked_destination","move_to_shore_blocked",
+                                                   "distant_move_to_unreachable","move_arrival_without_progress"}):
+            key=(task["id"],target.get("x"),target.get("z"))
+            since=previous[1] if previous and previous[0]==key else now
+            self.blocked_batch=(key,since)
+            return task if now-since>=3 else None
         material=(task.get("title") in {"备火把材料","顺路补库存"} and product in {"twigs","cutgrass"})
         snack=(task.get("title") in {"自主补给","顺路补库存"} and product in SEARCH_FOR)
         if (task.get("status")!="blocked" or task.get("id") not in self.owned
@@ -1236,6 +1250,11 @@ class Forager:
                     # Keep ownership until the next fresh version confirms a release.
                     return False
                 self.owned.discard(stale["id"])
+                if stale["target"]["type"]=="move_to":
+                    # Release only the failed leg. Salvage retains the site and
+                    # throttles reoffers separately from ordinary food searches.
+                    self.cooldown=0
+                    return True
                 if stale["target"]["prefab"] in SEARCH_FOR:
                     self.missed_food=(stale["target"]["prefab"],now+10)
                     self.search_at=0
@@ -1383,6 +1402,11 @@ class Forager:
                     versions={self.slot: r["version"]},
                 )
                 if result.get("accepted"):
+                    if tgt.get("type")=="structure" and tgt.get("prefab")=="campfire":
+                        self.cook_fire_until=now+180
+                        self.fire_check_until=now+15
+                    elif tgt.get("type")=="eat":
+                        self.fire_check_until=0
                     if title=="肉食支援" and tgt["type"] in ("inventory","move_to"):
                         self.last_food_leg=(tgt,now+20)
                         if waiting and hasattr(client,"versions"):client.versions.pop(self.slot,None)
@@ -1522,7 +1546,7 @@ class Forager:
 
 
 def loose_mineral(offer):
-    if not offer or offer[0] != "首金协作":
+    if not offer or offer[0] not in ("首金协作","矿区连采"):
         return False
     t=offer[1]
     return (t.get("type")=="inventory" and t.get("prefab") in {"goldnugget","rocks","flint"}
@@ -1552,9 +1576,25 @@ def survival_step(row,slot,restricted):
     if night:
         if fire and fire["type"] in ("refuel","structure"):choices.append(("营地照明",fire))
         if lamp and lamp.get("prefab")=="torch":choices.append(("个人照明",lamp))
+    if not night and .15*b.get("hunger_max",1)<b.get("hunger",0)<=.55*b.get("hunger_max",1):
+        from team_capabilities.camp.buddy_camp import menu
+        dish=menu(o,[]).get("可做")
+        own=((row.get("household") or {}).get("members") or {}).get(slot) or {}
+        if (dish and own.get("verified") and "cook_meal" not in restricted
+                and not any((own.get("reserved") or {}).get(p) for p in dish["ingredients"])
+                and not any(j.get("kind")=="cook_meal" for m in row["household"]["members"].values()
+                            for j in m.get("jobs") or ())
+                and any(v.get("id")==dish["building_id"] and v.get("arrived")
+                        for v in (o.get("places") or {}).get("buildings") or ())):
+            choices.append(("营地备餐",dish))
     if urgent and choose(o,[],False,allow_forage=False):
         if not choices:return
     if food and food.get("type")=="eat":choices.append(("肉食支援",food))
+    from team_capabilities.runtime.buddy_config import is_wendy_host
+    solo_host = is_wendy_host(row,slot) and set((row.get("household") or {}).get("members") or {})=={slot}
+    if not night and b.get("hunger",0)<=(START if solo_host else .45)*b.get("hunger_max",1):
+        from team_capabilities.survival.buddy_ration20 import cooking_step
+        choices.append(("肉食支援",cooking_step(row,slot,restricted)))
     if not night and food and food.get("type") in ("move_to","inventory"):
         choices.append(("肉食支援",food))
     if not urgent or night:
@@ -1607,7 +1647,10 @@ def expedition_orders(client,rows,external,restricted,busy):
     """Reserve safe recovery before mining. Keep everyone's observations for route planning."""
     from team_capabilities.perception.buddy_household import team_world
     from team_capabilities.camp.buddy_camp_dispatch import SLOTS
+    from team_capabilities.runtime.buddy_config import is_wendy_host
     squad=set(rows)==SLOTS and client.local_routines
+    solo=(set(rows)=={"buddy1"} and is_wendy_host(rows["buddy1"],"buddy1")
+          and getattr(client,"local_routines",False))
     views={k:expedition_view(r,k) if squad and k not in external else r for k,r in rows.items()}
     excluded=set(external)|set(busy)|set(client.urgent_offers)
     for k,r in rows.items():
@@ -1621,6 +1664,20 @@ def expedition_orders(client,rows,external,restricted,busy):
                 targets=source.update(views,excluded)
             else:
                 if not team_world(r.get("observation") or {} for r in rows.values()):
+                    continue
+                if solo:
+                    from team_capabilities.expedition.buddy_quarry import LABEL
+                    from team_capabilities.camp.solo_kitchen import reserves_turn
+                    if getattr(client,"camp",None) and reserves_turn(
+                            rows["buddy1"],restricted.get("buddy1",()),client.camp.projects.shift):
+                        # Remember ore even when the builder is busy. Its next trip
+                        # must not displace a ready meal at the camp.
+                        client.quarries["buddy1"].offer(views,{"buddy1"},restricted,"buddy1")
+                        continue
+                    # Same native mining contract, without team handoffs or cancelling ongoing work.
+                    trip=client.quarries["buddy1"].offer(views,excluded,restricted,"buddy1")
+                    if trip:
+                        orders["buddy1"]=(LABEL,trip)
                     continue
                 if squad and hasattr(client,"quarry"):
                     from team_capabilities.expedition.buddy_quarry import LABEL, MINER
@@ -1756,6 +1813,9 @@ def plan_camp_and_pond(client,rows,now,restricted,busy,*,cfg=None):
         for slot,row in rows.items():
             offer=client.offers.get(slot)
             row["_quarry_pending"]=bool(offer and offer[0]=="矿区连采" and offer[1]["type"]!="return_home")
+        solo = ((cfg or {}).get("solo_wendy") and getattr(client,"local_routines",False))
+        if isinstance(client.camp,CampDispatch):
+            client.camp.solo_quarry=client.quarries["buddy1"] if solo else None
         client.camp.plan(rows,now,restricted,camp_busy,after_science=fishing,cfg=cfg)
     except (KeyError,ValueError,TypeError,AttributeError,ArithmeticError) as exc:
         client.camp=CampDispatch(getattr(client,"goal_journal",None))

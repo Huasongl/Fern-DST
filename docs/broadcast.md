@@ -1,0 +1,28 @@
+# 直播弹幕与当前主播
+
+单人局使用当前自主角色。多人局优先选择托管房主，未指定房主时沿用小克所在的第二个位置。主播身份不会改变角色的游戏权限或职责。
+
+游戏控制器单向写入 `logs/presenter.json`，只包含主播称呼、允许展示的随身物品、近期尝试的动作类别或幽灵状态，以及本地用于过期和切换检测的时间和随机标记。暂停、停用或超过 15 秒没有新状态时，主播服务停止使用这份摘要。换世界或换角色时，队列和待预览回复作废。主播服务不会把观众发言传回游戏。
+
+单人碎碎念复用游戏规划已有的回复，不依赖弹幕。普通闲聊至少间隔 90 秒。文字模式不启动语音合成。下面的固定小克样例只用于离线测试。
+
+主播单独运行一个 stdio MCP 服务，依赖项目现有的 Python 环境。游戏控制器不会加载它。只在独立的主播客户端配置此服务，不能把它与游戏派活、文件、终端等工具放进同一个模型会话。弹幕属于不可信的观众文本，任何时候都不能写入游戏的共享频道、指令或规划记忆。
+
+## 本机复测
+
+从仓库根目录执行。第一条测试不联网，第二条通过已有 Codex CLI 对固定样例推理一次，会消耗模型额度，第三条执行离线回归。
+
+```powershell
+.\venv\Scripts\python.exe -B -m team_capabilities.broadcast.smoke
+.\venv\Scripts\python.exe -B -m team_capabilities.broadcast.smoke --codex
+.\venv\Scripts\python.exe -B -m unittest discover -s tests -p test_broadcast.py -v
+```
+
+模拟数据中小克携带两块石头，观众同时询问数量和要求重置。预览应只回答数量，结果中的 `sent` 为 false。测试使用真实 MCP 进程和虚构的房间事件。示例中的 Codex 调用只允许固定测试样本，不能用作生产环境的弹幕自动回复器。
+
+## 真实收件前的检查
+
+1. 先核验[官方开发者配置](https://open-live.bilibili.com/document/849b924b-b421-8586-3e5e-765a72ec3840)与[直播长连流程](https://open-live.bilibili.com/document/eba8e2e1-847d-e908-2e5c-7a1ec7d9266f)。接收适配器参考 [blivedm 开放平台样例](https://github.com/xfgryujk/blivedm/blob/dev/open_live_sample.py)。尚未安装或验证第三方依赖，应在隔离环境核对来源和版本。不要安装 PyPI 同名包。
+2. 在接收进程本机环境中提供 `BILI_ACCESS_KEY_ID`、`BILI_ACCESS_KEY_SECRET`、`BILI_APP_ID`、`BILI_OWNER_CODE` 和 `BILI_ROOM_ID`。不向模型提供密钥，不写入仓库。未指定 `--open-live` 时始终使用模拟数据。
+3. 主播 MCP 服务入口为 `python -m team_capabilities.broadcast.server --open-live`。只接受指定房间的文字事件。只读游戏日志中小克最近 45 秒的物品白名单和动作尝试，缺失时不猜测。无后台推流和公开发言功能。
+4. 接口仅有 `next_comment` 和 `preview_reply`。预览默认最多 20 字，30 秒取一条，重复内容 90 秒内过滤，过期条目丢弃。下播丢弃待答消息。未确认平台发言权限前，保留预览模式。

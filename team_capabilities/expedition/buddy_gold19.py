@@ -26,8 +26,8 @@ def valid_tool(row,slot):
                     and 'MINE' in (i.get('tools') or ()) for i in o.get('equipment') or ()))
 
 
-def idle(row,k,dead=()):
-    return (opening_safe(row,k,until=float('inf'),confirmed_dead=dead) and not row.get('interaction',{}).get('messages')
+def idle(row,k,dead=(),*,solo_host=False):
+    return (opening_safe(row,k,until=float('inf'),confirmed_dead=dead,solo_host=solo_host) and not row.get('interaction',{}).get('messages')
             and row.get('review_reason') not in ('return_at_risk','return_deadline_missed')
             and not row.get('is_self') and not row['observation'].get('is_self')
             and 'goldnugget' not in (row.get('unsafe_products') or ())
@@ -35,20 +35,18 @@ def idle(row,k,dead=()):
             and (row['observation']['world'].get('seconds_until_next_phase') or 0)>=15)
 
 
-def science_safe(row):
+def science_safe(row, *, stack_limit=14):
     """Full health after a portal penalty can be below 45% of the original maximum."""
     o = row['observation']
     b = o.get('buddy') or {}
-    hp, cap, base = b.get('health'), b.get('health_cap'), b.get('health_max')
+    hp, base = b.get('health'), b.get('health_max')
     if not all(_valid(v) and v>0 for v in (hp,base,b.get('sanity'),b.get('hunger'),
                                             b.get('sanity_max'),b.get('hunger_max'))):
         return False
-    if _valid(cap) and 30<=cap<base and hp>=cap:
-        row = dict(row,observation=dict(o,buddy=dict(b,health_max=cap)))
-    return safe_window(row) and not expedition_risk(o)
+    return safe_window(row,stack_limit=stack_limit) and not expedition_risk(o)
 
 
-def mining_step(row, slot, caps, product, shortage=1):
+def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING):
     """Return a ranked native step, with the actual inventory count as the baseline."""
     o = row['observation']
     b, w = o['buddy'], o['world']
@@ -56,9 +54,9 @@ def mining_step(row, slot, caps, product, shortage=1):
     blocked = set(row.get('unsafe_products') or ())
     member = row['household']['members'][slot]
     reserved = _counts(member.get('reserved'))
-    if (not science_safe(row) or not {'inventory','collect'} <= caps or product in blocked
+    if (not science_safe(row,stack_limit=pack_limit) or not {'inventory','collect'} <= caps or product in blocked
             or not light(o) or w.get('israining') or w.get('issnowing')
-            or max(len(bag),len(b.get('items') or ())) >= PACK_WARNING):
+            or max(len(bag),len(b.get('items') or ())) >= pack_limit):
         return
     home = (o.get('places') or {}).get('home') or row.get('camp_portal')
     left = w['seconds_until_next_phase']
@@ -173,6 +171,9 @@ class FirstGold:
                 g=t.get('guid')
                 if not (g and t.get('work')=='MINE' and t.get('prefab')=='rock2'
                         and 'goldnugget' in (t.get('products') or []) and _valid(t.get('x')) and _valid(t.get('z'))):continue
+                if t.get('remaining')==0:
+                    self.marks.pop(g,None)
+                    continue
                 seen.add(g)
                 self.marks[g]=dict(x=t['x'],z=t['z'],t=now)
                 if expedition_risk(o) or 'goldnugget' in (rows[k].get('unsafe_products') or ()):
@@ -315,10 +316,8 @@ class FirstGold:
                       and (daylight or torch_reserve(o)>=.40)
                       and left>38+(d+_distance(m,home))/3
                       and ratio>=.32+(d+_distance(m,home))/3200):
-                    # Bound the leg by the local task's 90-unit navigation budget.
-                    # Re-evaluate supplies and time on each new observation.
-                    step=min(78,d-6)
-                    offer(6,d,dict(type='move_to',**{c:round(pos[c]+(m[c]-pos[c])*step/d,2) for c in ('x','z')}))
+                    from team_capabilities.expedition.buddy_quarry import approach_deposit
+                    offer(6,d,approach_deposit(o,m,78))
         if not ongoing and not busy and not stock.get('goldnugget') and not any(v[0]<=2 for v in choices):
             give=exchange(safe)
             if give:return give

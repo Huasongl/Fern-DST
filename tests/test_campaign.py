@@ -46,6 +46,297 @@ def crew():
 
 
 class Campaign(unittest.TestCase):
+    def test_durable_sites_outlive_scans_and_reload_but_not_loss_or_a_new_world(self):
+        from team_capabilities.perception.survey_cache import SurveyCache
+        rows=crew()
+        o=rows["buddy2"]["observation"]
+        sites=[dict(prefab=k,guid=n,status="observed",x=n,z=0)
+               for n,k in enumerate(("researchlab","cookpot","firepit","tent","campfire"),1)]
+        o["places"]["buildings"]=sites
+        s=Survey()
+        state=s.summary(rows,10,{})
+        self.assertEqual(set(state["buildings"]),{"researchlab","cookpot","firepit","tent"})
+        o["places"]["buildings"]=[]
+        with TemporaryDirectory() as root:
+            cache=SurveyCache(root,"test")
+            cache.save(s,10)
+            s=Survey()
+            cache.restore(s,25)
+            self.assertEqual(s.summary(rows,25,{})["buildings"],state["buildings"])
+        o["places"]["buildings"]=[dict(sites[1],status="missing")]
+        self.assertEqual(s.summary(rows,26,{})["needs"]["charcoal"],6)
+        o["places"]["buildings"]=[dict(sites[1],status="unconfirmed")]
+        self.assertNotIn("cookpot",s.summary(rows,27,{})["buildings"])
+        fresh=crew()
+        for r in fresh.values():r["observation"]["world"]["world_id"]="next"
+        self.assertEqual(s.summary(fresh,1,{})["buildings"],[])
+
+    def test_miner_recovers_lost_pick_after_science_with_revival_penalty(self):
+        from types import SimpleNamespace
+        from team_capabilities.execution.team_orders import field_orders
+        from team_capabilities.perception.safety import immediate_risk
+        rows=crew()
+        k="buddy3"
+        r=rows[k]
+        o=r["observation"]
+        o["equipment"]=[]
+        o["buddy"].update(health=37.5,health_cap=37.5,inventory=dict(torch=1,flint=4,twigs=5))
+        o["recipes"]=dict(pickaxe=dict(product="pickaxe",supported=True,ready=True,
+                         ingredients=[dict(prefab=p,count=2) for p in ("flint","twigs")]))
+        r["household"]["buildings"]=["researchlab"]
+        r["household"]["members"][k].update(stock=o["buddy"]["inventory"],available=dict(flint=2,twigs=2))
+        r["_strategy"]=dict(job="mine",needs=dict(rocks=9))
+        client=SimpleNamespace(offers={})
+        self.assertTrue(immediate_risk(o))
+        field_orders(client,rows,set(),{},50)
+        self.assertEqual(client.offers[k][1]["recipe_id"],"pickaxe")
+        client.offers.clear()
+        o["buddy"]["health"]-=1
+        field_orders(client,rows,set(),{},51)
+        self.assertFalse(client.offers)
+        o["buddy"]["health"]=37.5
+        field_orders(client,rows,set(),{k:{"craft"}},52)
+        self.assertFalse(client.offers)
+
+    def test_cold_interrupts_work_and_uses_live_fire_only(self):
+        from executor.team_runner import field_heat,field_meal
+        o=crew()["buddy1"]["observation"]
+        o["capabilities"]+=["thermal","place","refuel","visit_building","eat"]
+        o["buddy"].update(temperature=4,freezing=True,hunger=12,inventory=dict(log=3,cutgrass=4,froglegs=1))
+        o["foods"]=[dict(prefab="froglegs",count=1,hunger_delta=12.5,health_delta=0,sanity_delta=-10)]
+        o["recipes"]=dict(campfire=dict(supported=True,ready=True,placement=True))
+        tasks=[dict(status="ready",target=dict(type="explore"))]
+        o["places"]["buildings"]=[dict(id="old",prefab="campfire",status="unconfirmed",distance=90)]
+        self.assertEqual(field_heat(o,tasks,4,None)[0],"place")
+        self.assertIsNone(field_heat(o,tasks,6,4))
+        o["places"]["buildings"].append(dict(id="building:9",prefab="firepit",status="observed"))
+        f=dict(prefab="firepit",building_id="building:9",lit=True,distance=7)
+        o["refueling"]=dict(targets=[f])
+        self.assertEqual(field_heat(o,tasks,7,4)[0],"visit_building")
+        f.update(distance=2,lit=False)
+        self.assertEqual(field_heat(o,tasks,8,4)[0],"refuel")
+        f.update(lit=True)
+        self.assertEqual(field_heat(o,tasks,9,4)[0],"warm")
+        self.assertTrue(field_meal(o,tasks,10,4,0)[1]["roast_nearby"])
+        o["buddy"].update(temperature=15,freezing=False)
+        self.assertIsNone(field_heat(o,tasks,12,4))
+        self.assertEqual(field_heat(o,tasks,12,4,True)[0],"warm")
+        o["guarding"]=True
+        self.assertIsNone(field_heat(o,tasks,13,4,True))
+
+    def test_starving_with_raw_meat_can_start_fire_then_roast_without_duplication(self):
+        from executor.team_runner import field_meal
+        o=crew()["buddy1"]["observation"]
+        o["capabilities"]+=["place","eat"]
+        o["buddy"].update(hunger=10,inventory=dict(log=3,cutgrass=4,smallmeat=1))
+        o["foods"]=[dict(prefab="smallmeat",count=1,hunger_delta=12.5,health_delta=0,sanity_delta=-10)]
+        o["recipes"]=dict(campfire=dict(supported=True,ready=True,placement=True))
+        self.assertEqual(field_meal(o,[],1,None,0)[0],"place")
+        self.assertTrue(field_meal(o,[],4,2,0)[1]["roast_nearby"])
+        self.assertIsNone(field_meal(o,[],15,2,0))
+
+    def test_charcoal_scout_stops_short_and_never_ignites_by_memory(self):
+        from team_capabilities.execution.team_orders import charcoal_scout
+        from common.coordinates import validate_point
+        rows=crew()
+        r=rows["buddy3"]
+        o=r["observation"]
+        o["perception"]["cell_size"]=4
+        o["equipment"]+=[dict(usable=True,prefab="torch",fuel_percent=.9),
+                         dict(usable=True,prefab="axe",tools=["CHOP"])]
+        d=Director()
+        d.survey.sites["log",123]=((4,0),(135,0),40,"work_targets")
+        leg=charcoal_scout(d,"buddy3",r,40,set(),set())
+        self.assertEqual(leg["type"],"move_to")
+        self.assertAlmostEqual(leg["x"],128.5)
+        validate_point(leg)
+        o["world"]["israining"]=True
+        self.assertIsNone(charcoal_scout(d,"buddy3",r,110,set(),set()))
+
+    def test_guard_preempts_handoff_until_contact_breaks(self):
+        from executor.team_runner import transfer_paused
+        o=crew()["buddy4"]["observation"]
+        o["enemies"]=[dict(prefab="hound",targeting_buddy=True)]
+        self.assertTrue(transfer_paused(o,"give_buddy",5,0))
+        self.assertFalse(transfer_paused(o,"attack",5,0))
+        o.update(enemies=[],guarding=True)
+        self.assertTrue(transfer_paused(o,"give_buddy",6,0))
+        o["guarding"]=False
+        self.assertTrue(transfer_paused(o,"give_buddy",7,8))
+        self.assertFalse(transfer_paused(o,"give_buddy",9,8))
+
+    def test_night_switch_requires_independent_fire(self):
+        from executor.companion_tasks import CompanionTasks
+        o=crew()["buddy4"]["observation"]
+        o["world"]["phase"]="night"
+        o["equipment"]=[dict(slot="hands",guid=1,prefab="torch",usable=True,equipped=True,damage=17),
+                        dict(slot="hands",guid=2,prefab="pickaxe",usable=True,damage=27.2)]
+        equip=CompanionTasks._combat_gear_equip
+        self.assertIsNone(equip(o,"hound"))
+        o["refueling"]=dict(targets=[dict(prefab="campfire",lit=True,distance=2)])
+        self.assertEqual(equip(o,"hound"),2)
+        o["equipment"].append(dict(slot="hands",guid=3,prefab="spear_wathgrithr",usable=True,damage=42))
+        self.assertEqual(equip(o,"hound"),3)
+
+    def test_orphan_mine_hint_is_a_one_visit_survey_not_a_work_order(self):
+        rows=crew()
+        r=rows["buddy3"]
+        o=r["observation"]
+        o["buddy"]["inventory"].update(rocks=0,goldnugget=0)
+        o.update(work_targets=[],work_targets_complete=True)
+        o["perception"]["cell_size"]=4
+        survey=Survey()
+        survey.mine_landings[(5,0)]=(172,8)
+        survey.unsafe[(5,0)]=100
+        self.assertEqual(survey.mineral_scouts(),[])
+        survey.unsafe.clear()
+        r["_strategy"]=dict(job="mine",mineral_scouts=survey.mineral_scouts())
+        q=QuarryTrip()
+        step=q.offer(rows,set(),{})
+        self.assertEqual(step,dict(type="move_to",x=172,z=8,arrival_radius=4))
+        q.accepted(r,step)
+        self.assertIsNone(q.offer(rows,set(),{}))
+        o["buddy"]["position"]=dict(x=170,z=8)
+        survey.read(o,100)
+        self.assertFalse(survey.mineral_scouts())
+
+    def test_cook_before_chores_with_recent_fire_receipt(self):
+        from executor.team_runner import field_meal
+        o=crew()["buddy1"]["observation"]
+        o["capabilities"].append("eat")
+        o["buddy"].update(hunger=0,inventory=dict(froglegs=2,smallmeat=2))
+        o["foods"]=[dict(prefab="froglegs",count=2,health_delta=0,sanity_delta=-10,hunger_delta=12.5)]
+        tasks=[dict(status="ready",target=dict(type="structure",prefab="campfire"))]
+        fire=lambda:field_meal(o,tasks,20,18,0)
+        self.assertTrue(fire()[1]["roast_nearby"])
+        self.assertIsNone(field_meal(o,tasks,30,18,0))
+        o["refueling"]=dict(targets=[dict(prefab="firepit",lit=True,building_id="pit",distance=5)])
+        o["places"]["buildings"]=[dict(id="pit",status="observed",prefab="firepit",x=80,z=0)]
+        self.assertEqual(fire(),("move",dict(x=80,z=0)))
+        o["refueling"]["targets"][0]["distance"]=2
+        self.assertTrue(fire()[1]["roast_nearby"])
+        o["guarding"]=True
+        self.assertIsNone(fire())
+        o["guarding"]=False
+        o["buddy"]["hunger"]=70
+        self.assertIsNone(fire())
+
+    def test_cooking_before_emergency_eating(self):
+        from executor.team_runner import trail_stop
+        from team_capabilities.survival.buddy_ration20 import cooking_step
+        from team_capabilities.execution.buddy_forage import choose
+        r=crew()["buddy1"]
+        o=r["observation"]
+        o["capabilities"]+=["eat","place"]
+        b=o["buddy"]
+        b.update(hunger=0)
+        b["inventory"].update(froglegs=2,cutgrass=8,log=8)
+        o["foods"]=[dict(prefab="froglegs",count=2,health_delta=0,sanity_delta=-10,hunger_delta=12.5)]
+        o["recipes"]=dict(campfire=dict(ready=True,supported=True,placement=True,product="campfire",
+            ingredients=[dict(prefab="log",count=2),dict(prefab="cutgrass",count=3)]))
+        self.assertEqual(food_days(b,Counter(froglegs=2)),0)
+        self.assertIsNone(trail_stop(o,"buddy1",[]))
+        self.assertIsNone(choose(o,[],False,allow_forage=False))
+        task=cooking_step(r,"buddy1",())
+        self.assertEqual((task["prefab"],task["radius"]),("campfire",3))
+        self.assertIsNone(cooking_step(dict(r,_no_field_fire=True),"buddy1",()))
+        r["current_task_board"]["tasks"]=[dict(status="done",target=task)]
+        self.assertIsNone(cooking_step(r,"buddy1",()))
+        self.assertEqual(cooking_step(dict(r,_check_placed_fire=True),"buddy1",())["type"],"eat")
+        o["refueling"]=dict(targets=[dict(prefab="campfire",lit=True,distance=2)])
+        self.assertEqual(trail_stop(o,"buddy1",[]),("eat","froglegs"))
+        self.assertEqual(choose(o,[],False,allow_forage=False)["prefab"],"froglegs")
+
+    def test_night_reply_cancelled_when_someone_returns_to_work(self):
+        from team_capabilities.voice.buddy_exchange import PlanConversation
+        from team_capabilities.planning.buddy_campaign import identity
+        from types import SimpleNamespace
+        rows=crew()
+        for r in rows.values():
+            r["version"]="version"
+            o=r["observation"]
+            o["world"]["phase"]="night"
+            o["refueling"]=dict(targets=[dict(prefab="campfire",lit=True,distance=2)])
+        channel=SimpleNamespace(available=set(rows),recent=[],players=[],local_active=True,safe=True)
+        d=Director()
+        d.fireside=(1,tuple((k,k,identity(rows[k])) for k in ("buddy1","buddy2")))
+        c=PlanConversation()
+        report=c.fireside_turn(d,rows,channel,100)
+        turn=c.next_line(report,rows,channel,100)
+        self.assertEqual(turn[0],"buddy1")
+        c.sent(turn,100)
+        channel.recent.append((100,*turn[:2]))
+        rows["buddy2"]["active_task_id"]="new_work"
+        self.assertIsNone(c.next_line(None,rows,channel,106))
+        self.assertIsNone(c.pending)
+
+    def test_persistent_survey_only_restores_matching_world(self):
+        from team_capabilities.perception.survey_cache import SurveyCache
+        with TemporaryDirectory() as root:
+            s=Survey()
+            s.read(crew()["buddy3"]["observation"],50)
+            cache=SurveyCache(root,"test")
+            cache.save(s,50)
+            other=Survey()
+            SurveyCache(root,"other").restore(other,60)
+            self.assertFalse(other.sites)
+            cache.restore(other,60)
+            self.assertEqual(len(list(other.resource_sites("goldnugget"))),3)
+            fresh=Survey()
+            cache.restore(fresh,5)
+            self.assertFalse(fresh.sites)
+
+    def test_known_ore_uses_actual_coordinates_instead_of_a_water_midpoint(self):
+        from team_capabilities.expedition.buddy_quarry import approach_deposit
+        o=crew()["buddy3"]["observation"]
+        o["perception"]["cell_size"]=4
+        ore=dict(x=226,z=32)
+        self.assertEqual(approach_deposit(o,ore,72),
+                         dict(type="move_to",x=226,z=32,arrival_radius=4))
+        self.assertEqual(approach_deposit(o,ore,48),approach_deposit(o,ore,78))
+
+    def test_rejoin_keeps_survey_but_not_commands_and_new_world_clears(self):
+        d=Director()
+        rows=crew()
+        d.world="test"
+        d.survey.summary(rows,10,{})
+        d.jobs["buddy2"]=dict(job="mine")
+        d.suspend()
+        self.assertFalse(d.jobs)
+        self.assertEqual(len(list(d.survey.resource_sites("goldnugget"))),3)
+        rows["buddy3"]["observation"]["work_targets"]=[]
+        for r in rows.values():
+            r["observation"]["world"]["world_id"]="new"
+            r["interaction"]["enabled"]=False
+        d.update(rows,12,None,None)
+        self.assertFalse(list(d.survey.resource_sites("goldnugget")))
+
+    def test_known_mine_survives_dense_grass_and_cannot_be_reserved_twice(self):
+        from team_capabilities.execution.team_orders import route as team_route
+        rows=crew()
+        miner=rows["buddy3"]
+        o=miner["observation"]
+        d=Director()
+        d.world="test"
+        o["work_targets"]=[dict(o["work_targets"][0],x=176,z=12)]
+        d.survey.summary(rows,10,{})
+        o["work_targets"]=[]
+        o["nearby"]=[dict(guid=200+i,prefab="grass",product="cutgrass",x=32*(10+i//30),z=i%30)
+                     for i in range(620)]
+        state=d.survey.summary(rows,1010,{})
+        self.assertIn("goldnugget",payload(state,None)["areas"][0]["items"])
+        miner["_strategy"]=dict(job="mine",area=None,resource="goldnugget",areas=[])
+        used=set()
+        self.assertEqual(team_route(d,"buddy3",miner,1010,set(),used),
+                         dict(type="move_to",x=176,z=12,arrival_radius=4))
+        self.assertIsNone(team_route(d,"buddy3",miner,1075,set(),used))
+        d.survey.unsafe[5,0]=1200
+        self.assertIsNone(team_route(d,"buddy3",miner,1075,set()))
+        d.survey.unsafe.clear()
+        o["work_targets"]=[dict(guid=10,prefab="rock2",remaining=0,x=176,z=12)]
+        d.survey.summary(rows,1080,{})
+        self.assertFalse(list(d.survey.resource_sites("goldnugget")))
+
     def test_passing_courier_requires_contact_and_free_stock(self):
         rows = crew()
         miner, courier = rows['buddy3'], rows['buddy1']

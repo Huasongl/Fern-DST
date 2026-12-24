@@ -10,12 +10,14 @@ from team_capabilities.camp.buddy_foundation import _distance, _point, survival_
 from team_capabilities.camp.buddy_supply import expedition_risk
 
 FLOWER = "abigail_flower"
-PRIORITY = (FLOWER, "goldnugget", "rocks", "log", "meatballs", "froglegs", "smallmeat",
-            "meat", "torch", "pickaxe", "axe", "flint", "silk", "cutgrass", "twigs")
+DURABLE = (FLOWER, "spear_wathgrithr", "spear", "wathgrithrhat", "armorwood", "footballhat",
+           "winterhat", "beefalohat", "earmuffshat", "heatrock", "pickaxe", "goldenpickaxe", "axe")
+PRIORITY = DURABLE + ("goldnugget", "rocks", "log", "meatballs", "froglegs", "smallmeat",
+                      "meat", "torch", "flint", "silk", "cutgrass", "twigs")
 TTL = 960
 # After a distant portal revival, food, light and escape may take several days.
-# Only a personally witnessed flower can outlive the ordinary two-day cache.
-FLOWER_TTL = 2400
+# Extend only personally witnessed durable gear, never an inferred drop.
+GEAR_TTL = 2400
 FINISHED = {"done","expired","failed","cancelled"}
 
 def _num(v):
@@ -23,6 +25,15 @@ def _num(v):
 
 def _prefab(p):
     return isinstance(p,str) and re.fullmatch(r"[a-z0-9_]{1,60}",p)
+
+def _retain_sites(sites):
+    """Keep the latest outstanding flower per owner even under repeated deaths."""
+    pinned={site["owner"]:i for i,site in enumerate(sites) if FLOWER in site["items"]}
+    keep=set(pinned.values())
+    for i in reversed(range(len(sites))):
+        if len(keep)>=16:break
+        keep.add(i)
+    return [sites[i] for i in sorted(keep)]
 
 def _eligible(row, distance, owner):
     o=row["observation"]
@@ -88,10 +99,14 @@ class Salvage:
         if not isinstance(sites,list):return
         for d in sites[-16:]:
             if (not isinstance(d,dict) or not _point(d.get("pos")) or not _num(d.get("saved"))
-                    or not 0<=time()-d["saved"]<3600 or d.get("owner") not in ("buddy1","buddy2","buddy3","buddy4")
+                    or d["saved"]>time() or d.get("owner") not in ("buddy1","buddy2","buddy3","buddy4")
                     or not isinstance(d.get("items"),dict)):continue
             items={p:gs for p,gs in d["items"].items() if _prefab(p) and isinstance(gs,list) and gs
                    and all(g is None or type(g) is int and g>0 for g in gs)}
+            # Real time can advance for hours while the world is paused.
+            # Keep the owner's quest site, not stale supplies from the same bag.
+            if time()-d["saved"]>=3600:
+                items={FLOWER:items[FLOWER]} if FLOWER in items else {}
             if items:
                 self.drops.append(dict(owner=d["owner"],pos=d["pos"],saved=d["saved"],items=items,
                       at=now,restored=True,rebind=d.get("rebind") is True,guid=d.get("guid"),
@@ -153,7 +168,7 @@ class Salvage:
                     # Never trail the ghost back to the portal.
                     site=pos if _distance(pos,prev["pos"])<=7 else prev["pos"]
                     self.drops.append(dict(prev,owner=slot,pos=dict(site),at=now,saved=time(),tries={},inspect=True,rebind=False))
-                    self.drops=self.drops[-16:]
+                    self.drops=_retain_sites(self.drops)
                     self.dirty=True
                     self.save_after=0
                 continue
@@ -176,9 +191,12 @@ class Salvage:
             if drop.get("restored") and not actor:continue
             if actor and actor["guid"]!=drop.get("guid"):
                 # Entity IDs are local to one load. Reconfirm on the ground.
-                if not drop.get("restored"):
+                if not drop.get("restored") and FLOWER not in items:
                     items.clear()
                 else:
+                    if not drop.get("restored"):
+                        items={FLOWER:items[FLOWER]}
+                        drop["items"]=items
                     items.update({p:[None] for p in items})
                     drop["rebind"]=True
                     drop["guid"]=actor["guid"]
@@ -186,14 +204,16 @@ class Salvage:
             if actor:drop["restored"]=False
             age = now - drop["at"]
             for p,ids in list(items.items()):
-                remaining=[i for i in ids if not i or i not in held]
+                remaining=ids if p==FLOWER else [i for i in ids if not i or i not in held]
                 # A lingering ghost is not a receipt for the dropped flower.
                 if p==FLOWER and p in actor.get("items",{}):
                     remaining=[]
-                lifetime=FLOWER_TTL if p==FLOWER and None not in ids and not drop.get("rebind") else TTL
-                if not 0<=age<lifetime:
+                lifetime=GEAR_TTL if p in DURABLE and None not in ids and not drop.get("rebind") else TTL
+                if p!=FLOWER and not 0<=age<lifetime:
                     remaining=[]
-                if not remaining:del items[p]
+                if not remaining:
+                    del items[p]
+                    if p==FLOWER:self.save_after=0
                 else:items[p]=remaining
                 if remaining!=ids:self.dirty=True
             if not items:continue
@@ -229,7 +249,7 @@ class Salvage:
                     if g not in eligible[p]:
                         # Rebound IDs after a save/load: only the owner can
                         # confirm a single unambiguous stack at the death spot.
-                        if (not drop.get("rebind") or None not in eligible[p] or d>3 or _distance(i,site)>3
+                        if ((not drop.get("rebind") and p!=FLOWER) or None not in eligible[p] or d>3 or _distance(i,site)>3
                                 or o.get("resources_complete") is False
                                 or any(other is not drop and p in other["items"]
                                        and _distance(other["pos"],i)<=7 for other in self.drops)
@@ -261,12 +281,10 @@ class Salvage:
                         or d>32 and (not light(o) or len(b.get("items") or ())>=15)
                         or w["seconds_until_next_phase"]<max(60,25+min(d,75)/2)
                         or drop["danger"] and now-drop["at"]<45):continue
-                x,z=site["x"],site["z"]
-                if d>75:
-                    here=b["position"]
-                    x=round(here["x"]+(x-here["x"])*70/d,2)
-                    z=round(here["z"]+(z-here["z"])*70/d,2)
-                choices.append(((1,slot!=owner and d>12,rank,d),slot,index,"move",dict(type="move_to",x=x,z=z)))
+                # The observed site is on land. An interpolated point en route
+                # may be at sea. Let the executor choose connected waypoints.
+                move=dict(type="move_to",x=site["x"],z=site["z"],arrival_radius=2.5)
+                choices.append(((1,slot!=owner and d>12,rank,d),slot,index,"move",move))
         offers={}
         for _,slot,index,key,target in sorted(choices,key=lambda c:c[0]):
             if slot in offers:continue

@@ -1,0 +1,209 @@
+-- Run from the project root with Lua 5.1. Exercise the actual mod decisions.
+package.path="Fern-DST/mods/team_capabilities/scripts/?.lua;"..package.path
+local function yes() return true end
+local function no() return false end
+local nearby={}
+local G={EQUIPSLOTS={HEAD="head",HANDS="hands"},TheWorld={state={isnight=true}},
+    TheSim={FindEntities=function() return nearby end},ACTIONS={COOK="COOK",EAT="EAT",ATTACK="ATTACK"},Ents={}}
+local E=require("jev_companion_world").new(G)
+local function item(p,id)
+    return {prefab=p,GUID=id,IsValid=yes,HasTag=no,components={equippable={}}}
+end
+local torch,pick,spear=item("torch",1),item("pickaxe",2),item("spear_wathgrithr",3)
+local inv={hands=torch,items={pick,torch},IsFull=no}
+function inv:GetEquippedItem(slot) return self[slot] end
+function inv:FindItems(test)
+    local result={}
+    for _,v in ipairs(self.items) do if test(v) then result[#result+1]=v end end
+    return result
+end
+function inv:FindItem(test) return self:FindItems(test)[1] end
+function inv:Equip(it) if not self.fail then self.hands=it end end
+local a=item("wathgrithr",5)
+local r={buddy=a,portal_auto=true,transfer_order={},transfer_totals={}}
+a.Transform={GetWorldPosition=function() return 0,0,0 end}
+a.GetDistanceSqToInst=function() return 4 end
+a.GetBufferedAction=no
+local c=a.components
+c.health={IsDead=no}
+c.hunger={current=1}
+c.eater={CanEat=yes,PrefersToEat=yes}
+c.inventory=inv
+c.combat={InCooldown=no,SetTarget=function(self,t) self.target=t end}
+local pushed={}
+c.locomotor={PushAction=function(_,act) pushed[#pushed+1]=act end}
+function G.BufferedAction(actor,target,action,it)
+    local act={action=action,item=it,success={}}
+    function act:AddSuccessAction(cb) table.insert(self.success,cb) end
+    function act:finish() for _,cb in ipairs(self.success) do cb() end end
+    return act
+end
+local hound=item("hound",6)
+E.guard_fight(r,hound,1)
+assert(inv.hands==torch and #pushed==1,"keep only light")
+local pit=item("campfire",7)
+pit.Transform={GetWorldPosition=function() return 2,0,0 end}
+pit.components.fueled={GetPercent=function() return .8 end,IsEmpty=no}
+pit.components.cooker={CanCook=yes}
+nearby={pit}
+E.guard_fight(r,hound,2)
+assert(inv.hands==pick and #pushed==2,"equip fallback near fire")
+inv.items[3]=spear
+inv.fail=true
+E.guard_fight(r,hound,3)
+assert(#pushed==2,"do not swing before equip confirmation")
+inv.fail=false
+E.guard_fight(r,hound,4)
+assert(inv.hands==spear and #pushed==3,"prefer battle spear")
+-- Successful builds may be absent from the broad scan. Still require a live cooker.
+nearby={}
+local A=require("jev_companion_actions").new(G,E)
+local meat=item("froglegs",8)
+meat.components.edible={}
+inv.items={meat}
+local q={op="eat",args={prefab="froglegs",total_count=1,task_key=string.rep("a",32),roast_nearby=true}}
+local ok,reason=A.start(a,q,r)
+assert(not ok and reason=="need_lit_fire",tostring(reason))
+a._jev_cooking_fire=7
+G.Ents[7]=pit
+assert(A.start(a,q,r))
+local cook=pushed[#pushed]
+assert(cook.action=="COOK" and cook.validfn())
+cook:finish()
+meat.prefab="froglegs_cooked"
+A.progress(a,q,r)
+A.progress(a,q,r)
+local eat=pushed[#pushed]
+assert(eat.action=="EAT" and eat.item.prefab=="froglegs_cooked" and eat.validfn())
+c.hunger.current=13.5
+eat:finish()
+local status,why=A.progress(a,q,r)
+assert(status=="completed" and why=="food_eaten" and q.receipt.count==1,"one confirmed meal")
+print("guard and meal checks passed")
+nearby={pit}
+local scanned=A.fire_scan(a,{},15)
+local heat=A.refueling(a,A.fire_scan(a,scanned,15))
+assert(#heat.targets==1 and heat.targets[1].lit and heat.targets[1].x==2)
+local gate=item("multiplayer_portal",15)
+gate.Transform={GetWorldPosition=function() return 3.01,0,0 end}
+G.Ents[15]=gate
+E.now=function() return 5 end
+a.userid="test"
+a._jev_companion_owner=a.userid
+local managed={host_return=true,portal_auto=false}
+assert(not E.home_portal(a,a,managed,{gate},false,true))
+assert(not E.home_portal(a,a,managed,{},true,false))
+local portal=E.home_portal(a,a,managed,{gate},true,false)
+local places=require("jev_companion_places").new(G,E)
+local view=places.snapshot(a,{},portal)
+assert(view.home.arrived and view.buildings[1].arrived,"host arrival must match native distance")
+assert(not places.snapshot(a,{},nil).home.arrived,"out of sight cannot confirm arrival")
+print("fire telemetry and host portal checks passed")
+
+-- Reproduce the solo host binding, including the internal is_self flag.
+G.ThePlayer=a
+G.TheNet={GetIsHosting=yes}
+a.prefab="wendy"
+a._jev_companion_slot={id="buddy1",host_manager=true}
+local host={player=a,buddy=a,is_self=true,host_return=true}
+local H=require("jev_companion_world").new(G,nil,nil,nil,nil,{host_wendy=true})
+local B=require("jev_companion_actions").new(G,H)
+local function request(key)
+    return {op="eat",args={prefab="froglegs",total_count=1,task_key=key,roast_nearby=true}}
+end
+meat.prefab="froglegs"
+nearby={}
+a._jev_cooking_fire=nil
+for i=1,200 do
+    local ok,reason=B.start(a,request("cold"..i),host)
+    assert(not ok and reason=="need_lit_fire")
+end
+assert(not next(host.transfer_totals) and #host.transfer_order==0)
+a._jev_cooking_fire=7
+host.host_return=false
+assert(not B.start(a,request("manual"),host))
+host.host_return=true
+host.lease_expired=true
+assert(not B.start(a,request("expired"),host))
+host.lease_expired=false
+for i=1,256 do
+    local job=request("meal"..i)
+    meat.prefab="froglegs"
+    c.hunger.current=1
+    assert(B.start(a,job,host))
+    local roast=pushed[#pushed]
+    assert(roast.action=="COOK" and roast.validfn())
+    roast:finish()
+    meat.prefab="froglegs_cooked"
+    B.progress(a,job,host)
+    B.progress(a,job,host)
+    local meal=pushed[#pushed]
+    assert(meal.action=="EAT" and meal.item.prefab=="froglegs_cooked" and meal.validfn())
+    c.hunger.current=13.5
+    meal:finish()
+    assert(B.progress(a,job,host)=="completed")
+end
+assert(#host.transfer_order==32 and host.transfer_order[32]=="meal256")
+local before=#pushed
+local replay=request("meal1")
+assert(B.start(a,replay,host) and replay.eat_complete and #pushed==before)
+assert(#host.transfer_order==32 and host.transfer_order[32]=="meal1")
+local storage=require("jev_companion_storage")
+local wrong,why=storage.item_receipt(host,replay.args,"refuel")
+assert(not wrong and why=="transfer_identity_changed")
+local fuel={args={prefab="log",task_key="light",total_count=2}}
+fuel.receipt=assert(storage.item_receipt(host,fuel.args,"refuel"))
+storage.record_items(host,fuel,1)
+assert(storage.item_receipt(host,fuel.args,"refuel").count==1)
+print("solo cooking, long-session receipts and replay checks passed")
+
+-- The autonomous Wendy host only fights one ordinary hound in reach.
+local w=item("wendy",50)
+w._jev_companion_slot={id="buddy1",host_manager=true}
+w.Transform=a.Transform
+w.GetDistanceSqToInst=function() return 4 end
+w.GetBufferedAction=no
+local wr={buddy=w,is_self=true,host_return=true,player=w}
+local wc=w.components
+wc.health={IsDead=no,currenthealth=120,GetPercent=function() return .8 end}
+wc.hunger={current=100}
+wc.inventory=inv
+wc.combat={InCooldown=no,SetTarget=c.combat.SetTarget,CanTarget=yes,IsAlly=no}
+wc.locomotor=c.locomotor
+local regular=item("spear",33)
+inv.items={pick,torch,regular}
+inv.hands=pick
+local function dog(id)
+    local d=item("hound",id)
+    G.Ents[id]=d
+    d.components.health={IsDead=no}
+    d.components.combat={target=w}
+    d.Transform={GetWorldPosition=function() return 2,0,0 end}
+    return d
+end
+local d=dog(60)
+nearby={d}
+E.is_host_manager=yes
+G.TheWorld.state.isnight=false
+assert(E.guard_target(wr,20)==d)
+E.guard_fight(wr,d,20)
+assert(inv.hands==regular and pushed[#pushed].action=="ATTACK")
+nearby[2]=dog(61)
+assert(not E.guard_target(wr,21),"group")
+nearby[2]=nil
+wc.health.currenthealth=40
+assert(not E.guard_target(wr,22),"low health")
+wc.health.currenthealth=120
+inv.hands=torch
+G.TheWorld.state.isnight=true
+assert(not E.guard_target(wr,23),"only torch")
+G.TheWorld.state.isnight=false
+d.components.combat.target=nil
+assert(not E.guard_target(wr,24),"passing hound")
+d.components.combat.target=w
+inv.items={pick}
+assert(not E.guard_target(wr,25),"no spear")
+inv.items={regular}
+wr.host_return=false
+assert(not E.guard_target(wr,26),"manual host")
+print("solo spear defense checks passed")

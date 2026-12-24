@@ -2,7 +2,7 @@
 
 四名 AI 伙伴在《饥荒联机版》里分工探索、建家和过冬。项目沿用 [Fern-DST](https://github.com/wjc1207/Fern-DST) 的游戏模组、规划循环、任务板和动作执行器。Team Capabilities 提供团队情报、分工、供给策略和语音。
 
-**第一次使用**看 [部署说明](DEPLOY.md)。**准备改代码**先看 [架构与开发导航](docs/architecture.md)。本地开发主线为 `master`。
+**查看版本变化**请看 [更新日志](CHANGELOG.md)。**第一次使用**看 [部署说明](DEPLOY.md)。**准备改代码**先看 [架构与开发导航](docs/architecture.md)。本地开发主线为 `master`。
 
 | 想做什么 | 从这里开始 |
 | --- | --- |

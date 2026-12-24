@@ -318,7 +318,8 @@ def _kitchen_step(row,slot,confirmed_task):
     o=row["observation"]
     places=o.get("places") or {}
     home=places.get("home")
-    if slot!="buddy2" or not home or _distance(home,o["buddy"].get("position"))>10:
+    solo=(slot=="buddy1" and o.get("host_manager") is True and o["buddy"].get("prefab")=="wendy")
+    if (slot!="buddy2" and not solo) or not home or _distance(home,o["buddy"].get("position"))>10:
         return
     nearby=[v for v in planning_sites(o,row.get("household"))
             if v.get("status") in ("observed","unconfirmed") and _distance(home,v)<=14]

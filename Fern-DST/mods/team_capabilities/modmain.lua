@@ -59,11 +59,15 @@ local function ensure_pairing_loaded()
 end
 AddPrefabPostInit("wilson",function(inst) Presentation.attach(G,inst) end)
 AddPlayerPostInit(function(inst) Presentation.attach(G,inst) end)
+AddPrefabPostInit("treasurechest",function(inst)
+    if G.TheWorld.ismastersim then require("jev_home_farm").attach_storage(inst) end
+end)
 local function install_server(world)
     if not world.ismastersim or world.components.jev_companion_persistence then return end
     world:AddComponent("jev_companion_persistence")
     local opts={
         host_manager=GetModConfigData("buddy_team")=="host_squad" and GetModConfigData("buddy_start")=="auto",
+        host_wendy=GetModConfigData("buddy_team")=="host_wendy" and GetModConfigData("buddy_start")=="auto",
         scan_radius=mod_number("scan_radius",20,10,25),
         action_delay_ms=mod_number("action_delay_ms",0,0,1000),
     }

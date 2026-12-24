@@ -16,11 +16,14 @@ from types import SimpleNamespace
 from common.paths import DATA_DIR
 from common.task_board import format_board
 from common.task_timing import number
+from common.gather_chain import batch as gather_batch
+from common.game_rules import ROAST_ONLY_MEATS
 from common.thermal import seasonal_gear_equip
 from executor.board_contract import recent_exchanges, validate_reply, validate_team_plan
-from executor.companion_tasks import RETURN_ALERTS, CompanionTasks, capabilities, collection_prefab
+from executor.companion_tasks import (RETURN_ALERTS, CompanionTasks, capabilities, collection_prefab,
+                                      _seasonal_gear_craft, _ready_recipe)
 from executor.priority_board import idle_review_marker, idle_review_reason
-from executor.world_graph import WorldGraph
+from executor.world_graph import CELL, WorldGraph
 from transport.metrics import TransportRecorder
 
 AUTONOMY_REVIEW_SECONDS = 30
@@ -188,7 +191,7 @@ def nearby_loot(o, sweep):
     if sweep:
         if (b.get("hunger") or 0)<12 or sweep["until"]<time.monotonic() or sweep["left"]<=0:
             return
-        products = ("log",) if sweep.get("work")=="CHOP" else ORE_ORDER
+        products = ("log","charcoal","twigs","pinecone","acorn") if sweep.get("work")=="CHOP" else ORE_ORDER
     elif b.get("prefab")=="wendy" and (b.get("hunger") or 0)>12:
         products = ("froglegs","drumstick","smallmeat","meat","silk","spidergland","monstermeat")
         if (not inv.get("abigail_flower") and not o.get("sister_summoned")
@@ -198,11 +201,12 @@ def nearby_loot(o, sweep):
         products = ("meat","smallmeat","froglegs","drumstick","drumstick_cooked")
     else:
         return
-    blocked = exposed_resources(o)
+    blocked = exposed_resources(o) | set(o.get("_team_claimed_guids") or ())
     choices = []
     for r in o.get("nearby") or ():
         product,guid = r.get("product"),r.get("guid")
         if (r.get("kind")!="pickup" or product not in products or not guid or guid in blocked
+                or any(r.get(k) for k in ("container_guid","private","owner","owner_guid","reserved"))
                 or not number(r.get("distance")) or r["distance"]>(9 if sweep else 14) or r.get("can_take") is False):
             continue
         if sweep and (guid in sweep["seen"] or not number(r.get("x")) or not number(r.get("z"))
@@ -262,13 +266,24 @@ def idle_leg(o, slot, previous, *, search=None):
             if p.get("id") and number(p.get("x")) and number(p.get("z"))]
     vision=dict(o,perception={"hazards":hazards},work_targets=points)
     blocked=exposed_resources(vision) | set(o.get("_team_claimed_guids") or ())
-    if "collect" in caps and (len(b.get("items") or [])<14):
-        near=[(targets.index(v["product"]),v["distance"],v["guid"]) for v in o.get("nearby") or ()
-              if v.get("product") in targets and v.get("guid") and v["guid"] not in blocked
-              and v.get("kind") in ("pick","pickup") and v.get("can_take") is not False
-              and all(number(v.get(k)) for k in ("x","z","distance")) and 0<=v["distance"]<=12]
-        if near:return "collect",{"target_guid":min(near)[2]}
+    if "collect" not in caps or len(b.get("items") or [])>=14:return
+    targets=[p for p in targets if p not in (o.get("_team_claimed_products") or ())]
+    if not targets:return
+    mapped=search and (o.get("perception") or {}).get("cell_size")==CELL and w.get("world_id")
+    if mapped:search.observe(o)
+    near=[(targets.index(v["product"]),v["distance"],v["guid"]) for v in o.get("nearby") or ()
+          if v.get("product") in targets and v.get("guid") and v["guid"] not in blocked
+          and v.get("kind") in ("pick","pickup") and v.get("can_take") is not False
+          and all(number(v.get(k)) for k in ("x","z","distance")) and 0<=v["distance"]<=15
+          and not (mapped and search.shore_check(v["x"],v["z"]))]
+    if near:return "collect",{"target_guid":min(near)[2]}
     if "search" not in caps or (search and search.retry_deferred("@idle_supply")):return
+    if mapped:
+        offered=[p for p in points if p["guid"] not in blocked]
+        leg=search.supply_leg(o,targets,offered,blocked)
+        if not leg:return
+        return "search",dict(point_id=leg["id"],x=leg["x"],z=leg["z"],
+                             products=search.inventory_stops(targets),timeout_seconds=6)
     dx,dz={"buddy1":(1,0),"buddy2":(0,1),"buddy3":(-1,0),"buddy4":(0,-1)}.get(slot,(0,0))
     best=None
     for p in points:
@@ -283,10 +298,16 @@ def idle_leg(o, slot, previous, *, search=None):
         return "search",dict(point_id=p["id"],x=p["x"],z=p["z"],products=[],timeout_seconds=6)
 
 
+def transfer_paused(o, op, now, until):
+    return op in {"give_buddy","give_owner","drop_item","deposit","receive_item"} and (
+        now < until or o.get("guarding") or o.get("escape")
+        or any(e.get("targeting_buddy") for e in o.get("enemies") or ()))
+
+
 def _trail_clear(o):
     b=o.get("buddy") or {}
     w=o.get("world") or {}
-    return not (not o.get("bound") or b.get("dead") or o.get("is_self") or o.get("escape")
+    return not (not o.get("bound") or b.get("dead") or o.get("is_self") or o.get("escape") or o.get("guarding")
             or b.get("freezing") or b.get("overheating") or w.get("phase") not in ("day","dusk","night")
             or not number(b.get("hunger")) or not number(b.get("hunger_max")) or b["hunger_max"]<=0
             or any(e.get("targeting_buddy") or (e.get("hostile") and (e.get("distance") or 0)<10)
@@ -336,7 +357,6 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
     caps=set(o.get("capabilities") or ())
     live=[t for t in tasks if t.get("status") not in ("done","expired","failed","cancelled")]
     # Take one observed meal between legs without replacing the route.
-    starving=b["hunger"]<=.05*b["hunger_max"]
     rescue=(b["hunger"]<=.2*b["hunger_max"] and all(
         (t.get("target") or {}).get("type") in ("move_to","explore","stay","stay_home","return_home")
         or (t.get("status")=="blocked" and (t.get("target") or {}).get("type") in ("eat","inventory")
@@ -360,17 +380,19 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
                 and f.get("count",1)>0 and not f.get("spoiled") and not f.get("stale")
                 and f.get("health_delta",-1)>=0 and f.get("hunger_delta",0)>0)
     if ratio<=.20 and "eat" in caps:
-        raw={"smallmeat","meat","drumstick","froglegs"}
+        can_roast=(not o.get("is_self") and max(len(b.get("items") or ()),len(bag))<12
+                   and any(f.get("lit") and f.get("prefab") in ("campfire","firepit")
+                           and number(f.get("distance")) and 0<=f["distance"]<=3
+                           for f in (o.get("refueling") or {}).get("targets") or ()))
         choices=[]
         for f in foods:
             p=f.get("prefab")
             if (not p or not edible(f) or "monster" in p or p.endswith("_seeds")
                     or p in ("seeds","seeds_cooked") and ratio>.15):continue
-            if p in raw:
-                if (not starving and (b.get("prefab")!="wathgrithr" or ratio>.10)
-                        or f.get("sanity_delta",-100)<-10):continue
+            if p in ROAST_ONLY_MEATS:
+                if not can_roast:continue
             elif f.get("sanity_delta",-1)<0:continue
-            choices.append((p in raw or p in ("seeds","seeds_cooked"),-f["hunger_delta"],p))
+            choices.append((p in ROAST_ONLY_MEATS or p in ("seeds","seeds_cooked"),-f["hunger_delta"],p))
         if choices:return "eat",min(choices)[2]
     if ores is None:
         ores = _trail_ores(o,tasks)
@@ -424,6 +446,103 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
     if flowers:return "collect",min(flowers)[1]
 
 
+def field_heat(o, tasks, now, last_build, warming=False):
+    """One autonomous step between jobs. Never infer heat from an old waypoint."""
+    b=o.get("buddy") or {}
+    temp=b.get("temperature")
+    caps=set(o.get("capabilities") or ())
+    if (not number(temp) or temp>=(20 if warming else 10) or not o.get("bound")
+            or b.get("dead") or o.get("is_self") or o.get("guarding") or o.get("escape")
+            or "thermal" not in caps or (o.get("perception") or {}).get("hazards")
+            or any(e.get("targeting_buddy") or e.get("hostile") and (e.get("distance") or 0)<10
+                   for e in o.get("enemies") or ())):return
+    live=[t.get("target") or {} for t in tasks if t.get("status") in ("ready","in_progress")]
+    if any(t.get("type")=="thermal_comfort" for t in live):return
+    gear=seasonal_gear_equip(o,"winter")
+    if gear is not None:return "equip",dict(item_guid=gear)
+    sites={p.get("id"):p for p in (o.get("places") or {}).get("buildings") or ()
+           if p.get("id") and p.get("status")=="observed"}
+    fires=[f for f in (o.get("refueling") or {}).get("targets") or ()
+           if f.get("prefab") in ("campfire","firepit") and number(f.get("distance"))
+           and 0<=f["distance"]<=15]
+    bag=b.get("inventory") or {}
+    reserve={p.get("prefab") for p in live if p.get("type") in ("give_buddy","deposit","give_owner","cook_load")}
+    for fire in sorted(fires,key=lambda f:(not f.get("lit"),f["distance"])):
+        fid=fire.get("building_id")
+        fuel=next((p for p in ("pinecone","twiggy_nut","acorn","log","twigs","cutgrass")
+                   if bag.get(p,0)>0 and p not in reserve),None)
+        if not fire.get("lit") and not (fuel and "refuel" in caps and fid in sites):continue
+        if fire["distance"]>3:
+            if "visit_building" in caps and fid in sites:return "visit_building",dict(building_id=fid)
+            if "move" in caps and all(number(fire.get(k)) for k in ("x","z")):
+                return "move",dict(x=fire["x"],z=fire["z"])
+            continue
+        if fire.get("lit"):
+            return "warm",{}
+        return "refuel",dict(building_id=fid,fuel_prefab=fuel,total_count=1,task_key=uuid.uuid4().hex)
+    if (not fires and "place" in caps and (last_build is None or not 0<=now-last_build<45)
+            and not any(t.get("type")=="structure" and t.get("prefab") in ("campfire","firepit") for t in live)
+            and _ready_recipe(o,("campfire",),placement=True)):
+        p=b.get("position") or {}
+        if number(p.get("x")) and number(p.get("z")):
+            return "place",dict(recipe_id="campfire",x=p["x"],z=p["z"],radius=2.5)
+    recipe=_seasonal_gear_craft(o,"winter")
+    if recipe:return "craft",dict(recipe_id=recipe)
+
+
+def field_meal(o, tasks, now, last_build, retry):
+    """Interrupt chores for a safe meal, even when the model requested the fire."""
+    if now<retry or "eat" not in o.get("capabilities",()):return
+    b=o["buddy"]
+    # At a confirmed fire warming and eating can happen together.
+    if b.get("freezing") and any(f.get("lit") and f.get("prefab") in ("campfire","firepit")
+            and number(f.get("distance")) and 0<=f["distance"]<=3
+            for f in (o.get("refueling") or {}).get("targets") or ()):
+        o=dict(o,buddy=dict(b,freezing=False))
+    if not _trail_clear(o):return
+    recent=last_build is not None and 0<=now-last_build<6
+    if b["hunger"]>(.4 if recent else .2)*b["hunger_max"]:return
+    live=[t.get("target") or {} for t in tasks if t.get("status") in ("ready","in_progress")]
+    if any(t.get("type") in ("eat","hunger_ratio") for t in live):return
+    reserved={t.get("prefab") for t in live if t.get("type") in ("give_owner","give_buddy","deposit","cook_load")}
+    foods=[f for f in o.get("foods") or () if f.get("prefab") not in reserved]
+    choice=trail_stop(dict(o,foods=foods),None,[],ores=())
+    fires=[f for f in (o.get("refueling") or {}).get("targets") or ()
+           if f.get("lit") and f.get("prefab") in ("campfire","firepit") and number(f.get("distance"))]
+    if choice and choice[0]=="eat":
+        p=choice[1]
+    else:
+        p=next((f["prefab"] for f in foods if f.get("prefab") in ROAST_ONLY_MEATS
+                and (b.get("inventory") or {}).get(f["prefab"]) and not f.get("container_guid")
+                and not f.get("spoiled") and not f.get("stale") and f.get("count",1)>0
+                and f.get("hunger_delta",0)>0 and f.get("health_delta",-1)>=0),None)
+        if not p or max(len(b.get("items") or ()),len(b.get("inventory") or {}))>=12:return
+        if fires:
+            pit=min(fires,key=lambda f:f["distance"])
+            if pit["distance"]>3:
+                if pit["distance"]>12 or "move" not in o["capabilities"]:return
+                target=next((r for r in (o.get("places") or {}).get("buildings") or ()
+                             if pit.get("building_id") and r.get("id")==pit["building_id"]
+                             and r.get("status")=="observed" and r.get("prefab")==pit["prefab"]
+                             and number(r.get("x")) and number(r.get("z"))),None)
+                if target:return "move",dict(x=target["x"],z=target["z"])
+                if number(pit.get("x")) and number(pit.get("z")):
+                    return "move",dict(x=pit["x"],z=pit["z"])
+                return
+        elif not recent:
+            if ("place" in o["capabilities"] and (last_build is None or now-last_build>=45)
+                    and not any(t.get("type")=="structure" for t in live)
+                    and not (o.get("perception") or {}).get("hazards")
+                    and _ready_recipe(o,("campfire",),placement=True)):
+                pos=b.get("position") or {}
+                if number(pos.get("x")) and number(pos.get("z")):
+                    return "place",dict(recipe_id="campfire",x=pos["x"],z=pos["z"],radius=2.5)
+            return
+    args=dict(prefab=p,total_count=1,task_key=uuid.uuid4().hex)
+    if p in ROAST_ONLY_MEATS:args["roast_nearby"]=True
+    return "eat",args
+
+
 class ActorRunner:
     def __init__(self, client, planner, *, execute=False, log_path=None, buddy_id=None, external_board=False,
                  world_graph=None, team_completed_provider=None, team_positions_provider=None):
@@ -431,6 +550,9 @@ class ActorRunner:
         self.buddy_id = buddy_id
         self.pending_work = self.sweep = None
         self.loot_retry = self.trail_retry = 0
+        self.transfer_until=self.meal_retry=0
+        self.heat_retry=self.warm_until=0
+        self.field_built=self.build_action=None
         self.ore_retry = {}
         self.idle_since=None
         self.idle_points=[]
@@ -613,6 +735,9 @@ class ActorRunner:
         goal = control.get("goal") if autonomous else None
         basis = (packet["session_id"], observed.get("token"), control["revision"], autonomous, goal)
         if basis != self.basis:
+            self.transfer_until=self.meal_retry=0
+            self.heat_retry=self.warm_until=0
+            self.field_built=self.build_action=None
             self.stay_ack = None
             self.pending_work = self.sweep = None
             self.loot_retry = 0
@@ -675,6 +800,10 @@ class ActorRunner:
                                          if e.get("prefab") in ("frog","spider")})
         buildings = (observed.get("places") or {}).get("buildings", [])
         diagnostic["known_building_count"] = len(buildings)
+        diagnostic["cooking_fire"] = sorted({(f.get("prefab"),bool(f.get("lit")),
+            "near" if number(f.get("distance")) and f["distance"]<=3 else "far")
+            for f in (observed.get("refueling") or {}).get("targets") or ()
+            if f.get("prefab") in ("firepit","campfire")})
         diagnostic["recent_buildings"] = [{k: row.get(k) for k in ("id", "prefab", "x", "z", "status", "arrived")}
                                           for row in buildings[-8:]]
         marker = json.dumps({"revision": control["revision"], **diagnostic}, sort_keys=True)
@@ -697,6 +826,8 @@ class ActorRunner:
         if self.finished_basis == basis:
             return
         if (observed.get("buddy") or {}).get("dead"):
+            self.field_built=self.build_action=None
+            self.heat_retry=self.warm_until=0
             self.pending_work = self.sweep = None
             self.cancel_planning()
             if self.external_board:
@@ -730,6 +861,17 @@ class ActorRunner:
             if action["status"] not in {"completed", "failed", "interrupted"}:
                 return
             finished_id, task_id, kind = self.active
+            if action.get("reason")=="enemy_targeting":
+                self.transfer_until=self.task_time()+3
+            if self.build_action==finished_id:
+                self.build_action=None
+                if action["status"]=="completed" and action.get("reason")=="new_structure_observed":
+                    self.field_built=self.task_time()
+                    self.meal_retry=0
+            if task_id=="field_meal" and action["status"]!="completed":
+                self.meal_retry=self.task_time()+6
+            if task_id=="field_heat" and action["status"]!="completed":
+                self.heat_retry=self.task_time()+5
             self.trace("action_result", action_id=self.active[0], status=action["status"], reason=action.get("reason"), task_id=task_id)
             self.active = None
             if kind == "stay" and action["status"] == "completed":
@@ -748,6 +890,10 @@ class ActorRunner:
                     self.sweep = dict(self.pending_work,until=time.monotonic()+24,left=10,seen=set())
                 self.pending_work = None
             if kind == "loose_pickup":
+                if self.sweep and task_id in ("chop_loot","mine_loot"):
+                    extra=set((action.get("data") or {}).get("picked") or ()) - self.sweep["seen"]
+                    self.sweep["left"]-=len(extra)
+                    self.sweep["seen"].update(extra)
                 if action["status"]!="completed" and task_id!="trail_ore":
                     self.loot_retry = time.monotonic()+5
                     self.sweep = None
@@ -807,10 +953,47 @@ class ActorRunner:
             # A restarted local host may observe an action issued by its prior
             # process. Wait for its real result before planning competing work.
             return
-        if observed.get("escape"):
+        if observed.get("escape") or observed.get("guarding"):
             self.sweep = None
             self.waiting_at = self.waiting_position = None
             return
+        if (autonomous and self.external_board and self.buddy_id and not dialogue_pending
+                and not control.get("instruction") and not control.get("messages")
+                and not (self.plan or {}).get("residence_constraint")
+                and any(t in (goal or "") for t in ("生存","过冬","建家","survive"))):
+            meal=field_meal(observed,(self.board() or {}).get("tasks") or (),self.task_time(),
+                            self.field_built,self.meal_retry)
+            if meal:
+                op,args=meal
+                self.meal_retry=self.task_time()+3
+                action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
+                self.active=(action["id"],"field_meal","loose_pickup")
+                if op=="place":self.build_action=action["id"]
+                self.trace("action_queued",action_id=action["id"],task_id="field_meal",op=op,args=args)
+                return
+            now=self.task_time()
+            if self.execute and control.get("enabled") and now>=self.heat_retry:
+                tasks=(self.board() or {}).get("tasks") or ()
+                heat=field_heat(observed,tasks,now,self.field_built,now<self.warm_until)
+                if heat:
+                    op,args=heat
+                    if op=="warm":
+                        # Recheck every tick, release on danger, hunger or loss of heat.
+                        b=observed["buddy"]
+                        if b.get("hunger",0)>0 and not any((t.get("target") or {}).get("type") in
+                                ("eat","hunger_ratio") and t.get("status") in ("ready","in_progress") for t in tasks):
+                            if not self.warm_until:self.warm_until=now+25
+                            if now<self.warm_until:return
+                            self.heat_retry=now+5
+                            self.warm_until=0
+                    else:
+                        self.heat_retry=now+2
+                        action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
+                        self.active=(action["id"],"field_heat","loose_pickup")
+                        if op=="place":self.build_action=action["id"]
+                        self.trace("action_queued",action_id=action["id"],task_id="field_heat",op=op,args=args)
+                        return
+                else:self.warm_until=0
         ores = ()
         if (autonomous and self.buddy_id and not observed.get("is_self") and not dialogue_pending
                 and time.monotonic()>=self.loot_retry and not (self.plan or {}).get("residence_constraint")
@@ -822,6 +1005,9 @@ class ActorRunner:
                 guid = nearby_loot(observed,sweep)
                 if guid:
                     args = {"target_guid":guid}
+                    if sweep:
+                        args=gather_batch(observed,args,exposed_resources(observed) |
+                                          set(observed.get("_team_claimed_guids") or ()),sweep=sweep)
                     self.loot_retry = time.monotonic()+.5
                     action = await self.rpc("buddy_action",op="collect",observation_id=packet["observation_id"],args=args)
                     task_id = ("chop_loot" if sweep.get("work")=="CHOP" else "mine_loot") if sweep else "hunt_loot"
@@ -855,13 +1041,7 @@ class ActorRunner:
                     else:
                         label="trail_flower" if value=="petals" else "emergency_meal"
                         args={"prefab":value,"total_count":1,"task_key":uuid.uuid4().hex}
-                        actor=observed.get("buddy") or {}
-                        if (value in ("meat","smallmeat","drumstick","froglegs")
-                                and actor.get("hunger",0)>0
-                                and max(len(actor.get("items") or ()),len(actor.get("inventory") or {}))<12
-                                and any(f.get("lit") and f.get("prefab") in ("campfire","firepit")
-                                        and number(f.get("distance")) and 0<=f["distance"]<=3
-                                        for f in (observed.get("refueling") or {}).get("targets") or ())):
+                        if value in ROAST_ONLY_MEATS:
                             args["roast_nearby"]=True
                     if op=="collect" and any(r.get("guid")==value and r.get("product") in ores
                                              for r in observed.get("nearby") or ()):
@@ -883,7 +1063,8 @@ class ActorRunner:
                         action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
                         self.active=(action["id"],"idle_supply","idle_search" if op=="search" else "loose_pickup")
                         if op=="search":
-                            self.tasks.search.strategy="idle_supply"
+                            if not args.get("products") and not self.tasks.search.strategy:
+                                self.tasks.search.strategy="idle_supply"
                             self.tasks.search.start_leg("idle_supply",args,target={"type":"idle_supply"})
                             self.idle_points=(self.idle_points+[(args["x"],args["z"])])[-12:]
                         self.trace("action_queued",action_id=action["id"],task_id="idle_supply",op=op,args=args)
@@ -1134,7 +1315,26 @@ class ActorRunner:
                     # inaccessible object on every leg. Recheck on the next scan.
                     unsafe = observed["_unsafe_products"]
                     args = dict(args, products=[p for p in args["products"] if p not in unsafe])
+                if transfer_paused(observed,op,self.task_time(),self.transfer_until):
+                    return
+                field_fire=autonomous and op=="place" and args.get("recipe_id")=="campfire"
+                if field_fire and not observed.get("is_self"):
+                    pos=(observed.get("buddy") or {}).get("position") or {}
+                    if (number(pos.get("x")) and number(pos.get("z"))
+                            and math.hypot(pos["x"]-args["x"],pos["z"]-args["z"])<=.25):
+                        args=dict(args,radius=min(2.5,args["radius"]))
+                if field_fire and self.field_built is not None and 0<=self.task_time()-self.field_built<45:
+                    self.continue_other_tasks(task["id"],"field_fire_already_placed",keep_blocked=True)
+                    self.external_review_reason="field_fire_already_placed"
+                    return
+                if autonomous and self.buddy_id and not observed.get("is_self") and not dialogue_pending:
+                    if op=="work" and args.get("work") in ("MINE","CHOP"):
+                        args=dict(args,continuous=True)
+                    elif op=="collect" and not (self.plan or {}).get("residence_constraint"):
+                        args=gather_batch(observed,args,exposed_resources(observed) |
+                                          set(observed.get("_team_claimed_guids") or ()),target=task["target"])
                 action = await self.rpc("buddy_action", op=op, observation_id=packet["observation_id"], args=args)
+                if field_fire:self.build_action=action["id"]
                 if op in {"deposit", "withdraw"} and self.storage_wait_marker == (task["id"], args["container_guid"]):
                     self.trace("storage_resume", task_id=task["id"], container_guid=args["container_guid"])
                     self.storage_wait_marker = None
@@ -1205,10 +1405,14 @@ class ActorClient:
     async def call_tool(self, name, args):
         args = {**args, "buddy_id": self.identity}
         claim = None
+        extras = []
         if name == "buddy_action" and args.get("op") in {"collect", "work"}:
             claim = (args.get("args") or {}).get("target_guid")
             if not self.host.claim(self.identity, claim):
                 raise RuntimeError("Resource is being worked by a teammate")
+            if args["op"]=="collect" and args["args"].get("follow_guids"):
+                extras=[g for g in args["args"]["follow_guids"] if g!=claim and self.host.claim(self.identity,g)]
+                args["args"]=dict(args["args"],follow_guids=extras)
         try:
             result = await self.host.client.call_tool(name, args)
         except Exception:
@@ -1219,7 +1423,12 @@ class ActorClient:
             if result.is_error:
                 self.host.release(self.identity)
             else:
-                self.host.claims[claim].update(action_id=result.structured_content["id"], op=args["op"])
+                for guid in [claim,*extras]:
+                    row=self.host.claims.get(guid)
+                    if row and row["owner"]==self.identity:
+                        row.update(action_id=result.structured_content["id"],op=args["op"])
+                        if guid!=claim:row["extra"]=True
+                        if args["args"].get("continuous"):row["until"]=time.monotonic()+18
         if name == "buddy_result" and not result.is_error and result.structured_content.get("status") in {"completed", "failed", "interrupted"}:
             self.host.finish_claim(self.identity, args["action_id"], result.structured_content)
         if name == "buddy_observe" and not result.is_error:
@@ -1328,6 +1537,9 @@ class TeamRunner:
     def finish_claim(self, identity, action_id, result):
         for guid, row in list(self.claims.items()):
             if row["owner"] != identity or row.get("action_id") != action_id:
+                continue
+            if row.get("extra") and guid not in ((result.get("data") or {}).get("picked") or ()):
+                self.claims.pop(guid)
                 continue
             if result.get("reason") == "enemy_targeting" and row.get("world_id"):
                 key = (row["world_id"], guid)

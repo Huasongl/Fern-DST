@@ -386,7 +386,8 @@ def camp_under_threat(o):
 
 def notes(ctx):
     from team_capabilities.runtime.buddy_config import camp_manager_slots, combat_scout_slots, forager_slots, load_config, transplanter_slots
-    cfg=load_config()
+    from team_capabilities.runtime.buddy_config import for_roster
+    cfg=for_roster(load_config(),ctx["members"])
     managers=set(camp_manager_slots(cfg))
     foragers=forager_slots(cfg)
     transplanter_order=transplanter_slots(cfg)

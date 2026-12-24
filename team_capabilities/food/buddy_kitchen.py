@@ -20,6 +20,12 @@ def _free(obs, own):
     return free
 
 
+def _solo_cook(row):
+    from team_capabilities.runtime.buddy_config import is_wendy_host
+    return (is_wendy_host(row,"buddy1") and (row.get("observation") or {}).get("buddy_id")=="buddy1"
+            and set((row.get("household") or {}).get("members") or {})=={"buddy1"})
+
+
 def meal_plan(row, restricted, supply=None):
     """Return (target, shortage) against this frame only. Shortages never authorize cooking."""
     from team_capabilities.camp.buddy_camp import ratios
@@ -35,13 +41,15 @@ def meal_plan(row, restricted, supply=None):
     work = o.get("camp_work") or {}
     h = row.get("household") or {}
     members = h.get("members") or {}
-    own = members.get("buddy2") or {}
-    if (o.get("buddy_id") != "buddy2" or b.get("prefab") not in ("wilson", "wickerbottom")
+    solo = _solo_cook(row)
+    slot = "buddy1" if solo else "buddy2"
+    own = members.get(slot) or {}
+    if (o.get("buddy_id") != slot or (not solo and b.get("prefab") not in ("wilson", "wickerbottom"))
             or row.get("is_self") or o.get("is_self") or "cook_meal" in restricted
             or work.get("available") is not True or "cook_meal" not in (o.get("capabilities") or ())
             or dist(home,b.get("position")) > 10 or not home.get("id")
-            or "buddy2" in (h.get("alerts") or {}) or site_threat(o) or o.get("escape")
-            or not _idle(row,"buddy2",w.get("world_id")) or b["hunger"] < .60*b["hunger_max"]
+            or slot in (h.get("alerts") or {}) or site_threat(o) or o.get("escape")
+            or not _idle(row,slot,w.get("world_id")) or b["hunger"] < (.4 if solo else .60)*b["hunger_max"]
             or any(job.get("kind") == "cook_meal" for member in members.values()
                    for job in member.get("jobs") or ())):
         return
@@ -113,7 +121,7 @@ def meal_plan(row, restricted, supply=None):
 
 
 def idle_meal(row, slot, restricted):
-    if slot == "buddy2":
+    if slot == ("buddy1" if _solo_cook(row) else "buddy2"):
         plan = meal_plan(row, restricted)
         if plan and not plan[1]:
             return plan[0]
@@ -127,12 +135,14 @@ def kitchen_hint(row):
     buddy = obs.get("buddy") or {}
     hh = row.get("household") or {}
     world = (obs.get("world") or {}).get("world_id")
-    own = (hh.get("members") or {}).get("buddy2") or {}
+    solo = _solo_cook(row)
+    slot = "buddy1" if solo else "buddy2"
+    own = (hh.get("members") or {}).get(slot) or {}
     if (not world or hh.get("world_id") != world or not own.get("verified")
             or row.get("is_self") or obs.get("is_self") or buddy.get("dead")
-            or buddy.get("prefab") not in (None, "wickerbottom", "wilson")):
+            or (not solo and buddy.get("prefab") not in (None, "wickerbottom", "wilson"))):
         return {}
-    alert = (hh.get("alerts") or {}).get("buddy2")
+    alert = (hh.get("alerts") or {}).get(slot)
     if alert or buddy.get("freezing") or buddy.get("overheating"):
         return {"阶段": "先自救", "建议": alert or "先恢复体温"}
     work = obs.get("camp_work") or {}

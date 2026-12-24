@@ -130,6 +130,58 @@ def _parse_codex_jsonl(stdout, fallback_sid=None):
     return (last_text or (stdout or "").strip()), new_sid
 
 
+def _store_app(path):
+    """Recognize only the packaged Windows Codex executable, not arbitrary custom tools."""
+    return re.fullmatch(r"([a-z]:\\Program Files\\WindowsApps\\OpenAI\.Codex_)\d+(?:\.\d+){3}"
+                        r"(_(?:x64|arm64)__2p2nqsd0c76g0\\app\\resources\\codex\.exe)",
+                        str(path).replace("/","\\"),re.I)
+
+
+_installed_cli = None
+_install_lock = threading.Lock()
+
+
+def _registered_codex():
+    """Steam may have inherited a PATH from before a Store package update."""
+    global _installed_cli
+    if os.name!="nt":
+        return None
+    with _install_lock:
+        if _installed_cli and os.path.isfile(_installed_cli):
+            return _installed_cli
+        shell=os.path.join(os.environ.get("SystemRoot",r"C:\Windows"),
+                           r"System32\WindowsPowerShell\v1.0\powershell.exe")
+        query=("Get-AppxPackage -Name OpenAI.Codex | "
+               "Where-Object { $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' } | "
+               "Select-Object -First 1 -ExpandProperty InstallLocation")
+        try:
+            result=subprocess.run([shell,"-NoProfile","-NonInteractive","-Command",query],
+                                  capture_output=True,text=True,timeout=4,check=True,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+        except (OSError,subprocess.SubprocessError,UnicodeError):
+            return None
+        candidate=os.path.join(result.stdout.strip(),"app","resources","codex.exe")
+        if _store_app(candidate) and os.path.isfile(candidate):
+            _installed_cli=candidate
+            return candidate
+
+
+def resolve_codex(custom):
+    if not custom:
+        return shutil.which("codex.exe") or shutil.which("codex") or _registered_codex()
+    found = shutil.which(custom)
+    old = _store_app(custom)
+    if found or not old:
+        return found
+    # Store updates replace versioned folders. Preserve explicit custom CLIs
+    # and accept a new version only from the same install root and publisher.
+    candidate = shutil.which("codex.exe") or _registered_codex()
+    current = _store_app(candidate)
+    if current and tuple(s.casefold() for s in old.groups())==tuple(s.casefold() for s in current.groups()):
+        return candidate
+    return None
+
+
 def backend_class(api):
     BaseBackend = api.ExternalAgentBackend
 
@@ -142,7 +194,7 @@ def backend_class(api):
 
         def _codex_cmd(self, spec, *, session_id=None, persistent=True):
             custom = spec.get("command")
-            exe = shutil.which(custom) if custom else (shutil.which("codex.exe") or shutil.which("codex"))
+            exe = resolve_codex(custom)
             if not exe:
                 raise RuntimeError("找不到 Codex CLI")
             effort = spec.get("effort") or "high"
@@ -331,6 +383,12 @@ def backend_class(api):
                 data["偏好"] = prefs.replace("我叫肥鱼，", "")
             self.local.pending_guide_hash = (world_key, guide_hash)
             prefix = ("" if compact_resume else RULE + "\n")
+            if len(context.get("members") or {})==1:
+                solo = next(iter(context["members"]))
+                data["名单"] = {solo:names[solo]}
+                data["本局分工"] = "本局只有你一人。独立采集、建家、做饭。每次专心推进一个任务，不请求交接、不等队友。"
+                data["分工原则"] = "按当前角色能力独立生存。安全时可以在 reply 里结合刚发生的事偶尔用第一人称碎碎念，尽量十八字内，别重复。不要编造观众、收获或队友，不添加说话任务。"
+                data["队友交流"] = []
             return prefix + json.dumps(data, ensure_ascii=False) + "\n" + original
 
         def _plan_group(self, sub_ctx, spec, cancel, *, world_id, slot_role):
@@ -440,7 +498,8 @@ def backend_class(api):
             raise last_err or ValueError("External backend planning failed")
 
         def plan_companion(self, context, _history, cancel, *, world_id=None):
-            cfg = load_config()
+            from team_capabilities.runtime.buddy_config import for_roster
+            cfg = for_roster(load_config(), context.get("members") or {})
             guard(context, cfg)
             self.local.cfg = cfg
             self.local.path = file_for(world_id)

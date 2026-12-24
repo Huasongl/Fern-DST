@@ -67,6 +67,38 @@ def guard_rest(row, slot, restricted):
         return dict(type="inventory",prefab="rope",recipe_id="rope",count=inv.get("rope",0)+1)
 
 
+def gold_leg(row):
+    """Short approach to a verified ore deposit, never to an animal sighting."""
+    from team_capabilities.combat.buddy_hunts import dist, point
+    o=row["observation"]
+    b,w=o["buddy"],o["world"]
+    hh=row.get("household") or {}
+    pos=b.get("position")
+    if not point(pos) or not w.get("world_id") or hh.get("world_id")!=w["world_id"]:return
+    budget=min(w.get("seconds_until_next_phase",0)-55,
+               (b.get("hunger",0)-.35*b.get("hunger_max",150))/.2)
+    hazards=[p for p in hh.get("hunt_marks",()) if point(p) and
+             p.get("kind") not in {"rabbit","perd","pond"}]
+    for site in sorted(hh.get("gold_sites") or (),key=lambda s:dist(pos,s)):
+        d=dist(pos,site)
+        if not 15<d<=min(330,3*budget):continue
+        dx,dz=site["x"]-pos["x"],site["z"]-pos["z"]
+        # Never cross a known threat. Recheck each local leg; approach only
+        # the near edge when the sighting is on the far side of the deposit.
+        step=d-6
+        for h in hazards:
+            along=((h["x"]-pos["x"])*dx+(h["z"]-pos["z"])*dz)/d
+            side=abs((h["x"]-pos["x"])*dz-(h["z"]-pos["z"])*dx)/d
+            if 0<=along<=d+18 and side<18:step=min(step,along-18)
+        if step==d-6:
+            from team_capabilities.expedition.buddy_quarry import approach_deposit
+            return approach_deposit(o,site,48)
+        if step>=8:
+            step=min(step,48)
+            return dict(type="move_to",x=round(pos["x"]+dx*step/d,2),
+                        z=round(pos["z"]+dz*step/d,2))
+
+
 def first_guard(row, slot, restricted):
     """Prepare while safe. Actual interception runs on the game server."""
     o=row.get("observation") or {}
@@ -144,13 +176,8 @@ def first_guard(row, slot, restricted):
             target=step[1]
             if (product=="goldnugget" and target.get("source_prefabs") and target.get("allow_search")
                     and "move_to" not in restricted and hh.get("world_id")==w.get("world_id")):
-                from team_capabilities.combat.buddy_hunts import dist
-                pos=b.get("position")
-                sites=[(dist(pos,site),site) for site in hh.get("gold_sites") or ()]
-                for d,site in sorted(sites,key=lambda v:v[0]):
-                    if 15<d<=min(90,3*(w["seconds_until_next_phase"]-55)):
-                        return dict(type="move_to",x=round(site["x"]+(pos["x"]-site["x"])*6/d,2),
-                                    z=round(site["z"]+(pos["z"]-site["z"])*6/d,2))
+                leg=gold_leg(row)
+                if leg:return leg
             return target
     if ({"search","move"}<=allowed and w["seconds_until_next_phase"]>=65
             and (has_pick(o) or not {"goldnugget","rocks"}.intersection(missing))):

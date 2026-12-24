@@ -34,7 +34,8 @@ def with_foraging(base, *, persist_goals=False):
             self.quarry=QuarryTrip()
             self.quarries={s:(self.quarry if s=="buddy3" else QuarryTrip()) for s in slots}
             from team_capabilities.planning.buddy_campaign import Director
-            self.director=Director()
+            from team_capabilities.paths import FERN_ROOT
+            self.director=Director(FERN_ROOT/"data"/"agent_memory"/"worlds" if persist_goals else None)
             self.recipe_retry={}
             from team_capabilities.expedition.buddy_salvage19 import Salvage
             self.first_gold=FirstGold()
@@ -46,8 +47,21 @@ def with_foraging(base, *, persist_goals=False):
             self.pond_receivers = set()
             self.offers={}
             self.review_after={}
+            from team_capabilities.broadcast.state import PresenterState
+            from team_capabilities.voice.buddy_exchange import SoloRemarks
+            self.remarks = SoloRemarks()
+            self.presenter = PresenterState() if persist_goals else None
+
+        def _publish_state(self,data,cfg):
+            if self.presenter:
+                try:
+                    self.presenter.update(data,cfg)
+                except (OSError,TypeError,ValueError,KeyError,AttributeError):
+                    # Presentation failures must never reject a game observation.
+                    pass
 
         def close(self):
+            self._publish_state({},None)
             self.director.stop()
             if self.goal_journal is not None:
                 self.goal_journal.close()
@@ -86,11 +100,21 @@ def with_foraging(base, *, persist_goals=False):
             await super()._apply(members,plans)
 
         async def rpc(self, name, **kw):
+            aside = name=="send_planning_reply" and self.remarks.optional(
+                kw.get("buddy_id"),kw.get("text") or "",kw.get("outcome"))
+            if aside and not self.remarks.allow(kw["text"],time.monotonic()):
+                return {"accepted":False,"quiet":True}
             data = await super().rpc(name, **kw)
+            if aside and data.get("accepted",True) and data.get("queued",True) and data.get("ok",True) and not data.get("error"):
+                self.remarks.sent(kw["text"],time.monotonic())
+            if name=="get_planning_state":
+                self.remarks.update(data)
             if name == "get_planning_state" and getattr(self, "first_snapshot", False):
                 self.first_snapshot = False
                 rows=data.get("members") or {}
-                cfg = load_config()
+                from team_capabilities.runtime.buddy_config import for_roster
+                cfg = for_roster(load_config(), rows)
+                self._publish_state(data,cfg)
                 for slot,row in rows.items():
                     if row.get("observation"):
                         row["observation"].setdefault("buddy_id",slot)
@@ -136,7 +160,7 @@ def with_foraging(base, *, persist_goals=False):
                         self.director.stop()
                         print("strategy skipped",type(exc).__name__,flush=True)
                 elif self.director.world is not None:
-                    self.director.reset()
+                    self.director.suspend()
                 restricted={k:restricted_actions_for(k,cfg) for k in local}
                 # Keep the entire roster visible, but reserve actors before any
                 # module suggests a new board (including a two-party transfer).
