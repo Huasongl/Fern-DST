@@ -28,6 +28,213 @@ def _distance(a,b):
     return math.hypot(a["x"]-b["x"],a["z"]-b["z"])
 
 
+def camp_anchor(o, household=None, portal=None):
+    """Resolve camp center: explicit home > any built permanent anchor > portal."""
+    places = (o or {}).get("places") or {}
+    home = places.get("home")
+    if _point(home):
+        return home
+    sites = [
+        v for v in planning_sites(o or {}, household)
+        if v.get("prefab") in ANCHORS
+        and v.get("status") in ("observed", "unconfirmed")
+        and _point(v)
+    ]
+    if sites:
+        ref = portal if _point(portal) else ((o or {}).get("buddy") or {}).get("position")
+        return min(
+            sites,
+            key=lambda v: (
+                ANCHORS.index(v["prefab"]),
+                0 if v.get("status") == "observed" else 1,
+                _distance(v, ref) if _point(ref) else 0.0,
+            ),
+        )
+    if _point(portal):
+        return portal
+    return None
+
+
+_HAZARD_POIS = {
+    "spiderden": (24.0, "附近有蜘蛛巢"),
+    "spiderden_2": (24.0, "附近有蜘蛛巢"),
+    "spiderden_3": (24.0, "附近有三级蜘蛛巢"),
+    "wasphive": (28.0, "附近有杀人蜂巢"),
+    "houndmound": (28.0, "附近有猎犬丘"),
+    "walrus_camp": (28.0, "附近有海象巢"),
+    "tallbirdnest": (28.0, "附近有高脚鸟巢"),
+    "tentacle": (24.0, "附近有沼泽触手"),
+    "mermhouse": (24.0, "附近有鱼人房"),
+    "mermhead": (24.0, "附近有沼泽危险源"),
+    "pond": (16.0, "青蛙池塘过近"),
+    "pond_mos": (16.0, "沼泽池塘过近"),
+}
+_GOOD_ROOMS = frozenset({
+    "plain", "bareplain", "savanna", "clearing", "bggrass",
+    "start", "deciduous", "flowerpatch", "meadow",
+})
+
+
+def _score_point(pt, o, world_map=None):
+    """Score one candidate camp coordinate using only observed terrain, POIs and enemies."""
+    from team_capabilities.camp.buddy_supply import enemy_risk_level
+    avoid = []
+    bonuses = []
+    score = 50
+    perc = (o or {}).get("perception") or {}
+    wm = world_map if isinstance(world_map, dict) else {}
+
+    # 1. Nearby terrain cells (land ratio & biome)
+    cells = list(perc.get("cells") or ())
+    cell_size = perc.get("cell_size") if _valid(perc.get("cell_size")) and perc.get("cell_size") > 0 else 4
+    near_land = 0
+    near_total = 0
+    tile_ids = perc.get("tile_ids") or {}
+    marsh_id = tile_ids.get("MARSH")
+    good_tile_ids = {tile_ids.get(k) for k in ("SAVANNA", "GRASS", "DECIDUOUS", "ROAD") if tile_ids.get(k) is not None}
+    saw_marsh = False
+    saw_good_terrain = False
+    for c in cells:
+        if not isinstance(c, dict):
+            continue
+        cx = c.get("x") if _valid(c.get("x")) else (c["gx"] * cell_size if _valid(c.get("gx")) else None)
+        cz = c.get("z") if _valid(c.get("z")) else (c["gz"] * cell_size if _valid(c.get("gz")) else None)
+        if cx is None or cz is None:
+            continue
+        d = math.hypot(cx - pt["x"], cz - pt["z"])
+        if d <= 16.0:
+            near_total += 1
+            if c.get("land") is not False:
+                near_land += 1
+            room = str(c.get("room_type") or "").lower()
+            tile = c.get("tile")
+            if d <= 8.0 and ("marsh" in room or "swamp" in room or (marsh_id is not None and tile == marsh_id)):
+                saw_marsh = True
+            if d <= 10.0 and (room in _GOOD_ROOMS or (tile is not None and tile in good_tile_ids)):
+                saw_good_terrain = True
+
+    land_ratio = (near_land / near_total) if near_total >= 8 else None
+    if land_ratio is not None:
+        if land_ratio < 0.85:
+            avoid.append(f"贴海空地不足(16格内陆地仅{int(round(land_ratio * 100))}%)")
+            score -= 40
+        elif land_ratio >= 0.95:
+            bonuses.append("开阔陆地")
+            score += 30
+        else:
+            bonuses.append("平地充足")
+            score += 15
+    if saw_marsh:
+        avoid.append("沼泽地形不适合安家")
+        score -= 45
+    elif saw_good_terrain:
+        bonuses.append("适宜平地地形")
+        score += 15
+
+    # 2. Observed POIs & hazards
+    pois = list(perc.get("pois") or ())
+    if isinstance(wm.get("pois"), list):
+        pois.extend(wm["pois"])
+    seen_avoid = set(avoid)
+    seen_bonus = set(bonuses)
+    for p in pois:
+        if not _point(p):
+            continue
+        prefab = p.get("prefab") or ""
+        d = _distance(pt, p)
+        if prefab in _HAZARD_POIS:
+            limit, label = _HAZARD_POIS[prefab]
+            if d <= limit and label not in seen_avoid:
+                avoid.append(label)
+                seen_avoid.add(label)
+                score -= 35
+        elif prefab == "wormhole" and 8.0 <= d <= 60.0 and "近虫洞枢纽" not in seen_bonus:
+            bonuses.append("近虫洞枢纽")
+            seen_bonus.add("近虫洞枢纽")
+            score += 12
+        elif prefab == "beefalo" and 18.0 <= d <= 60.0 and "近牛群草原" not in seen_bonus:
+            bonuses.append("近牛群草原")
+            seen_bonus.add("近牛群草原")
+            score += 12
+        elif prefab == "beefalo" and d < 12.0 and "牛群过近(春季发情风险)" not in seen_avoid:
+            avoid.append("牛群过近(春季发情风险)")
+            seen_avoid.add("牛群过近(春季发情风险)")
+            score -= 20
+        elif prefab in ("pigking", "pighouse") and 20.0 <= d <= 60.0 and "近猪村/猪王" not in seen_bonus:
+            bonuses.append("近猪村/猪王")
+            seen_bonus.add("近猪村/猪王")
+            score += 10
+        elif prefab == "rabbithole" and 10.0 <= d <= 45.0 and "近兔洞" not in seen_bonus:
+            bonuses.append("近兔洞")
+            seen_bonus.add("近兔洞")
+            score += 8
+        elif prefab in PORTALS:
+            if 4.0 <= d <= 24.0 and "近出生门便于集合" not in seen_bonus:
+                bonuses.append("近出生门便于集合")
+                seen_bonus.add("近出生门便于集合")
+                score += 10
+
+    for h in perc.get("hazards") or ():
+        if _point(h) and _distance(pt, h) <= 18.0:
+            if "周边存在危险区" not in seen_avoid:
+                avoid.append("周边存在危险区")
+                seen_avoid.add("周边存在危险区")
+                score -= 35
+    for e in (o or {}).get("enemies") or ():
+        if enemy_risk_level(e) in ("critical", "hostile"):
+            d = _distance(pt, e) if _point(e) else e.get("distance")
+            if _valid(d) and d <= 16.0:
+                if "周边有敌对生物" not in seen_avoid:
+                    avoid.append("周边有敌对生物")
+                    seen_avoid.add("周边有敌对生物")
+                    score -= 35
+                break
+
+    return dict(suitable=not avoid, score=score, avoid=avoid, bonuses=bonuses, land_ratio=land_ratio)
+
+
+def evaluate_camp_site(o, *, portal=None, world_map=None):
+    """Advisory camp-site evaluation before placing the first permanent anchor."""
+    b = (o or {}).get("buddy") or {}
+    pos = b.get("position")
+    if not _point(pos):
+        return None
+    world = (o or {}).get("world") or {}
+    day = world.get("day") if _valid(world.get("day")) else 1
+    cur = _score_point(pos, o, world_map=world_map)
+    out = {
+        "当前位置适合安家": cur["suitable"],
+        "当前评分": cur["score"],
+    }
+    if cur["avoid"]:
+        out["避雷原因"] = cur["avoid"]
+    if cur["bonuses"]:
+        out["加分项"] = cur["bonuses"]
+
+    alt = None
+    if _point(portal) and _distance(pos, portal) > 12.0:
+        p_eval = _score_point(portal, o, world_map=world_map)
+        if p_eval["suitable"] and (not cur["suitable"] or p_eval["score"] >= cur["score"] + 15):
+            alt = {
+                "名称": "出生门旁开阔地",
+                "坐标": [round(portal["x"], 1), round(portal["z"], 1)],
+                "评分": p_eval["score"],
+                **({"加分项": p_eval["bonuses"]} if p_eval["bonuses"] else {}),
+            }
+            out["备选点"] = alt
+
+    if cur["suitable"]:
+        msg = "当前位置安全且开阔，适合直接立科学机器并设家"
+    elif alt:
+        msg = f"当前位置不宜永久安家({'、'.join(cur['avoid'])})，建议挪到开阔安全陆地或备选点({alt['名称']})"
+    else:
+        msg = f"当前位置不宜永久安家({'、'.join(cur['avoid'])})，请先往内陆开阔安全处挪步再立一本"
+    if day >= 3:
+        msg += "；第3天起只要满足安全+开阔陆地即可落子，勿过度挑剔拖延科技"
+    out["建议"] = msg
+    return out
+
+
 def _is_placement_failure(task, prefab):
     if not isinstance(task, dict) or not prefab:
         return False
@@ -105,10 +312,17 @@ def _placement_target(prefab, center, pos, tasks, o=None):
 
 
 def site_threat(o):
-    # Passive resource animals occur in the same scan as hostile targets.
-    return any(e.get("prefab") not in ("grassgekko","rabbit","butterfly")
-               or e.get("hostile") is not False or e.get("targeting_buddy")
-               or e.get("targeting_owner") for e in o.get("enemies") or ())
+    # Passive resource animals and non-chasing distant frogs occur in the same scan as hostiles.
+    from team_capabilities.camp.buddy_supply import enemy_risk_level, passive_frog_safe
+    enemies = o.get("enemies") or ()
+    has_cautious = False
+    for e in enemies:
+        level = enemy_risk_level(e)
+        if level in ("critical", "hostile"):
+            return True
+        if level == "cautious":
+            has_cautious = True
+    return has_cautious and not passive_frog_safe(enemies)
 
 
 def can_work_at_cap(row,slot):
@@ -155,7 +369,7 @@ def starter_material(row, slot, *, search=True):
             or any(t.get("status") not in FINISHED for t in (row.get("current_task_board") or {}).get("tasks") or [])):
         return
     if any(v.get("prefab") in ANCHORS and v.get("status") in ("observed","unconfirmed")
-           and _distance(v,portal)<=14 for v in planning_sites(o,hh)):
+           for v in planning_sites(o,hh)):
         return
     r=ratios(o)
     if r.get("hunger",0)<=.5 or r.get("sanity",0)<=.35:return
@@ -237,7 +451,7 @@ def foundation_hint(row, slot="buddy2", *, onsite=False):
     own = hh.get("members",{}).get(slot) or {}
     if onsite:
         from team_capabilities.execution.buddy_autonomy import camp_window
-        center = (o.get("places") or {}).get("home") or row.get("camp_portal")
+        center = camp_anchor(o, hh, row.get("camp_portal"))
         if (not camp_window(row,center) or hh.get("transfers") or own.get("jobs")
                 or hh.get("alerts",{}).get(slot) not in (None,"先保命回血","先解决口粮","避开影怪，优先恢复理智")):
             return {}
@@ -247,8 +461,8 @@ def foundation_hint(row, slot="buddy2", *, onsite=False):
             or o.get("escape") or (not onsite and site_threat(o)) or (o.get("perception") or {}).get("hazards")):
         return {}
     places = o.get("places") or {}
-    center = places.get("home") or row.get("camp_portal")
-    if not _point(center) or (not places.get("home") and center.get("prefab") not in PORTALS):
+    center = camp_anchor(o, hh, row.get("camp_portal"))
+    if not _point(center) or (not places.get("home") and center.get("prefab") not in PORTALS and center.get("prefab") not in ANCHORS):
         return {"下一步":"先定位出生门，未核实前不放置建筑"}
     pos = b.get("position")
     nearby = [v for v in planning_sites(o,hh) if _distance(v,center)<=14
@@ -265,7 +479,8 @@ def foundation_hint(row, slot="buddy2", *, onsite=False):
             return {"下一步":"核对已有建造或设家任务的回执，暂不重复提交"}
     if seen and not places.get("home"):
         anchor=min(seen,key=lambda v:_distance(pos,v))
-        hint={"下一步":"用已确认的常驻建筑设家","建筑":anchor["prefab"]}
+        hint={"下一步":"用已确认的常驻建筑设家","建筑":anchor["prefab"],
+              "坐标":[round(anchor["x"],1),round(anchor["z"],1)]}
         if ("home" in caps and re.fullmatch(r"building:\d+", str(anchor.get("id")))
                 and _distance(pos,anchor)<=10 and (anchor.get("arrived") or "visit_building" in caps)):
             hint["候选动作"]=dict(type="set_home",anchor_id=anchor["id"])
@@ -273,7 +488,14 @@ def foundation_hint(row, slot="buddy2", *, onsite=False):
     if any(v["prefab"] in ("researchlab","researchlab2") for v in seen):
         return {}
     if any(v["status"]=="unconfirmed" and (not places.get("home") or v["prefab"] in ANCHORS[:2]) for v in nearby):
-        return {"下一步":"先到营地核实已有建筑，不重复建造"}
+        unconfirmed = [v for v in nearby if v["status"]=="unconfirmed"]
+        ref = next((v for v in unconfirmed if v.get("prefab") in ("researchlab2","researchlab")), unconfirmed[0] if unconfirmed else center)
+        hint = {"下一步":"营地已有常驻建筑（离开视野暂标unconfirmed，并非丢失），可 visit_building 回营核实使用，通常无需重造",
+                "建筑":ref.get("prefab"),
+                "坐标":[round(ref["x"],1),round(ref["z"],1)]}
+        if ref.get("id"):
+            hint["id"]=ref["id"]
+        return hint
     if not lost_site(row,"researchlab",center) and any(t.get("status")=="done" and (t.get("target") or {}).get("prefab")=="researchlab"
            and t["target"].get("type")=="structure" for t in tasks):
         return {"下一步":"放置已有回执，等待建筑重新可见后设家"}

@@ -157,7 +157,8 @@ def materials(recipe,recipes,stock):
         for ing in recipe.get('ingredients') or []:use(ing['prefab'],ing['count'],3)
     return need
 
-def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),all_peers=None,household=None):
+def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),all_peers=None,household=None,world_map=None):
+    from team_capabilities.camp.buddy_foundation import ANCHORS, camp_anchor, evaluate_camp_site
     places=o.get('places') or {}
     b=o.get('buddy') or {}
     home=places.get('home') or {}
@@ -165,7 +166,7 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
     day=world.get('day') if isinstance(world.get('day'),(int,float)) else 1
     rem=world.get('remaining_days_in_season') if isinstance(world.get('remaining_days_in_season'),(int,float)) else 20
     late=world.get('season')=='winter' or (world.get('season')=='autumn' and (rem<=6 or day>=15))
-    center=home or portal
+    center=camp_anchor(o,household,portal)
     if not center:return {'选址':'先找出生门地标，顺路备木、金、石，未确认坐标不要放置'}
     x,z=center['x'],center['z']
     status={'家附近':[x,z]}
@@ -175,11 +176,32 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
     nearby={p['prefab']:p for p in sorted(nearby_list,key=lambda i:i.get('status')=='observed')}
     observed_counts=Counter(p['prefab'] for p in nearby_list if p.get('status')=='observed')
     nearby_counts=Counter(p['prefab'] for p in nearby_list)
+    all_labs=[p for p in planning_sites(o,household)
+              if p.get('prefab') in ('researchlab','researchlab2')
+              and p.get('status') in ('observed','unconfirmed')
+              and p.get('id') and all(isinstance(p.get(k),(int,float)) for k in ('x','z'))]
+    if all_labs:
+        lab_desc='、'.join(
+            f"{p['prefab']}({p['id']} @ [{round(p['x'],1)},{round(p['z'],1)}])"
+            for p in all_labs[:3]
+        )
+        status['已有科技']=f"已建有{lab_desc}；解锁配方优先用 visit_building 回去使用，除非确需建分基地，否则不必重复建造"
     if not home:
         anchor=next((nearby[p] for p in ('researchlab','researchlab2','firepit','treasurechest')
                      if p in nearby and nearby[p].get('status')=='observed' and nearby[p].get('id')),None)
         if anchor and 'home' in (o.get('capabilities') or []):
             status['先设家']={'type':'set_home','anchor_id':anchor['id']}
+        elif center.get('prefab') in ANCHORS:
+            status['回营设家']={
+                '建筑':center['prefab'],
+                'id':center.get('id'),
+                '坐标':[round(x,1),round(z,1)],
+                '说明':'野外已有常驻建筑，可认作营地中心；返回核实后直接 set_home，勿重复建第二台',
+            }
+        else:
+            site_eval=evaluate_camp_site(o,portal=portal,world_map=world_map)
+            if site_eval:
+                status['选址评估']=site_eval
     recipes=o.get('recipes') or {}
     inv=b.get('inventory') or {}
     peer=(other.get('buddy') or {}).get('inventory') or {} if isinstance(other,dict) else {}
@@ -313,6 +335,9 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
         options.append((int(rare or locked),idx,opt))
     status['按序推进']= [op for _,_,op in sorted(options)[:3]]
     status['暂缓']=[op['项目'] for delay,_,op in options if delay][:5]
+    free_slots=b.get('free_slots')
+    if isinstance(free_slots,int) and free_slots<=1 and all(isinstance(p.get(k),(int,float)) for p in (b.get('position') or {}, center) for k in ('x','z')) and math.hypot(b['position']['x']-x,b['position']['z']-z)<=12:
+        status['满包整理']='按当前任务优先级随身保留必需品（施工原料、1件主照明与当前工具），其余暂时无用的任意物资/备用装备/富余食物均可直接用 drop_item_stack 放在家里地面腾格'
     return status
 
 def _production(row,peer,key,peer_key,hh,jobs):
@@ -533,13 +558,14 @@ def notes(ctx):
         places=o.get('places') or {}
         home_mark=places.get('home') or {}
         # The portal alone is a rendezvous, not a built camp.
+        # Any already-built permanent firepit/lab in the world counts as a camp anchor
+        # even if placed away from the portal before set_home ran.
         portal_home=home_mark.get('prefab') in PORTALS
-        has_home=bool(home_mark) and (not portal_home or any(
+        built_anchor=any(
             v.get('prefab') in ('firepit','researchlab','researchlab2')
             and v.get('status') in ('observed','unconfirmed')
-            and all(isinstance(p.get(k),(int,float)) for p in (v,home_mark) for k in ('x','z'))
-            and math.hypot(v['x']-home_mark['x'],v['z']-home_mark['z'])<=14
-            for v in planning_sites(o,row.get('household'))))
+            for v in planning_sites(o,row.get('household')))
+        has_home=(bool(home_mark) and (not portal_home or built_anchor)) or built_anchor
         if (len(roster)>=2 and world.get('phase')=='day' and not info['警戒']
                 and (not has_home or day_num<=4)):
             if key in managers and row.get("_lab_progress") and day_num>=2:
@@ -638,7 +664,8 @@ def notes(ctx):
                         all_peers[pslot]=(prow.get('observation') or {})
                 home=base_plan(o,peer,jobs,row.get('camp_portal') if current else None,
                                budget=own.get('available'),peer_budget=friend.get('available'),
-                               skip=skip,all_peers=all_peers,household=hh if current else None)
+                               skip=skip,all_peers=all_peers,household=hh if current else None,
+                               world_map=(row.get('current_task_board') or {}).get('world_map'))
                 if hh:
                     # The shared supply entry is the only proposed handoff.
                     for option in home.get('按序推进',[]):

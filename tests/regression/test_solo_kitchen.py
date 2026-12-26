@@ -82,6 +82,67 @@ class SoloKitchen(unittest.TestCase):
         self.o["nearby"] = [dict(guid=8,kind="pick",prefab="grass",product="cutgrass",distance=1,x=1,z=0)]
         self.assertIsNone(GatherQueue().offer(self.f.row,"buddy1",set(),100))
 
+    def test_fire_receipt_serves_one_at_a_time_even_if_the_scan_misses_it(self):
+        from executor.team_runner import field_meal
+        self.o["capabilities"].append("eat")
+        self.b.update(free_slots=1,items=[{}]*12)
+        self.bag["froglegs"]=4
+        self.o["foods"]=[dict(prefab="froglegs",count=4,hunger_delta=12.5,health_delta=0,sanity_delta=-10)]
+        tasks=[dict(status="done",target=dict(type="structure",prefab="campfire")),
+               dict(status="blocked",target=dict(type="eat",prefab="froglegs"))]
+        def meal(now=109):
+            return field_meal(self.o,tasks,now,100,0)
+        for hunger in (63.5,70.8,83):
+            self.b["hunger"]=hunger
+            op,args=meal()
+            self.assertEqual((op,args["prefab"],args["total_count"],args["roast_nearby"]),
+                             ("eat","froglegs",1,True))
+        self.b["hunger"]=90
+        self.assertIsNone(meal())
+        self.b["hunger"]=70
+        self.assertIsNone(meal(116))
+        self.o["refueling"]=dict(targets=[dict(prefab="firepit",lit=True,distance=2)])
+        self.assertEqual(meal(116)[0],"eat")
+        self.b["free_slots"]=0
+        self.assertIsNone(meal())
+        self.b["free_slots"]=1
+        self.o["escape"]=True
+        self.assertIsNone(meal())
+        self.o["escape"]=False
+        tasks.append(dict(status="ready",target=dict(type="cook_load",prefab="froglegs")))
+        self.assertIsNone(meal())
+
+    def test_after_snack_take_short_known_route_before_search(self):
+        self.f.pick()
+        self.b["position"]["x"]=35
+        for rock in self.o["work_targets"]:
+            rock["x"]-=40
+        self.assertEqual(self.plan()["prefab"],"rocks")
+        self.o["work_targets"]=[]
+        self.b["position"]["x"]=0
+        self.b.update(hunger=71)
+        self.assertIsNone(self.plan())
+        self.b.update(hunger=82)
+        self.assertEqual(self.plan()["type"],"move_to")
+        self.b["position"]["x"]=-40
+        self.assertNotEqual((self.plan() or {}).get("type"),"move_to")
+
+    def test_foraging_does_not_interrupt_mining_after_recovery(self):
+        self.f.pick()
+        self.plan()
+        self.board["tasks"][0]["status"]="ready"
+        self.f.row["current_task_board"]=self.board
+        self.o["nearby"]=[dict(prefab="carrot_planted",kind="pick",product="carrot",
+                               guid=930,x=76,z=0,distance=1,can_take=True)]
+        actor=Forager("buddy1")
+        self.b.update(hunger=65)
+        self.assertEqual(actor.patch(self.f.row,200,manager=True)["tasks"][0]["target"]["prefab"],"carrot")
+        self.b.update(hunger=82)
+        self.assertIsNone(actor.patch(self.f.row,220,manager=True))
+        self.assertFalse(actor.hungry)
+        self.b.update(hunger=60)
+        self.assertTrue(actor.patch(self.f.row,240,manager=True))
+
     def test_tool_then_isolated_tree_and_revalidate_before_lighting(self):
         self.bag["rocks"] = 9
         self.assertEqual(self.plan()["recipe_id"],"axe")

@@ -52,6 +52,7 @@ class Speech:
         self.cv=threading.Condition();self.gate=threading.Lock()
         self.rows={};self.generation={k:0 for k in SLOTS}
         self.pending=OrderedDict();self.last={};self.closed=False;self.seen=0
+        self._last_err={}
     def state(self,data):
         rows=identities(data)
         with self.cv:
@@ -86,10 +87,14 @@ class Speech:
                 v=cloud.selected(k)
                 ok=asyncio.run(cloud.play(s,v,valid=lambda:self.valid(k,n),gate=self.gate,max_wait=7.8-(time.monotonic()-stamp)))
                 log.info('%s %s voice=%s elapsed=%.2f','played' if ok else 'cancelled',k,v,time.monotonic()-stamp)
-                print('千问语音',SLOTS[k],v,'已播放' if ok else '过期或取消',flush=True)
+                print('千问语音',SLOTS.get(k,k),v,'已播放' if ok else '过期或取消',flush=True)
             except Exception as e:
-                log.info('audio_failed %s %s',k,type(e).__name__)
-                print('千问语音仅显示文字',type(e).__name__,flush=True)
+                ename=type(e).__name__
+                log.info('audio_failed %s %s',k,ename)
+                now=time.monotonic()
+                if now-self._last_err.get(ename,-999)>=300:
+                    self._last_err[ename]=now
+                    print('千问语音仅显示文字',ename,flush=True)
     def stop(self):
         with self.cv:
             self.closed=True;self.pending.clear();self.cv.notify_all()

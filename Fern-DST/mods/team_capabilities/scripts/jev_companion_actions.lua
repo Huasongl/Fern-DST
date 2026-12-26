@@ -2,11 +2,16 @@
 local M={}
 local Storage=require("jev_companion_storage")
 local Continuous=require("jev_continuous")
+local Nursery=require("jev_nursery")
 local TREES={evergreen={"log","pinecone"},evergreen_sparse={"log","pinecone"},deciduoustree={"log","acorn"},twiggytree={"log","twigs","twiggy_nut"}}
 local ROCKS={rock1={"rocks","flint","nitre"},rock2={"rocks","flint","goldnugget"},rock_flintless={"rocks"},rock_flintless_med={"rocks"},rock_flintless_low={"rocks"},rock_ice={"ice"}}
 local DIGGABLES={grass={"dug_grass"},sapling={"dug_sapling"},berrybush={"dug_berrybush"},berrybush2={"dug_berrybush2"},berrybush_juicy={"dug_berrybush_juicy"}}
 local WORK_ACTIONS={"CHOP","MINE","DIG"}
 local FIRE_PREFABS={campfire=true,firepit=true,coldfire=true,coldfirepit=true,firesuppressor=true}
+-- Ice Flingomatic whitelist mods (e.g. workshop-1845106626) add the "burnt" tag
+-- to hearths so flingomatics ignore them; hearths cannot burn into burnt structures.
+local HEARTH_PREFABS={campfire=true,firepit=true,coldfire=true,coldfirepit=true}
+local function is_burnt(e) return e:HasTag("burnt") and not HEARTH_PREFABS[e.prefab] end
 local DEPLOYABLES={dug_grass=true,dug_sapling=true,dug_berrybush=true,dug_berrybush2=true,dug_berrybush_juicy=true,pinecone=true,acorn=true,twiggy_nut=true}
 local FERTILIZERS={spoiled_food=true,poop=true,guano=true,compost=true,glommerfuel=true}
 local DRYABLE_MEATS={meat=true,smallmeat=true,monstermeat=true,drumstick=true,froglegs=true,fishmeat=true,fishmeat_small=true}
@@ -253,7 +258,8 @@ function M.new(G,E)
         if not kind then return end
         local x,z=position(e)
         local stage=e.components.growable and e.components.growable.stage or nil
-        return {guid=e.GUID,prefab=e.prefab,work=kind,products=products,remaining=w:GetWorkLeft(),stage=stage,distance=E.distance(a,e),x=x,z=z}
+        return {guid=e.GUID,prefab=e.prefab,work=kind,products=products,remaining=w:GetWorkLeft(),stage=stage,distance=E.distance(a,e),x=x,z=z,
+            wild_ready=kind=="DIG" and Nursery.wild(e) or nil}
     end
     local function watch(a,id)
         local ids=a._jev_companion_recipes
@@ -477,8 +483,8 @@ function M.new(G,E)
             if FIRE_PREFABS[v.prefab] then seen[v.GUID]=true end
         end
         local x,z=position(a)
-        for _,v in ipairs(G.TheSim:FindEntities(x,0,z,radius,{"campfire"},{"INLIMBO","burnt"})) do
-            if FIRE_PREFABS[v.prefab] and not seen[v.GUID] and v:IsValid() and E.distance(a,v)<=radius then
+        for _,v in ipairs(G.TheSim:FindEntities(x,0,z,radius,{"campfire"},{"INLIMBO"})) do
+            if FIRE_PREFABS[v.prefab] and not is_burnt(v) and not seen[v.GUID] and v:IsValid() and E.distance(a,v)<=radius then
                 entities[#entities+1]=v
                 seen[v.GUID]=true
             end
@@ -488,7 +494,7 @@ function M.new(G,E)
     function A.refueling(a,entities)
         local targets={}
         for _,e in ipairs(entities or {}) do
-            if e and e:IsValid() and FIRE_PREFABS[e.prefab] and not e:HasTag("INLIMBO") and not e:HasTag("burnt") then
+            if e and e:IsValid() and FIRE_PREFABS[e.prefab] and not e:HasTag("INLIMBO") and not is_burnt(e) then
                 local fueled=e.components and e.components.fueled
                 local percent=fueled and fueled.GetPercent and fueled:GetPercent() or nil
                 local section=fueled and fueled.GetCurrentSection and fueled:GetCurrentSection() or nil
@@ -749,6 +755,7 @@ function M.new(G,E)
                 end
             end
             if not pt then return false,"no_deploy_site" end
+            if args.nursery and not Nursery.reachable(G,E,a,pt.x,pt.z) then return false,"unsafe_planting_site" end
             q.deploy_prefab=prefab;q.before=E.count(a,prefab)
             local action=G.BufferedAction(a,nil,G.ACTIONS.DEPLOY,item,pt)
             action:AddSuccessAction(function() q.deployed=true end)
@@ -762,6 +769,12 @@ function M.new(G,E)
                 return false,"plant_not_barren"
             end
             local prefab=args.fertilizer_prefab
+            if args.nursery then
+                local x,z=position(target)
+                if not target.components.pickable.transplanted or not Nursery.reachable(G,E,a,x,z) then
+                    return false,"plant_out_of_reach"
+                end
+            end
             if not identifier(prefab) or not FERTILIZERS[prefab] then return false,"invalid_fertilizer" end
             local found=a.components.inventory:FindItems(function(i)
                 return i:IsValid() and i.prefab==prefab and i.components.fertilizer~=nil
@@ -825,6 +838,13 @@ function M.new(G,E)
         elseif op=="work" then
             local row=valid_guid(args.target_guid) and A.work_target(a,args.target_guid)
             if not row or row.work~=args.work then return false,"work_target_unavailable" end
+            if args.nursery and row.work=="DIG" then
+                local home=a._jev_companion_places and a._jev_companion_places.home
+                if not row.wild_ready or not home or (row.x-home.x)^2+(row.z-home.z)^2<=144
+                    or G.TheWorld.state.isnight or not Nursery.reachable(G,E,a,row.x,row.z) then
+                    return false,"unsafe_nursery_dig"
+                end
+            end
             local tool=a.components.inventory:GetEquippedItem(G.EQUIPSLOTS.HANDS)
             if not tool or not healthy(tool) or not supports_work(tool,row.work) then return false,"equipped_tool_required" end
             q.work_target=G.Ents[row.guid];q.work_before=row.remaining
@@ -1133,7 +1153,7 @@ function M.new(G,E)
         end
         for _,e in ipairs(entities) do
             local row=A.work_target(a,e.GUID);if row then works[#works+1]=row end
-            local is_fire=FIRE_PREFABS[e.prefab] and e:IsValid() and not e:HasTag("INLIMBO") and not e:HasTag("burnt") and E.distance(a,e)<=20
+            local is_fire=FIRE_PREFABS[e.prefab] and e:IsValid() and not e:HasTag("INLIMBO") and not is_burnt(e) and E.distance(a,e)<=20
             if (is_fire or usable(a,e,20)) and (e:HasTag("structure") or products[e.prefab] or FIRE_PREFABS[e.prefab]) then
                 local x,z=position(e);structures[#structures+1]={guid=e.GUID,prefab=e.prefab,x=x,z=z}
             end

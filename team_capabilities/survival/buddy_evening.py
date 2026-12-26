@@ -7,6 +7,7 @@ from team_capabilities.perception.buddy_household import CLOSED, _valid, _threat
 from team_capabilities.camp.buddy_camp import materials
 
 LIGHTS={"torch","lantern","minerhat","lighter","molehat"}
+DUSK_NIGHT_PREP_SECONDS=20
 OFFER=re.compile(r"(?:我(?:来|会|马上|现在|等下|一会儿?)?(?:给你们?(?!取名|取个名|起名|起个名)|来送|送你|拿给|喂你)|等我(?:给|送|拿|带|喂)|等玩家(?:给|送|投喂)|wait for (?:me|player) to (?:give|bring|feed))",re.I)
 
 
@@ -271,16 +272,16 @@ def teamwork(rows):
                 action=spare_torch(row)
                 if action:
                     data["照明候选"]=action
+            elif _valid(left) and left<=DUSK_NIGHT_PREP_SECONDS:
+                data["黄昏"]="即将入夜(≤20秒)，靠近火坑添柴或备好火把防查理"
             elif dusk_window(row):
-                data["黄昏"]="秋季余光充足，可继续就近工作，按路程留足返程和点火时间，不开远线"
+                data["黄昏"]="黄昏不会刷查理，余光充足可继续就近采集/砍树/挖矿/建家；一般无需提前点燃火坑或stay_home枯坐，临夜前约20秒再添柴即可"
             elif camping:
-                data["黄昏"]="安全时顺收近物，留足照明，入夜停远行，白天继续原目标"
-            elif local and _valid(left) and left>=35:
-                data["黄昏"]="可就近做饭、收菜、补种或整理交接，天黑前回光源旁"
+                data["黄昏"]="黄昏不会刷查理，一般无需提前点火或stay_home过夜；安全时继续顺收近物，留足照明，入夜再停远行"
             elif local:
-                data["黄昏"]="留在可照明处，就地补给或检查装备"
+                data["黄昏"]="黄昏不会刷查理，一般无需提前点燃火坑或stay_home枯坐；可继续就近砍树/采集/做饭/收菜/补种/建家，临夜前约20秒再添柴（取暖/烤食按需决定）"
             else:
-                data["黄昏"]="按返程距离和光源余量决定是否顺路采集，来不及就先返程"
+                data["黄昏"]="黄昏不会刷查理，一般无需提前点火或stay_home过夜；按返程距离顺路采集或回营继续干活，临夜前约20秒再添柴"
         waiting=[(t.get("target") or {}).get("prefab") for t in (row.get("current_task_board") or {}).get("tasks") or []
                  if t.get("status") in ("ready","blocked","in_progress","scheduled") and
                  (t.get("target") or {}).get("type")=="receive_item"]

@@ -88,7 +88,7 @@ def hearth(rows):
         occupied |= any(v.get('prefab') in FIRE and v.get('status')!='missing' and _distance(home,v)<=13
                         for v in (o.get('places') or {}).get('buildings') or ())
         occupied |= any(_distance(home,v)<=13 for v in (r.get('household') or {}).get('firepits') or ())
-    late=phase=='night' or phase=='dusk' and left<=62
+    late=phase=='night' or phase=='dusk' and left<=20
     for k in near:
         r=crew[k];o=obs[k];b=o['buddy'];free=budget(r,k)
         action=fire_hint(r,k).get('候选动作')

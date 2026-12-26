@@ -3,8 +3,8 @@ from collections import Counter
 
 from team_capabilities.camp.buddy_camp import materials
 from team_capabilities.camp.buddy_camp_projects import LABS, _builder, _burnt_tree, _nearby, _projects, _site
-from team_capabilities.camp.buddy_foundation import _distance
-from team_capabilities.camp.buddy_stockpile import SOLO_STORES, solo_chests
+from team_capabilities.camp.buddy_foundation import _distance, camp_anchor, site_threat
+from team_capabilities.camp.buddy_stockpile import SOLO_STORES, NURSERY_STORES, solo_chests
 from team_capabilities.camp.buddy_warehouse import BATCH
 from team_capabilities.camp.buddy_production_shift import isolated_tree
 from team_capabilities.expedition.buddy_gold19 import idle, science_safe
@@ -22,7 +22,7 @@ def stage(row):
     """Only this world's camp counts. Absence from a scan is not evidence of loss."""
     o = row["observation"]
     h = row.get("household") or {}
-    home = (o.get("places") or {}).get("home") or row.get("camp_portal")
+    home = camp_anchor(o, h, row.get("camp_portal"))
     if (not home or not is_wendy_host(row,SLOT) or set(h.get("members") or {}) != {SLOT}
             or not h.get("world_id") or h["world_id"] != (o.get("world") or {}).get("world_id")):
         return
@@ -91,6 +91,93 @@ def _spear(row, lab, bag, free, caps, *, can_travel):
 
 # Tools, food, weapons and character items never enter the deposit allowlist.
 PACK = Counter(log=4, cutgrass=8, twigs=8, flint=3, rocks=3, goldnugget=1)
+
+# Priority keep-set for home ground stashing: decide what is needed RIGHT NOW,
+# and allow ANY other item (vanilla or modded, gear, extra lights, surplus food) to be placed on camp ground.
+_SOUL_ITEMS = frozenset({"abigail_flower", "lucy", "bernie_inactive", "bernie_active", "willow_lighter"})
+_LIGHT_PREFABS = frozenset({"torch", "lantern", "minerhat", "lighter", "molehat"})
+_GEAR_PREFABS = frozenset({
+    "shovel", "hammer", "pitchfork", "razor", "bugnet", "fishingrod", "trap",
+    "armorgrass", "armorwood", "footballhat", "spear", "hambat", "spear_wathgrithr",
+    "wathgrithrhat", "axe", "pickaxe", "goldenaxe", "goldenpickaxe",
+}) | _LIGHT_PREFABS
+_CORE_BASICS = frozenset({"log", "cutgrass", "twigs", "flint", "rocks", "boards", "cutstone", "charcoal", "rope"})
+
+
+def _stash_at_home(row, home, bag, free, caps, denied, needed=None):
+    """At home with a full pack, keep only high-priority active items and drop any other unneeded stack."""
+    o = row["observation"]
+    b = o["buddy"]
+    if (not home or _distance(b.get("position"), home) > 8
+            or "drop_item" in denied or "drop_item_stack" in denied
+            or not ({"drop_item_stack", "drop_item"} & caps)):
+        return None
+    slots = b.get("free_slots")
+    if slots is None:
+        slots = max(0, 15 - max(len(bag), len(b.get("items") or ())))
+    if slots > 1:
+        return None
+    me = (row.get("household") or {}).get("members", {}).get(SLOT) or {}
+    reserved = _counts(me.get("reserved"))
+    need = Counter(needed or {})
+    blocked = set(row.get("unsafe_products") or ()) | _SOUL_ITEMS
+    use_stack = "drop_item_stack" in caps
+
+    equipped_prefabs = {e.get("prefab") for e in (o.get("equipment") or ()) if e.get("equipped")}
+    lights = [e for e in (o.get("equipment") or ()) if e.get("usable") and e.get("prefab") in _LIGHT_PREFABS]
+    total_lights = max(len(lights), sum(bag[p] for p in _LIGHT_PREFABS))
+    food_prefabs = {f.get("prefab") for f in (o.get("foods") or ()) if f.get("prefab") and not f.get("container_guid")}
+    # Keep at most 1 best safe food stack only if currently hungry (<70%).
+    keep_food = None
+    if b.get("hunger_max", 0) > 0 and b.get("hunger", 0) < 0.70 * b["hunger_max"]:
+        edible = [f for f in (o.get("foods") or ()) if f.get("prefab") and bag[f["prefab"]] > 0
+                  and not f.get("container_guid") and (f.get("hunger_delta") or 0) > 0
+                  and (f.get("health_delta") or 0) >= 0 and (f.get("sanity_delta") or 0) >= 0]
+        if edible:
+            keep_food = max(edible, key=lambda f: f.get("hunger_delta", 0))["prefab"]
+
+    # Determine which primary work tools are actively needed right now.
+    active_tools = set()
+    if need["rocks"] or need["goldnugget"] or need["flint"]:
+        active_tools.update(("pickaxe", "goldenpickaxe"))
+    if need["log"] or need["charcoal"]:
+        active_tools.update(("axe", "goldenaxe"))
+
+    candidates = []  # (priority_rank, prefab, whole_stack) — lower rank dropped first
+    for p, qty in bag.items():
+        if qty <= 0 or p in blocked or reserved[p] or need[p]:
+            continue
+        if p in _CORE_BASICS:
+            continue
+        if p in _LIGHT_PREFABS:
+            # Keep 1 active light source; any spare/extra light can be placed at camp.
+            if total_lights >= 2 and p not in equipped_prefabs:
+                candidates.append((1, p, False))
+            continue
+        if p in _GEAR_PREFABS:
+            if p in active_tools and qty <= 1:
+                continue
+            if p in equipped_prefabs and qty <= 1:
+                continue
+            # Drop 1 if duplicate active/equipped gear, or drop unused gear on camp ground.
+            candidates.append((1, p, False))
+            continue
+        if p in food_prefabs or "seeds" in p or p in ("berries", "berries_juicy", "carrot", "froglegs", "meat", "smallmeat", "monstermeat"):
+            if p == keep_food:
+                continue
+            if not site_threat(o):
+                candidates.append((2, p, True))
+            continue
+        # Anything else (materials, gems, trinkets, boss loot, mod items, etc.) -> lowest priority to carry!
+        candidates.append((0, p, True))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    _, prefab, whole = candidates[0]
+    if use_stack:
+        return dict(type="drop_item_stack", prefab=prefab, whole_stack=True) if whole else dict(type="drop_item_stack", prefab=prefab, count=1)
+    return dict(type="drop_item", prefab=prefab, count=int(bag[prefab]) if whole else 1)
 
 
 def _storage_budget(o,existing,bag,free,blocked):
@@ -165,7 +252,8 @@ def _store(row,home,lab,existing,bag,free,caps,shift,denied,*,can_travel):
         job=_deposit(boxes,surplus)
         if job:
             return job
-        expand=(surplus and 0<len(boxes)==field.get("solo_bin_count")
+        expand=((surplus or any(free[p] and p not in blocked for p in NURSERY_STORES))
+                and 0<len(boxes)==field.get("solo_bin_count")
                 and all(c.get("free_slots")==0 for c in boxes))
         if not expand:
             return
@@ -261,15 +349,15 @@ def _snack(row,denied,home):
             return step
 
 
-def reserves_turn(row, denied, shift):
+def reserves_turn(row, denied, shift, nursery=None):
     """Avoid sending a loaded host mining when a meal or storage job is ready."""
     phase = stage(row)
     if phase=="build":
         return True
-    return bool(propose(row,denied,None,shift,None,False))
+    return bool(propose(row,denied,None,shift,None,False,nursery))
 
 
-def propose(row, denied, quarry, shift, now, allow_fire):
+def propose(row, denied, quarry, shift, now, allow_fire, nursery=None):
     """One observed step. Safety, player input and an active board always win."""
     from team_capabilities.survival.buddy_ration20 import _idle
     o = row["observation"]
@@ -279,7 +367,7 @@ def propose(row, denied, quarry, shift, now, allow_fire):
             or not _idle(row,SLOT,(o.get("world") or {}).get("world_id"))):
         return
     phase = stage(row)
-    home = (o.get("places") or {}).get("home") or row.get("camp_portal")
+    home = camp_anchor(o, h, row.get("camp_portal"))
     if phase=="meals":
         meal = idle_meal(row,SLOT,denied)
         if meal:return meal
@@ -291,7 +379,8 @@ def propose(row, denied, quarry, shift, now, allow_fire):
                   and light(o) and o["world"].get("phase")=="day"
                   and o["world"]["seconds_until_next_phase"]>=60)
     local_work = _camp_window(o,home)
-    if not can_travel and not local_work:
+    night_work=(nursery is not None and o["world"].get("phase")=="night" and by_fire(o))
+    if not can_travel and not local_work and not night_work and not (nursery and light(o)):
         return
     b = o["buddy"]
     bag = _counts(b.get("inventory"))
@@ -307,11 +396,31 @@ def propose(row, denied, quarry, shift, now, allow_fire):
     existing = {s.get("prefab") for s in sites}
     projects = [(name,r) for name,r in _projects(o,existing,set()) if name in ("firepit","cookpot")]
     lab = next((s for s in sites if s.get("prefab") in LABS and s.get("status")=="observed" and s.get("id")),None)
+    any_lab = lab or next((s for s in sites if s.get("prefab") in LABS and s.get("status")=="unconfirmed" and s.get("id")),None)
     recipes = o.get("recipes") or {}
+    if not (o.get("places") or {}).get("home") and any_lab and "home" in caps:
+        if lab and _distance(b.get("position"), lab) <= 8:
+            if lab.get("arrived") and _distance(b.get("position"), lab) <= 3:
+                return dict(type="set_home", anchor_id=lab["id"])
+            if "visit_building" in caps and "move" in caps and light(o) and b["hunger"] > .5 * b["hunger_max"]:
+                return dict(type="visit_building", building_id=lab["id"])
+        elif can_travel and _distance(b.get("position"), any_lab) > 8:
+            if "visit_building" in caps and "move" in caps:
+                return dict(type="visit_building", building_id=any_lab["id"])
+            if "move_to" in caps and "move" in caps:
+                return dict(type="move_to", x=any_lab["x"], z=any_lab["z"], arrival_radius=4)
+    if nursery:
+        nursery.offer=None
+        if not can_travel and not local_work:
+            nursery.offer=nursery.job(row,home,bag,free,caps,denied,existing)
+            return nursery.offer
     if LABS & existing or (recipes.get("spear") or {}).get("known"):
         defense = _spear(row,lab,bag,free,caps,can_travel=can_travel)
         if defense:return defense
     if not phase:return
+    if nursery:
+        nursery.offer=nursery.job(row,home,bag,free,caps,denied,existing)
+        if nursery.offer and phase!="build":return nursery.offer
     storage = _store(row,home,lab,existing,bag,free,caps,shift,denied,can_travel=can_travel)
     if phase!="build" or quarry is None:
         return storage
@@ -322,6 +431,10 @@ def propose(row, denied, quarry, shift, now, allow_fire):
         build = _builder(row,home,lab,projects,free,existing)
         if build and (build["type"]!="structure" or {"craft","place"} <= caps):
             return build
+    # A short stop for wild plants may fill an otherwise idle leg. Never
+    # detour for it at the expense of a known source of missing stone.
+    dig = nursery.offer if nursery and nursery.offer and nursery.offer.get("dig_guid") else None
+    if nursery and nursery.offer and not dig:return nursery.offer
     if storage:
         return storage
     if not missing or any(not materials(r,recipes,free) for _,r in projects):
@@ -330,7 +443,29 @@ def propose(row, denied, quarry, shift, now, allow_fire):
         if free["rocks"]>=3 and any(i["prefab"]=="cutstone" and free["cutstone"]<i["count"] for i in bill):
             part = _tool(row,"cutstone",free,caps)
             if part:return part
-    if (not can_travel or not {"collect","inventory"} <= caps or b.get("free_slots")==0
+    # At home near science, pre-cut stone for the first cookpot when pack is tight (<=2 free slots)
+    # or when charcoal isn't actively being burned right now.
+    slots_now = b.get("free_slots")
+    if slots_now is None:
+        slots_now = max(0, 15 - max(len(bag), len(b.get("items") or ())))
+    if (can_travel and lab and _distance(b.get("position"), home) <= 8
+            and any(name == "cookpot" for name, _ in projects)
+            and free["rocks"] >= 9 and free["cutstone"] < 3
+            and (slots_now <= 2 or not missing["charcoal"] or not allow_fire)
+            and (bag["cutstone"] > 0 or slots_now > 0)):
+        part = _tool(row, "cutstone", free, caps)
+        if part:
+            return part
+    # Unblock full-pack deadlock at home (no chest yet or all chests full) by stashing excess stacks on camp ground.
+    stash_need = Counter(missing)
+    for item in bill:
+        stash_need[item["prefab"]] += item.get("count", 0)
+    stash = _stash_at_home(row, home, bag, free, caps, denied, needed=stash_need)
+    if stash:
+        return stash
+    if not can_travel:
+        return dig
+    if (not {"collect","inventory"} <= caps or b.get("free_slots")==0
             or max(len(bag),len(b.get("items") or ()))>=15):
         return
     blocked = set(row.get("unsafe_products") or ()) | set(o.get("_team_claimed_products") or ())
@@ -343,11 +478,17 @@ def propose(row, denied, quarry, shift, now, allow_fire):
             # Native charcoal jobs retreat from fire and wait for the burnt tree.
             return dict(type="inventory",prefab="charcoal",count=bag["charcoal"]+1,allow_search=False)
         if fire and not shift.skip(SLOT,row,"charcoal"):
+            has_axe = any(t.get("usable") and "CHOP" in (t.get("tools") or ()) for t in o.get("equipment") or ())
+            if not has_axe and (not missing["rocks"] or any(t.get("status") == "ignitable" for t in (o.get("camp_work") or {}).get("trees") or ())):
+                axe_job = _tool(row, "axe", free, caps)
+                if axe_job:
+                    return axe_job
             tree = isolated_tree(row,solo=True)
             if tree:return tree
     if missing["rocks"] and not shift.skip(SLOT,row,"rocks"):
         mine = quarry.offer({SLOT:row},set(),{SLOT:denied},SLOT,stone_gap=missing["rocks"])
-        if mine:return mine
+        if mine and not (dig and mine.get("allow_search")):return mine
+    if dig:return dig
     for product in ("twigs","log","charcoal"):
         if not missing[product] or product in blocked or shift.skip(SLOT,row,product):
             continue

@@ -1,5 +1,6 @@
 local M={}
 local Actions=require("jev_companion_actions")
+local Nursery=require("jev_nursery")
 local Duel=require("jev_tallbird_duel")
 local Perception=require("jev_companion_perception")
 local Storage=require("jev_companion_storage")
@@ -968,16 +969,20 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             end
         end
         -- Stay near a healthy sister against a single prey species, even
-        -- in groups. Pull back if Wendy is exposed or other hostiles join.
-        if managed_wendy(r,a) and #threats>=1 and quarry[threats[1].prefab] then
+        -- in groups (or a lone tallbird while Abigail holds aggro). Pull back if Wendy is exposed or other hostiles join.
+        if managed_wendy(r,a) and #threats>=1 then
             local bond=a.components.ghostlybond
             local pet=bond and bond.summoned and bond.ghost
             if can_hunt(a,pet) then
-                for _,h in ipairs(threats) do
-                    if h.prefab~=threats[1].prefab or h.targeting_buddy
-                        or (h.x-x)^2+(h.z-z)^2<9 then return threats end
+                if quarry[threats[1].prefab] then
+                    for _,h in ipairs(threats) do
+                        if h.prefab~=threats[1].prefab or h.targeting_buddy
+                            or (h.x-x)^2+(h.z-z)^2<9 then return threats end
+                    end
+                    return {}
+                elseif #threats==1 and threats[1].prefab=="tallbird" and not threats[1].targeting_buddy then
+                    return {}
                 end
-                return {}
             end
         end
         return threats
@@ -1084,7 +1089,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         while #selected>48 do table.remove(selected) end
         local temp=c.temperature and c.temperature.GetCurrent and round(c.temperature:GetCurrent()) or nil
         if not is_self and not E.dead(a) and ((temp and temp<20) or a._jev_cooking_fire
-                or (c.hunger and c.hunger.max and c.hunger.current<=.3*c.hunger.max)) then
+                or (c.hunger and c.hunger.max and c.hunger.current<.85*c.hunger.max)) then
             native.fire_scan(a,entities,math.min(E.scan_radius or 20,15))
         end
         state.buddy={guid=a.GUID,prefab=a.prefab,position={x=round(x),z=round(z)},inventory=counts,items=items,
@@ -1175,6 +1180,9 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         state.capabilities[#state.capabilities+1]="dry_meat"
         if c.combat then state.capabilities[#state.capabilities+1]="combat" end
         for name,value in pairs(storage.snapshot(a,entities,r)) do state[name]=value end
+        if hosted and state.farm and state.farm.solo_storage then
+            state.farm.nursery=Nursery.scan(G,E,a,state,entities)
+        end
         for _,name in ipairs((hosted or is_self) and {"storage","give_buddy","drop_item"} or {"storage","give_owner","give_buddy","drop_item"}) do state.capabilities[#state.capabilities+1]=name end
         if not is_self and c.trader then state.capabilities[#state.capabilities+1]="receive_item" end
         state.capabilities[#state.capabilities+1]="equip";state.capabilities[#state.capabilities+1]="unequip";state.capabilities[#state.capabilities+1]="work"

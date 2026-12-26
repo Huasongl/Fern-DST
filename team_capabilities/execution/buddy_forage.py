@@ -15,7 +15,7 @@ from team_capabilities.runtime.buddy_roles import Router
 from team_capabilities.food.buddy_fields import field_plan
 from team_capabilities.expedition.buddy_ponds import PondDispatch, TITLES as POND_TITLES
 from team_capabilities.combat.buddy_hunts import field_food, guard_short, optional_watch, sister_window
-from team_capabilities.camp.buddy_camp_dispatch import CampDispatch, camp_constraint, duplicate_build, on_duty, needs_rescue, expedition_view
+from team_capabilities.camp.buddy_camp_dispatch import CAMP_PREFIX, CampDispatch, camp_constraint, duplicate_build, on_duty, needs_rescue, expedition_view
 from team_capabilities.perception.buddy_goal_memory import GoalJournal, prepare as prepare_goal, spends_reserve
 from team_capabilities.execution.team_orders import FIELD_TITLES
 import time
@@ -456,6 +456,19 @@ class Forager:
         ]
         carried_snack = choose(o, live, False, self.search_count, allow_forage=False) if self.hungry and ratio < EAT_STOP else None
         done_eating = ratio >= EAT_STOP or (ratio >= FORAGE_STOP and not carried_snack)
+        # A hungry host can eat on the job. Once above the work threshold,
+        # don't keep replacing a live supply run with new food searches.
+        if self.hungry and START < ratio < FORAGE_STOP and not carried_snack:
+            from team_capabilities.runtime.buddy_config import is_wendy_host
+            if (is_wendy_host(row,self.slot)
+                    and set((row.get("household") or {}).get("members") or {})=={self.slot}):
+                for task in live:
+                    if task.get("status") not in BUSY:continue
+                    target=task.get("target") or {}
+                    if ((target.get("type")=="inventory" and target.get("prefab") in ("rocks","goldnugget","charcoal"))
+                            or (target.get("type")=="move_to" and task.get("id","").startswith(CAMP_PREFIX))):
+                        done_eating=True
+                        break
         if self.search_day!=world.get('day') or done_eating:
             self.last_food_search=None
             self.search_day=world.get('day')
@@ -1011,11 +1024,6 @@ class Forager:
         if (title=="备火把材料" and target.get("allow_search") and b.get("prefab")=="wathgrithr"
                 and phase=="day" and light(o) and (world.get("seconds_until_next_phase") or 0)>=65):
             task.update(search_budget_distance=24,search_budget_seconds=10)
-        patch = {
-            "goal": control.get("goal") or board.get("goal") or "自主生存",
-            "tasks": [task],
-            "cancel_task_ids": own,
-        }
         # Never evict active work. Failed/expired unreferenced local tasks
         # can otherwise retain a focus slot after a death or a rebind.
         deps={d for t in all_tasks for d in t.get("depends_on") or []}
@@ -1023,6 +1031,36 @@ class Forager:
             if (t["id"] not in deps and t["id"] not in own and t["id"].startswith(PREFIX)
                     and t.get("status") in {"failed","expired"}):
                 own.append(t["id"])
+        patch_tasks = [task]
+        # Respect MAX_FOCUS_TASKS (2): if existing non-cancelled tasks already hold >=2
+        # focus slots, demote the lowest-priority excess focused task(s) so emergency
+        # local foraging/lighting patches are never rejected by board_contract.
+        kept_focused = [
+            t for t in all_tasks
+            if t["id"] not in own and t.get("focus") and t.get("status") != "done"
+        ]
+        if len(kept_focused) >= 2:
+            keep_fields = (
+                "id", "title", "priority", "target", "depends_on", "action_hints", "reason",
+                "at", "start_at", "end_at", "deadline", "duration_seconds",
+                "search_budget_distance", "search_budget_seconds",
+            )
+            order = sorted(
+                kept_focused,
+                key=lambda t: (
+                    1 if (t.get("target") or {}).get("type") in PROTECTED else 0,
+                    -(t.get("priority") if isinstance(t.get("priority"), int) else 3),
+                ),
+            )
+            for demote in order[: len(kept_focused) - 1]:
+                cleaned = {k: demote[k] for k in keep_fields if k in demote and demote[k] is not None}
+                cleaned["focus"] = False
+                patch_tasks.append(cleaned)
+        patch = {
+            "goal": control.get("goal") or board.get("goal") or "自主生存",
+            "tasks": patch_tasks,
+            "cancel_task_ids": own,
+        }
         # Validate against exactly the same capability, dependency, and slot checks as MCP.
         validate_plan(patch, row)
         return patch
@@ -1662,14 +1700,21 @@ def expedition_orders(client,rows,external,restricted,busy):
             if source is client.salvage:
                 # Track deaths even if no actor can leave camp this tick.
                 targets=source.update(views,excluded)
+                for slot,r in rows.items():
+                    has_pick_drop=source.has_recoverable(slot,("pickaxe","goldenpickaxe")) is True
+                    r["_salvage_pickaxe"]=has_pick_drop
+                    if slot in views and views[slot] is not r:
+                        views[slot]["_salvage_pickaxe"]=has_pick_drop
             else:
                 if not team_world(r.get("observation") or {} for r in rows.values()):
                     continue
                 if solo:
                     from team_capabilities.expedition.buddy_quarry import LABEL
                     from team_capabilities.camp.solo_kitchen import reserves_turn
+                    nursery=getattr(getattr(client,"camp",None),"nursery",None)
+                    if nursery:nursery.observe(rows["buddy1"]["observation"])
                     if getattr(client,"camp",None) and reserves_turn(
-                            rows["buddy1"],restricted.get("buddy1",()),client.camp.projects.shift):
+                            rows["buddy1"],restricted.get("buddy1",()),client.camp.projects.shift,nursery):
                         # Remember ore even when the builder is busy. Its next trip
                         # must not displace a ready meal at the camp.
                         client.quarries["buddy1"].offer(views,{"buddy1"},restricted,"buddy1")

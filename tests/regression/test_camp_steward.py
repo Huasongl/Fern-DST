@@ -207,7 +207,7 @@ class StewardTest(unittest.TestCase):
         self.assertFalse(self.orders())
 
     def test_refuel_takes_precedence(self):
-        self.o["world"].update(phase="dusk",seconds_until_next_phase=30)
+        self.o["world"].update(phase="dusk",seconds_until_next_phase=15)
         self.b["inventory"].update(log=3)
         self.o["places"]["buildings"] = [dict(id="building:42",prefab="firepit",
                                                 arrived=True,status="observed",x=2,z=0)]

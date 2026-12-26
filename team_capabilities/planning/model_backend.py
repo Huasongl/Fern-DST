@@ -16,6 +16,7 @@ from team_capabilities.runtime.buddy_config import (
 BASE = PROJECT_ROOT
 PROFILE = BASE / "偏好.txt"
 DEFAULT = "我是玩家的队友，语气轻松，偶尔开玩笑。白天主动分工，黄昏尽量会合。危险时先撤退。"
+SPEECH_RULE = "reply 只说角色在游戏里会说的话。别播报收到指令、切换待命、任务调整或修复格式的过程，别提字段、参数和内部错误。"
 RULE = """你是玩家的饥荒队友，名字以游戏中当前伙伴名为准。仅按游戏协议返回 JSON，reply 用简短自然的中文。
 只控制伙伴。用朋友一起玩时的口吻，俏皮但不刻意卖萌。少报流水账，有新发现时才说；同样的话不要重复。每人每次只说一句，尽量不超过十八个字。紧急提醒先说，别念坐标和任务编号。语音消息来自玩家的一次临时派活，只在游戏内处理。理解不清时询问，危险时先保命。日常聊天只回复，任务优先配合，不抢玩家的活。没有实际观察就不说已经完成。
 不主动点燃树木、拆家、攻击中立生物或动玩家容器。仅小克可按种植计划中的种子交接原样存取自己的种子箱，禁止其他存取。没有材料时说明缺什么。
@@ -45,6 +46,51 @@ def line_of(plan, members=None, cfg=None):
             name=names.get(slot, slot)
             parts.append(name+"说，"+line if len(jobs)>1 or slot!="buddy1" else line)
     return "。".join(parts)
+_OPENAI_TARGET_SYNONYMS = {
+    "use_existing_torch": ("equip", {"prefab": "torch"}),
+    "equip_torch": ("equip", {"prefab": "torch"}),
+    "hold_torch": ("equip", {"prefab": "torch"}),
+    "light_torch": ("equip", {"prefab": "torch"}),
+    "use_existing_pickaxe": ("equip", {"prefab": "pickaxe"}),
+    "equip_pickaxe": ("equip", {"prefab": "pickaxe"}),
+    "use_existing_axe": ("equip", {"prefab": "axe"}),
+    "equip_axe": ("equip", {"prefab": "axe"}),
+}
+
+
+def _normalize_openai_plan(parsed):
+    """Repair common benign JSON slips from OpenAI/DeepSeek models before contract validation."""
+    if not isinstance(parsed, dict):
+        return parsed
+    assignments = parsed.get("assignments")
+    plans = list(assignments.values()) if isinstance(assignments, dict) else [parsed]
+    for plan in plans:
+        if not isinstance(plan, dict):
+            continue
+        tasks = plan.get("tasks")
+        if not isinstance(tasks, list):
+            continue
+        focused = []
+        for idx, task in enumerate(tasks):
+            if not isinstance(task, dict):
+                continue
+            target = task.get("target") if isinstance(task.get("target"), dict) else task
+            ttype = target.get("type")
+            if isinstance(ttype, str) and ttype in _OPENAI_TARGET_SYNONYMS:
+                new_type, defaults = _OPENAI_TARGET_SYNONYMS[ttype]
+                target["type"] = new_type
+                for k, v in defaults.items():
+                    target.setdefault(k, v)
+            if task.get("focus") is True:
+                prio = task.get("priority") if isinstance(task.get("priority"), int) else 3
+                focused.append((prio, idx, task))
+        if len(focused) > 2:
+            focused.sort(key=lambda item: (item[0], item[1]))
+            for _, _, extra in focused[2:]:
+                extra["focus"] = False
+    return parsed
+
+
 def _invoke_openai_api(prompt, spec, cancel):
     from mcp_agent.planning_core import DEFAULT_API_URL, DEFAULT_MODEL
     if cancel is not None and cancel.is_set():
@@ -311,12 +357,19 @@ def backend_class(api):
                 example = {i: {"reply": "一句话", "tasks": [{"id": "step1", "type": "stay"}]} for i in self.local.slots}
                 full = (
                     prompt
+                    + "\nSTRICT target.type allowlist (NEVER invent target types like use_existing_torch; use equip {prefab:'torch'} instead): "
+                    + "inventory, eat, hunger_ratio, heal, health_ratio, structure, equip, unequip, move_to, explore, "
+                    + "visit_building, set_home, return_home, stay_home, refuel, thermal_comfort, cook_meal, ignite_tree, "
+                    + "attack, defend_owner, farm_plot, pond_fish, deploy, fertilize, dry_meat, give_owner, give_buddy, "
+                    + "drop_item, drop_item_stack, deposit, withdraw, inspect_storage, receive_item, follow, stay, return_owner, "
+                    + "use_inventory_item, ignite_ground_item, deploy_structure_item, give_entity, kite_to_landmark, sleep_in_tent."
+                    + "\nAt most 2 tasks per buddy may set focus:true."
                     + "\nExact JSON shape and keys for this turn: "
                     + json.dumps({"assignments": example}, ensure_ascii=False)
                     + "\nReturn ONLY valid JSON covering the requested buddy IDs."
                 )
                 text, _ = _invoke_openai_api(full, spec, cancel)
-                parsed = api.extract_json_object(text)
+                parsed = _normalize_openai_plan(api.extract_json_object(text))
                 return parsed, json.dumps(parsed, ensure_ascii=False)
             delegate = self._get_delegate(spec, slot_role)
             if not persistent:
@@ -370,12 +423,13 @@ def backend_class(api):
                             advice[slot].pop(label, None)
             from team_capabilities.execution.buddy_autonomy import team_facts
             data = {
-                "分工原则": "你决定目标和时机，本地继续执行。建议仅供参考，紧急先自救。按实际持料者安排施工，缺肉时留给米妮。夜间待命设置截止，天亮续工。",
+                "分工原则": "你决定目标和时机，本地继续执行。建议仅供参考，紧急先自救。按实际持料者安排施工，缺肉时留给米妮。黄昏不会刷查理，通常可继续干活，临夜(约20秒)再添柴过夜；夜间待命设天亮截止。",
                 "队伍现场": team_facts(context.get("members") or {}),
                 "本轮生存建议": advice,
                 "队友交流": table.read(context["request_ids"]),
                 "本轮分配": context["request_ids"],
                 "名单": names,
+                "台词要求": SPEECH_RULE,
                 "最近台词": tail(self.local.path),
             }
             if not compact_resume:
@@ -421,7 +475,8 @@ def backend_class(api):
                     f"Your previous JSON plan failed semantic validation: {last_err}\n"
                     f"Return ONLY JSON with assignments as an object keyed by {json.dumps(sub_ctx['request_ids'])}. "
                     "No lists, extra members or empty assignments. Match the schema. "
-                    "Use type:'inventory' with prefab + count (1..100) + optional recipe_id for crafting/gathering."
+                    "Use type:'inventory' with prefab + count (1..100) + optional recipe_id for crafting/gathering.\n"
+                    f"{SPEECH_RULE}"
                 )
                 import time as _time
                 t0 = _time.monotonic()

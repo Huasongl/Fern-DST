@@ -2,7 +2,7 @@
 from collections import Counter
 from math import isfinite
 
-from team_capabilities.camp.buddy_foundation import _distance
+from team_capabilities.camp.buddy_foundation import _distance, camp_anchor, site_threat
 from team_capabilities.perception.buddy_household import _counts, _valid, planning_sites
 
 
@@ -198,7 +198,7 @@ def isolated_tree(row, *, solo=False):
     """Only an engine-approved solitary tree away from camp, with a usable exit kit."""
     o = row["observation"]
     b,w = o["buddy"],o["world"]
-    home = (o.get("places") or {}).get("home")
+    home = camp_anchor(o, row.get("household"), row.get("camp_portal"))
     pos = b.get("position")
     back = _distance(pos,home)
     camp = o.get("camp_work") or {}
@@ -211,7 +211,7 @@ def isolated_tree(row, *, solo=False):
             or w.get("phase")!="day" or w.get("season")!="autumn"
             or (w.get("seconds_until_next_phase") or 0)<90+back/3
             or w.get("israining") or w.get("issnowing") or o.get("escape")
-            or (o.get("perception") or {}).get("hazards") or o.get("enemies")
+            or (o.get("perception") or {}).get("hazards") or site_threat(o)
             or not camp.get("available") or camp.get("charcoal_scan_radius")!=8
             or not {"ignite_tree","work","equip","collect"} <= set(o.get("capabilities") or ())
             or not any(i.get("prefab")=="torch" and _valid(i.get("fuel_percent"))
@@ -225,7 +225,8 @@ def isolated_tree(row, *, solo=False):
         return
     for t in trees:
         d = _distance(pos,t)
-        if (t.get("status")!="ignitable" or t.get("unsafe_reason") or t.get("prefab")!="evergreen"
+        if (t.get("status")!="ignitable" or t.get("unsafe_reason")
+                or t.get("prefab") not in ("evergreen", "evergreen_sparse", "deciduoustree")
                 or type(t.get("guid")) is not int or t["guid"]<=0
                 or t["guid"] in (o.get("_team_claimed_guids") or ())
                 or not 4 <= d <= 12 or not _valid(t.get("distance")) or abs(d-t["distance"])>1

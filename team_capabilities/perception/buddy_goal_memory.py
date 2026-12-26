@@ -204,6 +204,7 @@ class ScienceMemory:
         self.since = self.saved_at = 0
         self.state = {}
         self.personal = {}
+        self.mining_plans = {}
         self.assigned_at = None
 
     def start(self, rows, now):
@@ -240,7 +241,17 @@ class ScienceMemory:
                         if (isinstance(item, dict) and item.get("identity") == self.identities[slot]
                                 and isinstance(item.get("product"),str) and item["product"] in STACK):
                             self.personal.setdefault(slot, dict(identity=self.identities[slot], product=item["product"]))
+                if isinstance(old.get("mining_plans"), dict):
+                    for slot in SLOTS:
+                        mp = old["mining_plans"].get(slot)
+                        if (isinstance(mp, dict) and mp.get("identity") == self.identities[slot]
+                                and mp.get("prefab") in ("rocks", "goldnugget")):
+                            self.mining_plans.setdefault(
+                                slot,
+                                dict(identity=self.identities[slot], prefab=mp["prefab"], set_at=self.clock),
+                            )
         self._collecting(rows)
+        self._mining_resume(rows)
         if self.owner:
             r = rows[self.owner]
             if (self.identities[self.owner] != self.identity or (r["observation"].get("buddy") or {}).get("dead")
@@ -283,6 +294,50 @@ class ScienceMemory:
                 continue
             self.personal[k] = item
             r["_resume_product"] = p
+
+    def record_mining(self, slot, prefab, now=None):
+        """Persist long-term construction mining intent across meal/avoidance interruptions."""
+        if slot not in SLOTS or prefab not in ("rocks", "goldnugget"):
+            return
+        ident = (getattr(self, "identities", None) or {}).get(slot)
+        clock = getattr(self, "clock", None)
+        if not _valid(clock):
+            clock = now if _valid(now) else 0
+        self.mining_plans[slot] = dict(identity=ident, prefab=prefab, set_at=clock)
+
+    def clear_mining(self, slot):
+        self.mining_plans.pop(slot, None)
+
+    def _mining_resume(self, rows):
+        """Keep long-term mining intent alive through eating and temporary danger avoidance."""
+        for k, r in rows.items():
+            r.pop("_resume_mining", None)
+            b = (r.get("observation") or {}).get("buddy") or {}
+            plan = self.mining_plans.get(k)
+            if (b.get("dead") or (r.get("interaction") or {}).get("instruction")
+                    or not survival_goal(r) or not b.get("guid") or not r.get("intent_version")):
+                self.mining_plans.pop(k, None)
+                continue
+            ident = self.identities.get(k)
+            for task in _tasks(r):
+                target = task.get("target") or {}
+                p = target.get("prefab")
+                if (task.get("status") not in FINISHED and target.get("type") == "inventory"
+                        and p in ("rocks", "goldnugget")
+                        and task.get("title") in ("营地建设", "一本建设", "矿区连采", "首金协作")):
+                    plan = dict(identity=ident, prefab=p, set_at=self.clock)
+                    self.mining_plans[k] = plan
+                    break
+            if not plan:
+                continue
+            if plan.get("identity") and plan["identity"] != ident:
+                self.mining_plans.pop(k, None)
+                continue
+            set_at = plan.get("set_at")
+            if _valid(set_at) and _valid(self.clock) and self.clock - set_at > 480:
+                self.mining_plans.pop(k, None)
+                continue
+            r["_resume_mining"] = plan["prefab"]
 
     def record(self, rows, science, orders, now):
         hh = next((r["household"] for r in rows.values() if r.get("household")), {})
@@ -331,6 +386,7 @@ class ScienceMemory:
                           owner=self.owner, identity=self.identity, active=sorted(active), proposed=proposals,
                           blocked={} if built else dict(science.reasons), stalled=overdue,
                           personal=dict(self.personal),
+                          mining_plans=dict(self.mining_plans),
                           held={k:r["_lab_hold"] for k,r in rows.items() if r.get("_lab_hold")})
         if not built:
             brief = dict(建造者=builder, 持齐者=carriers, 待补=gap, 补石负责人=self.owner, 状态=stage, 长时无进展=overdue)

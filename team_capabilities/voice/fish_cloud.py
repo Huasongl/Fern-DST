@@ -47,19 +47,23 @@ async def stream(text,voice,accept,credentials=None,transcript=None):
         n=0
         async for raw in ws:
             evt=json.loads(raw)
-            t=evt['type']
+            if not isinstance(evt,dict):continue
+            t=evt.get('type')
             if t=='session.created':await ws.send(json.dumps(cfg,ensure_ascii=False))
             elif t=='session.updated':
                 prompt='请用'+tone+'朗读以下引号内的内容，保持原文，不要回应：'+json.dumps(text,ensure_ascii=False)
                 await ws.send(json.dumps({'type':'conversation.item.create','item':{'type':'message','role':'user','content':[{'type':'input_text','text':prompt}]}},ensure_ascii=False))
                 await ws.send(json.dumps({'type':'response.create'}))
             elif t=='response.audio.delta':
-                part=base64.b64decode(evt['delta'],validate=True)
-                if part: accept(part);n+=len(part)
+                delta=evt.get('delta')
+                if delta:
+                    part=base64.b64decode(delta,validate=True)
+                    if part: accept(part);n+=len(part)
             elif t=='response.audio_transcript.delta' and transcript is not None:transcript.append(evt.get('delta',''))
             elif t=='error':raise ValueError('server error')
             elif t=='response.done':
-                if evt['response'].get('status')!='completed' or not n:raise ValueError('no audio')
+                resp=evt.get('response') or {}
+                if resp.get('status')!='completed' or not n:raise ValueError('no audio')
                 return n
         raise ConnectionError
 

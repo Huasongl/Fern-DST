@@ -4,7 +4,7 @@ from team_capabilities.expedition.buddy_detour20 import loose_material
 from team_capabilities.camp.buddy_foundation import _distance
 from team_capabilities.perception.buddy_household import ACTIVE, KEEP, _counts, _valid, team_world
 from team_capabilities.camp.buddy_camp import materials
-from team_capabilities.expedition.buddy_gather import safe_window
+from team_capabilities.expedition.buddy_gather import safe_mining_window, safe_window
 from team_capabilities.camp.buddy_supply import opening_safe, needs_lab, expedition_risk, PACK_WARNING, needs_guard_pick
 
 PICK = ('pickaxe','goldenpickaxe')
@@ -36,18 +36,19 @@ def idle(row,k,dead=(),*,solo_host=False):
 
 
 def science_safe(row, *, stack_limit=14):
-    """Full health after a portal penalty can be below 45% of the original maximum."""
+    """Safe-area mining allows lower HP than combat and counts carried rations."""
     o = row['observation']
     b = o.get('buddy') or {}
     hp, base = b.get('health'), b.get('health_max')
     if not all(_valid(v) and v>0 for v in (hp,base,b.get('sanity'),b.get('hunger'),
                                             b.get('sanity_max'),b.get('hunger_max'))):
         return False
-    return safe_window(row,stack_limit=stack_limit) and not expedition_risk(o)
+    return safe_mining_window(row,stack_limit=stack_limit) and not expedition_risk(o)
 
 
 def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING):
     """Return a ranked native step, with the actual inventory count as the baseline."""
+    from team_capabilities.perception.safety import safe_pick
     o = row['observation']
     b, w = o['buddy'], o['world']
     bag = _counts(b.get('inventory'))
@@ -82,13 +83,32 @@ def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING
             return (2 if nearby else 7), dict(type='inventory',prefab=product,count=bag[product]+shortage,
                                              source_prefabs=sources,allow_search=not nearby)
         return
+    # Recover a dropped pickaxe on the ground first before crafting a replacement.
+    claimed_guids = set(o.get('_team_claimed_guids') or ())
+    for p in PICK:
+        if p in blocked or bag[p]:
+            continue
+        ground_pick = min(
+            (i for i in o.get('nearby') or ()
+             if i.get('kind') == 'pickup' and i.get('prefab') == p and i.get('product') == p
+             and i.get('guid') and i['guid'] not in claimed_guids and i.get('can_take') is not False
+             and _valid(i.get('distance')) and 0 <= i['distance'] <= 12 and safe_pick(o, i)),
+            key=lambda i: i['distance'],
+            default=None,
+        )
+        if ground_pick:
+            return 1, dict(type='inventory', prefab=p, count=bag[p]+1,
+                           allow_search=False, pickup_guid=ground_pick['guid'])
+    # If Salvage is already tracking a reachable dropped pickaxe elsewhere, let recovery run first.
+    if row.get('_salvage_pickaxe'):
+        return
     rec = (o.get('recipes') or {}).get('pickaxe') or {}
     if ('craft' not in caps or 'pickaxe' in blocked or any(bag[p] for p in PICK)
             or not rec.get('supported') or rec.get('product')!='pickaxe' or rec.get('placement')
             or not (rec.get('ingredients') or rec.get('buffered'))):
         return
     free = _counts(member.get('available')) & (bag-reserved)
-    if row['household'].get('alerts',{}).get(slot)=='先保命回血':
+    if row['household'].get('alerts',{}).get(slot) in ('先保命回血', '先解决口粮'):
         free = (bag & _counts(member.get('stock'))) - reserved - _counts(member.get('keep'))
     gap = materials(rec,o['recipes'],free)
     if not gap and rec.get('ready'):

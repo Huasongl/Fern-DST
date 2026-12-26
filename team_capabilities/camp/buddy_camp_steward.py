@@ -2,10 +2,11 @@
 from team_capabilities.camp.buddy_camp import PORTALS, ratios
 from team_capabilities.survival.buddy_evening import light, spectator
 from team_capabilities.survival.buddy_fire import idle_fire
-from team_capabilities.camp.buddy_foundation import (_distance, _point, can_work_at_cap, idle_foundation,
-                              survival_goal)
+from team_capabilities.camp.buddy_foundation import (_distance, _point, camp_anchor, can_work_at_cap,
+                              idle_foundation, survival_goal)
+from team_capabilities.expedition.buddy_gather import safe_work_health
 from team_capabilities.perception.buddy_household import ACTIVE, KEEP, _counts, _qty, _urgent
-from team_capabilities.camp.buddy_supply import expedition_risk, supply_hint
+from team_capabilities.camp.buddy_supply import expedition_risk, hunger_ready, supply_hint
 from team_capabilities.camp.buddy_warehouse import BATCH, warehouse_hint
 
 
@@ -15,12 +16,10 @@ RADIUS = 12
 
 
 def _home(row):
-    home = ((row.get("observation") or {}).get("places") or {}).get("home")
-    if _point(home):
-        return home
+    o = row.get("observation") or {}
     portal = row.get("camp_portal") or {}
-    if _point(portal) and portal.get("prefab") in PORTALS:
-        return portal
+    valid_portal = portal if (_point(portal) and portal.get("prefab") in PORTALS) else None
+    return camp_anchor(o, row.get("household"), valid_portal)
 
 
 def on_duty(row, slot):
@@ -102,7 +101,7 @@ def local_target(row, target):
     return kind in ("drop_item", "drop_item_stack")
 
 
-def _idle(row, slot, world, *, onsite=False):
+def _idle(row, slot, world, *, onsite=False, allow_safe_work=False):
     o = row.get("observation") or {}
     b = o.get("buddy") or {}
     hh = row.get("household") or {}
@@ -112,8 +111,11 @@ def _idle(row, slot, world, *, onsite=False):
         urgent = _urgent(o,b)
         if not urgent or can_work_at_cap(row, slot):
             return True
-        # Only a local construction step. Never relax the rules for trips or gifts.
         stats = ratios(o)
+        if allow_safe_work and urgent in ("先保命回血", "先解决口粮"):
+            return (safe_work_health(b) and stats.get("sanity", 0) > .35
+                    and hunger_ready(o, 0.50, min_raw=0.35, row=row))
+        # Only a local construction step. Never relax the rules for trips or gifts.
         return (onsite and slot == MANAGER and urgent == "先解决口粮"
                 and stats.get("hunger",0) >= .40 and stats.get("health",0) > .45
                 and stats.get("sanity",0) > .35 and not member.get("hunger_points")

@@ -9,6 +9,7 @@ from team_capabilities.execution.buddy_forage import (
     SLOT, Forager, expedition_orders, lit_here, local_work_in_progress, plan_camp_and_pond, review_cooldown,
 )
 from team_capabilities.expedition.buddy_ponds import PondDispatch
+from team_capabilities.observability.dialogue import internal_reply
 from team_capabilities.perception.buddy_goal_memory import GoalJournal, prepare as prepare_goal, spends_reserve
 from team_capabilities.perception.safety import danger
 from team_capabilities.runtime.buddy_config import buddy_slots, camp_manager_slots, load_config, restricted_actions_for
@@ -50,6 +51,7 @@ def with_foraging(base, *, persist_goals=False):
             from team_capabilities.broadcast.state import PresenterState
             from team_capabilities.voice.buddy_exchange import SoloRemarks
             self.remarks = SoloRemarks()
+            self.instruction_slots = set()
             self.presenter = PresenterState() if persist_goals else None
 
         def _publish_state(self,data,cfg):
@@ -100,6 +102,15 @@ def with_foraging(base, *, persist_goals=False):
             await super()._apply(members,plans)
 
         async def rpc(self, name, **kw):
+            if name == "send_planning_reply":
+                # A terminal reply can finish a player's instruction in Fern.
+                # Normal speech is independent of the already submitted board.
+                outcome = kw.get("outcome")
+                terminal = outcome == "completed" or (
+                    outcome == "blocked" and kw.get("buddy_id") in self.instruction_slots
+                )
+                if not terminal and internal_reply(kw.get("text")):
+                    return {"accepted": False, "quiet": True}
             aside = name=="send_planning_reply" and self.remarks.optional(
                 kw.get("buddy_id"),kw.get("text") or "",kw.get("outcome"))
             if aside and not self.remarks.allow(kw["text"],time.monotonic()):
@@ -108,6 +119,10 @@ def with_foraging(base, *, persist_goals=False):
             if aside and data.get("accepted",True) and data.get("queued",True) and data.get("ok",True) and not data.get("error"):
                 self.remarks.sent(kw["text"],time.monotonic())
             if name=="get_planning_state":
+                self.instruction_slots = {
+                    slot for slot, row in (data.get("members") or {}).items()
+                    if (row.get("interaction") or {}).get("mode") == "instruction"
+                }
                 self.remarks.update(data)
             if name == "get_planning_state" and getattr(self, "first_snapshot", False):
                 self.first_snapshot = False

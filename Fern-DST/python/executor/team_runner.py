@@ -191,9 +191,12 @@ def nearby_loot(o, sweep):
     if sweep:
         if (b.get("hunger") or 0)<12 or sweep["until"]<time.monotonic() or sweep["left"]<=0:
             return
-        products = ("log","charcoal","twigs","pinecone","acorn") if sweep.get("work")=="CHOP" else ORE_ORDER
+        if sweep.get("products"):
+            products = tuple(sweep["products"])
+        else:
+            products = ("log","charcoal","twigs","pinecone","acorn") if sweep.get("work")=="CHOP" else ORE_ORDER
     elif b.get("prefab")=="wendy" and (b.get("hunger") or 0)>12:
-        products = ("froglegs","drumstick","smallmeat","meat","silk","spidergland","monstermeat")
+        products = ("tallbirdegg","froglegs","drumstick","smallmeat","meat","silk","spidergland","monstermeat")
         if (not inv.get("abigail_flower") and not o.get("sister_summoned")
                 and not o.get("sister_ready") and not o.get("sister_active")):
             products=("abigail_flower",)+products
@@ -500,15 +503,22 @@ def field_meal(o, tasks, now, last_build, retry):
             for f in (o.get("refueling") or {}).get("targets") or ()):
         o=dict(o,buddy=dict(b,freezing=False))
     if not _trail_clear(o):return
-    recent=last_build is not None and 0<=now-last_build<6
-    if b["hunger"]>(.4 if recent else .2)*b["hunger_max"]:return
+    fires=[f for f in (o.get("refueling") or {}).get("targets") or ()
+           if f.get("lit") and f.get("prefab") in ("campfire","firepit") and number(f.get("distance"))]
+    near_fire=any(0<=f["distance"]<=3 for f in fires)
+    done_fire=(last_build is not None and 0<=now-last_build<15
+               and any(t.get("status")=="done" and (t.get("target") or {}).get("type")=="structure"
+                       and (t.get("target") or {}).get("prefab") in ("campfire","firepit") for t in tasks))
+    recent=(last_build is not None and 0<=now-last_build<6) or done_fire
+    solo_roast=bool(o.get("host_manager") and b.get("prefab")=="wendy" and (done_fire or near_fire))
+    if solo_roast:
+        if b["hunger"]>=.6*b["hunger_max"]:return
+    elif b["hunger"]>(.4 if recent else .2)*b["hunger_max"]:return
     live=[t.get("target") or {} for t in tasks if t.get("status") in ("ready","in_progress")]
     if any(t.get("type") in ("eat","hunger_ratio") for t in live):return
     reserved={t.get("prefab") for t in live if t.get("type") in ("give_owner","give_buddy","deposit","cook_load")}
     foods=[f for f in o.get("foods") or () if f.get("prefab") not in reserved]
     choice=trail_stop(dict(o,foods=foods),None,[],ores=())
-    fires=[f for f in (o.get("refueling") or {}).get("targets") or ()
-           if f.get("lit") and f.get("prefab") in ("campfire","firepit") and number(f.get("distance"))]
     if choice and choice[0]=="eat":
         p=choice[1]
     else:
@@ -516,7 +526,10 @@ def field_meal(o, tasks, now, last_build, retry):
                 and (b.get("inventory") or {}).get(f["prefab"]) and not f.get("container_guid")
                 and not f.get("spoiled") and not f.get("stale") and f.get("count",1)>0
                 and f.get("hunger_delta",0)>0 and f.get("health_delta",-1)>=0),None)
-        if not p or max(len(b.get("items") or ()),len(b.get("inventory") or {}))>=12:return
+        free_slots=b.get("free_slots")
+        no_space=(free_slots<=0 if type(free_slots) is int
+                  else max(len(b.get("items") or ()),len(b.get("inventory") or {}))>=12)
+        if not p or no_space:return
         if fires:
             pit=min(fires,key=lambda f:f["distance"])
             if pit["distance"]>3:
@@ -890,7 +903,7 @@ class ActorRunner:
                     self.sweep = dict(self.pending_work,until=time.monotonic()+24,left=10,seen=set())
                 self.pending_work = None
             if kind == "loose_pickup":
-                if self.sweep and task_id in ("chop_loot","mine_loot"):
+                if self.sweep and task_id in ("chop_loot","mine_loot","dig_loot"):
                     extra=set((action.get("data") or {}).get("picked") or ()) - self.sweep["seen"]
                     self.sweep["left"]-=len(extra)
                     self.sweep["seen"].update(extra)
@@ -1010,7 +1023,7 @@ class ActorRunner:
                                           set(observed.get("_team_claimed_guids") or ()),sweep=sweep)
                     self.loot_retry = time.monotonic()+.5
                     action = await self.rpc("buddy_action",op="collect",observation_id=packet["observation_id"],args=args)
-                    task_id = ("chop_loot" if sweep.get("work")=="CHOP" else "mine_loot") if sweep else "hunt_loot"
+                    task_id = ("chop_loot" if sweep.get("work")=="CHOP" else "dig_loot" if sweep.get("work")=="DIG" else "mine_loot") if sweep else "hunt_loot"
                     self.active = (action["id"],task_id,"loose_pickup")
                     self.trace("action_queued",action_id=action["id"],task_id=task_id,op="collect",args=args)
                     if sweep:
@@ -1338,12 +1351,23 @@ class ActorRunner:
                 if op in {"deposit", "withdraw"} and self.storage_wait_marker == (task["id"], args["container_guid"]):
                     self.trace("storage_resume", task_id=task["id"], container_guid=args["container_guid"])
                     self.storage_wait_marker = None
-                if autonomous and self.buddy_id and op=="work" and args.get("work") in ("MINE","CHOP"):
+                if autonomous and self.buddy_id and op=="work" and (args.get("work") in ("MINE","CHOP") or (args.get("work")=="DIG" and args.get("nursery"))):
                     source = next((r for r in observed.get("work_targets") or ()
                                  if r.get("guid")==args.get("target_guid")), {})
                     if number(source.get("x")) and number(source.get("z")):
+                        extra = {}
+                        if args.get("work") == "DIG":
+                            dig_harvest = {"grass": "cutgrass", "sapling": "twigs",
+                                           "berrybush": "berries", "berrybush2": "berries",
+                                           "berrybush_juicy": "berries_juicy"}
+                            prods = list(source.get("products") or ())
+                            harvest = dig_harvest.get(source.get("prefab"))
+                            if harvest and harvest not in prods:
+                                prods.append(harvest)
+                            if prods:
+                                extra["products"] = tuple(prods)
                         self.pending_work = dict(id=action["id"],work=args["work"],x=source["x"],z=source["z"],
-                                           world=(observed.get("world") or {}).get("world_id"))
+                                           world=(observed.get("world") or {}).get("world_id"),**extra)
                 self.tasks.note_action(task, op, args)
                 self.active = (action["id"], task["id"], task["target"]["type"])
                 self.trace("action_queued", action_id=action["id"], task_id=task["id"], op=op, args=args)

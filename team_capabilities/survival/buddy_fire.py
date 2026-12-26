@@ -58,9 +58,9 @@ def fire_hint(row,slot,*,roasting=False):
                    if v.get("building_id")==bid),{})
         if pit.get("status")!="observed" or not re.fullmatch(r"building:\d+",str(bid)) or not fuel:
             return {"状态":"先核实已有石火坑及燃料，不重复建"}
-        if not (b.get("freezing") or phase=="night" or (phase=="dusk" and _valid(left) and left<=45)
+        if not (b.get("freezing") or phase=="night" or (phase=="dusk" and _valid(left) and left<=18)
                 or roasting and phase in ("day","dusk") and fuel.get("lit") is False):
-            return {"状态":"保留石火坑，临夜或需要取暖再添柴"}
+            return {"状态":"保留石火坑，黄昏无需提前点火过夜，临夜(≤18秒)或需烤食/取暖再添柴"}
         pct=fuel.get("fuel_percent")
         if (_valid(pct) and not 0<=pct<.25) or (not _valid(pct) and fuel.get("lit") is not False):
             return {"状态":"暂不添柴，核对火势"}

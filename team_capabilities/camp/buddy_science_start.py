@@ -5,8 +5,8 @@ from team_capabilities.camp.buddy_camp import PORTALS, materials, ratios
 from team_capabilities.survival.buddy_evening import light, spectator
 from team_capabilities.camp.buddy_foundation import FINISHED, _distance, _point, can_work_at_cap, foundation_hint, survival_goal
 from team_capabilities.perception.buddy_household import KEEP, _counts, _qty, _valid, team_world
-from team_capabilities.camp.buddy_supply import PACK_WARNING, expedition_risk, needs_lab
-from team_capabilities.expedition.buddy_gather import first_gold_shift
+from team_capabilities.camp.buddy_supply import PACK_WARNING, expedition_risk, hunger_ready, needs_lab
+from team_capabilities.expedition.buddy_gather import first_gold_shift, safe_work_health
 from team_capabilities.expedition.buddy_gold19 import ORDER, mining_step, mining_active
 
 
@@ -51,9 +51,12 @@ def _ineligible(slot, row, world, center, at_cap=False, *, onsite=False):
         return "营地不一致或位置未知"
     if b.get("dead") or b.get("freezing") or b.get("overheating") or (not onsite and expedition_risk(o)):
         return "遇险或温度异常"
-    if not onsite and v.get("hunger", 0) <= .5:
+    if not onsite and not hunger_ready(o, 0.50, min_raw=0.35, row=row):
         return "饱食不足"
-    if not onsite and ((not at_cap and (v.get("health", 0) <= .45 or hh.get("alerts", {}).get(slot))) or v.get("sanity", 0) <= .35):
+    alert = hh.get("alerts", {}).get(slot)
+    soft_alert = alert in (None, "先保命回血", "先解决口粮")
+    hp_ok = at_cap or safe_work_health(b)
+    if not onsite and ((not hp_ok or not soft_alert) or v.get("sanity", 0) <= .35):
         return "生命、理智或生存告警"
     if w.get("season") != "autumn" or not _qty(w.get("day")):
         return "不在首秋调度窗口"
@@ -82,8 +85,9 @@ def _meeting_step(row, dest, caps):
     o = row["observation"]
     w, b = o["world"], o["buddy"]
     distance = _distance(b["position"], dest)
+    min_eff = min(0.95, 0.5 + distance / (15.0 * max(1.0, b.get("hunger_max") or 150.0)))
     if (w["phase"]=="dusk" and w["seconds_until_next_phase"] < 30+distance/3
-            or distance>20 and (not light(o) or b["hunger"] <= .5*b["hunger_max"]+distance/15)):
+            or distance>20 and (not light(o) or not hunger_ready(o, min_eff, min_raw=0.35, row=row))):
         return
     target = _step_to(o,dest,caps)
     if target and not _failed(row,target):
@@ -354,7 +358,7 @@ class ScienceStart:
             b = o["buddy"]
             member = r["household"]["members"][k]
             free[k] = _counts(member.get("available")) & _counts(b.get("inventory"))
-            if k in capped:
+            if k in capped or r["household"].get("alerts", {}).get(k) in ("先保命回血", "先解决口粮"):
                 free[k] = ((_counts(member.get("stock")) & _counts(b.get("inventory")))
                            - _counts(member.get("reserved")) - _counts(member.get("keep")))
             distance[k] = _distance(b["position"], center)

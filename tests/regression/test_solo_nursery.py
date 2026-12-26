@@ -1,0 +1,145 @@
+"""Exercise the solo dispatcher, board contract and native job selection together."""
+import time
+import unittest
+
+from executor.team_runner import nearby_loot
+from . import test_solo_storage as fixtures
+
+
+class SoloNursery(unittest.TestCase):
+    def setUp(self):
+        t=self.t=fixtures.SoloStorage()
+        t.setUp()
+        self.f,self.bag,self.o=t.f,t.bag,t.o
+        t.o["places"]["buildings"].append(dict(id="building:12",prefab="cookpot",status="observed",x=2,z=1))
+        t.o["capabilities"]+=["deploy","fertilize"]
+        self.n=dict(full=True,plants={},barren={})
+        t.o["farm"].update(solo_bin_count=0,nursery=self.n)
+        t.b.update(free_slots=7,temperature=30)
+
+    def patch(self,prefab):
+        self.t.b["position"]["x"]=75
+        self.o["farm"]["near_home"]=False
+        self.n["full"]=False
+        self.bag["shovel"]=1
+        self.o["equipment"].append(dict(prefab="shovel",guid=98,tools=["DIG"],usable=True,equipped=True))
+        self.o["work_targets"]=[dict(prefab=prefab,products=["dug_"+prefab],wild_ready=True,
+             x=76+i,z=0,distance=i+1,work="DIG",guid=i+51) for i in range(3)]
+
+    def test_staged_batches_stop_until_fertilized(self):
+        self.patch("berrybush")
+        for stock,barren,carried in [(0,0,4),(5,0,4),(10,0,9)]:
+            self.n.update(plants={"berrybush":stock},barren={"berrybush":barren})
+            self.bag["dug_berrybush"]=carried
+            self.assertEqual(self.f.plan()["count"],carried+1)
+            self.assertEqual(self.f.action(),("work",dict(target_guid=51,work="DIG",nursery=True)))
+            self.bag["dug_berrybush"]+=1
+            self.assertEqual(self.f.plan()["type"],"move_to")
+        self.bag.pop("dug_berrybush")
+        for stock,barren in [(5,1),(10,1),(20,0)]:
+            self.n.update(plants={"berrybush":stock},barren={"berrybush":barren})
+            self.assertNotIn("dig_guid",self.f.plan() or {})
+
+    def test_only_mature_patches_and_dusk_return(self):
+        self.patch("grass")
+        patch=self.o["work_targets"]
+        patch[0]["wild_ready"]=False
+        self.assertEqual(self.f.plan()["dig_guid"],52)
+        patch[1]["wild_ready"]=False
+        self.assertNotIn("dig_guid",self.f.plan() or {})
+        self.bag["dug_grass"]=2
+        self.o["world"]["phase"]="dusk"
+        self.assertEqual(self.f.plan(),dict(type="move_to",x=0,z=0,arrival_radius=3))
+
+    def test_half_fed_host_can_dig_close_patches_but_not_detour(self):
+        self.patch("grass")
+        self.t.b["hunger"]=85
+        self.assertEqual(self.f.plan()["dig_guid"],51)
+        self.t.b["position"]["x"]=68
+        self.assertNotIn("dig_guid",self.f.plan() or {})
+        self.bag["dug_grass"]=2
+        self.o["world"]["phase"]="dusk"
+        self.assertEqual(self.f.plan()["type"],"move_to")
+
+    def test_rock_for_first_pot_before_digging(self):
+        from .test_quarry_trip import ore
+        self.patch("grass")
+        self.f.f.pick()
+        self.o["places"]["buildings"].pop()
+        self.o["farm"]["has_supplies_bin"]=True
+        self.o["work_targets"].append(ore(1))
+        self.assertEqual(self.f.plan()["prefab"],"rocks")
+
+    def test_loot_returns_root_then_harvest(self):
+        self.patch("sapling")
+        self.assertEqual(self.f.plan()["prefab"],"dug_sapling")
+        self.o["nearby"]=[dict(product=p,prefab=p,kind="pickup",guid=i+1,
+            can_take=True,distance=i+1,x=76+i,z=0) for i,p in enumerate(("twigs","dug_sapling","goldnugget"))]
+        sweep=dict(work="DIG",products=("dug_sapling","twigs"),x=76,z=0,
+                   until=time.monotonic()+10,left=3,seen=set())
+        self.assertEqual(nearby_loot(self.o,sweep),2)
+        sweep["seen"].add(2)
+        self.assertEqual(nearby_loot(self.o,sweep),1)
+        self.o["escape"]={"status":"active"}
+        self.assertIsNone(nearby_loot(self.o,sweep))
+
+    def test_night_plant_store_then_day_retrieve(self):
+        self.o["world"]["phase"]="night"
+        fire=dict(prefab="firepit",distance=2,lit=True,fuel_percent=.8)
+        self.o["refueling"]={"targets":[fire]}
+        self.bag["dug_berrybush"]=4
+        self.n["site"]=dict(prefab="dug_berrybush",x=7,z=0)
+        self.assertEqual(self.f.plan()["type"],"deploy")
+        self.assertTrue(self.f.action()[1]["nursery"])
+        fire["fuel_percent"]=.1
+        self.assertNotEqual((self.f.plan() or {}).get("type"),"deploy")
+        fire["fuel_percent"]=.8
+        self.t.store()
+        self.o["farm"].update(supplies_bins=[11],solo_bin_count=1)
+        del self.n["site"]
+        self.assertNotEqual((self.f.plan() or {}).get("type"),"deposit")
+        self.n["lit_bins"]=[11]
+        self.assertEqual(self.f.plan()["count"],4)
+        self.assertEqual(self.f.action()[0],"deposit")
+        self.t.store(dug_berrybush=self.bag.pop("dug_berrybush"))
+        self.o["world"]["phase"]="day"
+        self.assertEqual(self.f.plan()["prefab"],"dug_berrybush")
+        self.assertEqual(self.f.action()[0],"withdraw")
+
+    def test_rot_first_then_collect_manure_when_needed(self):
+        self.n.update(target=dict(guid=99,prefab="berrybush",x=8,z=1),
+                      plants={"berrybush":2},barren={"berrybush":2})
+        self.bag.update(spoiled_food=1,poop=1)
+        self.assertEqual(self.f.plan()["plant_guid"],99)
+        self.assertEqual(self.f.action(),("fertilize",dict(target_guid=99,fertilizer_prefab="spoiled_food",nursery=True)))
+        del self.bag["spoiled_food"],self.bag["poop"]
+        self.o["nearby"]=[dict(product="poop",prefab="poop",kind="pickup",distance=4,x=4,z=0,can_take=True,guid=91)]
+        self.assertEqual(self.f.plan()["pickup_guid"],91)
+        self.assertEqual(self.f.action(),("collect",dict(target_guid=91)))
+        self.o["world"]["season"]="spring"
+        self.o["perception"]=dict(pois=[dict(prefab="beefalo",x=5,z=0)])
+        self.assertNotIn("pickup_guid",self.f.plan() or {})
+
+    def test_known_herd_approach_does_not_leak_on_rollback(self):
+        self.n.update(plants={"grass":3},barren={"grass":3})
+        self.o["perception"]=dict(pois=[dict(prefab="beefalo",x=27,z=0)])
+        self.t.b["position"]["x"]=16
+        self.f.camp.nursery.observe(self.o)
+        self.t.b["position"]["x"]=0
+        self.o["perception"]={}
+        self.assertEqual(self.f.plan()["x"],16)
+        self.assertEqual(self.f.action()[0],"move")
+        self.o["world"]["day"]-=1
+        self.assertFalse((self.f.plan() or {}).get("x")==16)
+        self.assertFalse(self.f.camp.nursery.places)
+
+    def test_unavailable_census_winter_and_low_hunger(self):
+        self.patch("grass")
+        self.n.pop("plants")
+        self.assertNotIn("dig_guid",self.f.plan() or {})
+        self.n["plants"]={}
+        self.o["world"]["season"]="winter"
+        self.assertNotIn("dig_guid",self.f.plan() or {})
+        self.o["world"]["season"]="autumn"
+        self.t.b["hunger"]=15
+        self.assertNotIn("dig_guid",self.f.plan() or {})

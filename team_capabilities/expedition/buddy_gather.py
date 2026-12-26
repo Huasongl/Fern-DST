@@ -47,6 +47,17 @@ def visible_first_gold(row, slot, restricted):
     return False
 
 
+def safe_work_health(b):
+    """Low-health safe-area gathering/mining floor (combat keeps stricter thresholds)."""
+    from team_capabilities.perception.buddy_household import _valid
+    hp, base = b.get("health"), b.get("health_max")
+    if not (_valid(hp) and _valid(base) and base > 0 and hp > 0):
+        return False
+    if recovered_at_cap(b):
+        return True
+    return hp >= 35 and hp > 0.30 * base
+
+
 def safe_window(row, *, stack_limit=14):
     o = row["observation"]
     b,w = o["buddy"],o.get("world") or {}
@@ -59,6 +70,23 @@ def safe_window(row, *, stack_limit=14):
     return ((recovered_at_cap(b) or b.get("health",0)>.45*b.get("health_max",1))
             and b.get("hunger",0)>.5*b.get("hunger_max",1)
             and b.get("sanity",0)>.35*b.get("sanity_max",1))
+
+
+def safe_mining_window(row, *, stack_limit=14):
+    """Safe-area mining/gathering window: separates passive work from combat and counts carried rations."""
+    from team_capabilities.camp.buddy_supply import hunger_ready
+    o = row["observation"]
+    b, w = o["buddy"], o.get("world") or {}
+    if (w.get("phase") not in ("day", "dusk")
+            or (w.get("phase") == "dusk" and w.get("seconds_until_next_phase", 0) < 45)
+            or b.get("dead") or b.get("freezing") or b.get("overheating")
+            or not 10 < b.get("temperature", 30) < 60 or len(b.get("inventory") or {}) >= stack_limit
+            or row.get("review_reason") in ("return_at_risk", "return_deadline_missed")
+            or row.get("_urgent_offers")):
+        return False
+    return (safe_work_health(b)
+            and hunger_ready(o, 0.50, min_raw=0.35, row=row)
+            and b.get("sanity", 0) > 0.35 * b.get("sanity_max", 1))
 
 
 def available(row,restricted):

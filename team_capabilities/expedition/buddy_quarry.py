@@ -4,7 +4,7 @@ from math import hypot, isfinite
 from team_capabilities.survival.buddy_evening import light
 from team_capabilities.perception.buddy_household import _counts, _valid
 from team_capabilities.camp.buddy_stockpile import FIRST_TRIP, stockpile
-from team_capabilities.camp.buddy_supply import PACK_WARNING, expedition_risk, needs_lab
+from team_capabilities.camp.buddy_supply import PACK_WARNING, expedition_risk, hunger_ready, needs_lab
 
 MINER = "buddy3"
 GOLD = "goldnugget"
@@ -271,7 +271,8 @@ class QuarryTrip:
         if {"move", "move_to"} <= caps:
             sites = {g: s for g, s in self.sites.items()
                      if g not in claimed and g not in self.cool and s["kind"] in demand}
-            move = self.find_patch(o, home, sites, demand, need, lab,solo=solo)
+            move = self.find_patch(o, home, sites, demand, need, lab,solo=solo,
+                                   building=bool(stone_gap))
             if move:
                 return move
             if (strategy.get("job")=="mine" and "search" in caps and demand and not self.anchor
@@ -296,13 +297,20 @@ class QuarryTrip:
                 return
         return homeward if self.anchor else None
 
-    def find_patch(self, o, home, sites, demand, need, lab, *, solo=False):
+    def find_patch(self, o, home, sites, demand, need, lab, *, solo=False, building=False):
         """Prefer clusters, never use a remote marker to order a mining action."""
         b, w = o["buddy"], o["world"]
-        if not self.anchor and (w["phase"] != "day" or b["hunger"] < .6 * b["hunger_max"]):
+        short = not self.anchor and not hunger_ready(o, 0.60, min_raw=0.35)
+        if not self.anchor and w["phase"] != "day":
+            return
+        if short and not (solo and building and need == ROCKS and hunger_ready(o, 0.50, min_raw=0.35)):
             return
         pos = b["position"]
         travel = 3 * (w["seconds_until_next_phase"] - 55)
+        if short:
+            # After a snack, reuse a known local deposit before scouting.
+            # Bound both legs together, including the trip back to camp.
+            travel = min(travel, 90)
         choices = []
         for g, site in sites.items():
             d = distance(pos, site)
@@ -311,6 +319,8 @@ class QuarryTrip:
             if self.anchor and distance(self.anchor, site) > PATCH_RADIUS:
                 continue
             cluster = [v for v in sites.values() if distance(site, v) <= 26]
+            if short and demand[site["kind"]] != ROCKS:
+                continue
             if d > 180 and len(cluster) < 2:
                 continue
             if not self.anchor and len(cluster) < 2 and (not lab or site["kind"] != "rock2") and not (

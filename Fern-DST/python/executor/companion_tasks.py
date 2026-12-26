@@ -563,6 +563,9 @@ def _nearby_matches(row, target):
 def _work_matches(row, target):
     if target["prefab"] not in row.get("products", []):
         return False
+    if "dig_guid" in target:
+        if row.get("work") != "DIG" or row.get("guid") != target["dig_guid"] or not row.get("wild_ready"):
+            return False
     source_prefabs = target.get("source_prefabs")
     if source_prefabs and row.get("prefab") not in source_prefabs:
         return False
@@ -689,13 +692,13 @@ def validate_target(target, *, supported=CAPABILITIES):
                 "move_to": "move", "return_owner": "follow", "follow": "follow", "stay": "stay"}
     if kind not in required or required[kind] not in supported:
         raise ValueError("Unsupported companion task target/capability: " + str(kind))
-    fields = {"inventory": {"type", "prefab", "count", "recipe_id", "allow_search", "source_prefabs", "pickup_guid"},
+    fields = {"inventory": {"type", "prefab", "count", "recipe_id", "allow_search", "source_prefabs", "pickup_guid", "dig_guid"},
               "move_to": {"type", "x", "z", "arrival_radius"},
               "explore": {"type", "cells", "direction", "stop_on_products", "stop_on_pois"},
               "farm_plot": {"type","plot_id"},
               "pond_fish": {"type", "pond_guid"},
-              "deploy": {"type", "prefab", "count", "x", "z", "radius"},
-              "fertilize": {"type", "count"},
+              "deploy": {"type", "prefab", "count", "x", "z", "radius", "nursery"},
+              "fertilize": {"type", "count", "plant_guid"},
               "dry_meat": {"type", "building_id", "prefab"},
               "use_inventory_item": {"type"} | NEXTGEN_ALLOWED_FIELDS["use_inventory_item"],
               "ignite_ground_item": {"type"} | NEXTGEN_ALLOWED_FIELDS["ignite_ground_item"],
@@ -812,9 +815,14 @@ def validate_target(target, *, supported=CAPABILITIES):
         clean = {"type": kind, "prefab": prefab, "count": count}
         if "pickup_guid" in target:
             if (type(target["pickup_guid"]) is not int or target["pickup_guid"]<=0
-                    or target.get("allow_search") is not False or "source_prefabs" in target or "recipe_id" in target):
+                    or target.get("allow_search") is not False or "source_prefabs" in target or "recipe_id" in target or "dig_guid" in target):
                 raise ValueError("Ground recovery needs one positive GUID and no alternate source")
             clean["pickup_guid"]=target["pickup_guid"]
+        if "dig_guid" in target:
+            if (type(target["dig_guid"]) is not int or target["dig_guid"]<=0
+                    or target.get("allow_search") is not False or "recipe_id" in target):
+                raise ValueError("Nursery dig needs one positive GUID and allow_search=False")
+            clean["dig_guid"]=target["dig_guid"]
         if "allow_search" in target:
             if type(target["allow_search"]) is not bool:
                 raise ValueError("allow_search must be a boolean")
@@ -891,12 +899,22 @@ def validate_target(target, *, supported=CAPABILITIES):
             if not number(r) or not 2 <= float(r) <= 12:
                 raise ValueError("deploy radius must be 2..12")
             clean["radius"] = float(r)
+        if "nursery" in target:
+            if type(target["nursery"]) is not bool:
+                raise ValueError("deploy nursery must be a boolean")
+            clean["nursery"] = target["nursery"]
         return clean
     if kind == "fertilize":
         count = target.get("count", 1)
         if type(count) is not int or not 1 <= count <= 40:
             raise ValueError("fertilize count must be 1..40")
-        return {"type": kind, "count": count}
+        clean = {"type": kind, "count": count}
+        if "plant_guid" in target:
+            guid = target["plant_guid"]
+            if type(guid) is not int or not 0 < guid < 2**53:
+                raise ValueError("fertilize plant_guid must be a positive integer")
+            clean["plant_guid"] = guid
+        return clean
     if kind == "dry_meat":
         clean = {"type": kind}
         if "building_id" in target:
@@ -1544,6 +1562,21 @@ class CompanionTasks:
         return "unequip", {"item_guid": item["guid"]}
 
     @staticmethod
+    def _hand_light_protected(observed):
+        """True during night when hands hold the only active light and no nearby lit fire exists."""
+        if (observed.get("world") or {}).get("phase") != "night":
+            return False
+        gear = [r for r in observed.get("equipment", []) if r.get("usable")]
+        if any(r.get("equipped") and r.get("prefab") in ("minerhat", "molehat") for r in gear):
+            return False
+        lit = any(f.get("lit") and f.get("prefab") in ("firepit", "campfire", "coldfire", "coldfirepit")
+                  and number(f.get("distance")) and 0 <= f["distance"] <= 3.5
+                  for f in (observed.get("refueling") or {}).get("targets") or ())
+        if lit:
+            return False
+        return any(r.get("equipped") and r.get("prefab") in ("torch", "lantern", "lighter") for r in gear)
+
+    @staticmethod
     def _combat_gear_equip(observed, prey=None):
         if "equip" not in capabilities(observed):
             return None
@@ -2069,8 +2102,14 @@ class CompanionTasks:
                     if tools:
                         equipped = next((r for r in tools if r.get("equipped")), None)
                         if not equipped:
+                            if self._hand_light_protected(observed):
+                                navigation.append((task, "waiting", {}))
+                                continue
                             return task, "equip", {"item_guid": tools[0]["guid"]}
-                        return task, "work", {"target_guid": work["guid"], "work": work["work"]}
+                        work_args = {"target_guid": work["guid"], "work": work["work"]}
+                        if "dig_guid" in target and work["work"] == "DIG":
+                            work_args["nursery"] = True
+                        return task, "work", work_args
                     # Trees and rocks can yield tool ingredients, but saplings
                     # and loose flint can supply them before the first tool.
                     if target["prefab"] not in HAND_GATHERED_TOOL_MATERIALS:
@@ -2182,12 +2221,16 @@ class CompanionTasks:
                         args.update(x=home["x"], z=home["z"])
                 if "radius" in target:
                     args["radius"] = target["radius"]
+                if target.get("nursery"):
+                    args["nursery"] = True
                 return task, "deploy", args
             if kind == "fertilize":
                 inv = (observed.get("buddy") or {}).get("inventory") or {}
                 fert = next((f for f in FERTILIZER_ORDER if inv.get(f, 0) > 0), None)
                 if not fert:
                     return task, "needs_replan", {"reason": "fertilizer_not_carried"}
+                if "plant_guid" in target:
+                    return task, "fertilize", {"target_guid": target["plant_guid"], "fertilizer_prefab": fert, "nursery": True}
                 barren = (observed.get("camp_work") or {}).get("barren_plants") or []
                 if not barren:
                     return task, "needs_replan", {"reason": "no_barren_plant_in_view"}

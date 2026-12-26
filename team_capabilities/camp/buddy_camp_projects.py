@@ -10,6 +10,7 @@ from team_capabilities.combat.buddy_hunts import guard_short
 from team_capabilities.camp.buddy_production_shift import (Shift, isolated_tree, timber, opening_logs, opening_bill,
                                     batch_window, POT_MEAT, POT_FRUIT)
 from team_capabilities.perception.buddy_household import _counts, _qty, team_world, planning_sites, lost_site
+from team_capabilities.camp.buddy_supply import hunger_ready
 from team_capabilities.camp.buddy_stockpile import supplies_chest
 from team_capabilities.camp.buddy_warehouse import BATCH, _construction, _stock
 
@@ -235,17 +236,16 @@ def _enabled(row):
 
 
 def _shift(row):
-    """Near-only workers need more than half a meal. Exploration needs 60%."""
+    """Near-only workers need >50% effective hunger; exploration needs >=60% (including carried rations)."""
     o = row["observation"]
     b,w = o["buddy"],o["world"]
     if (w.get("phase") not in ("day","dusk") or w.get("seconds_until_next_phase",0)<60
             or not light(o) or row.get("review_reason") in ("return_at_risk","return_deadline_missed")
             or max(len(b.get("inventory") or {}),len(b.get("items") or ())) >= 12):
         return
-    hunger = ratios(o).get("hunger",0)
-    if hunger >= .60 and w["phase"]=="day":
+    if w["phase"]=="day" and hunger_ready(o, 0.60, min_raw=0.35, row=row):
         return "travel"
-    if hunger > .50:
+    if hunger_ready(o, 0.50, min_raw=0.35, row=row):
         return "near"
 
 
@@ -294,7 +294,7 @@ class CampProjects:
         orders = {}
         for k in ("buddy3","buddy1","buddy2"):
             r = rows[k]
-            if k in busy or not _enabled(r) or not _idle(r,k,world) or _shift(r)!="travel":
+            if k in busy or not _enabled(r) or not _idle(r,k,world,allow_safe_work=True) or _shift(r)!="travel":
                 continue
             o = r["observation"]
             back = _distance(o["buddy"]["position"],home)
@@ -465,7 +465,7 @@ class CampProjects:
         guard_hungry = guard_short(rows.get("buddy4") or {})
         for k in WORKERS:
             r = rows.get(k)
-            if (not r or k in busy or not _enabled(r) or k not in members or not _idle(r,k,world)
+            if (not r or k in busy or not _enabled(r) or k not in members or not _idle(r,k,world,allow_safe_work=True)
                     or (_home(r) and _distance(_home(r),home)>8)):
                 continue
             obs = r["observation"]
@@ -474,7 +474,11 @@ class CampProjects:
                 continue
             if guard_hungry and k in ("buddy1","buddy4") and _distance(actor["position"],home)>8:
                 continue
-            loads[k] = project_stock(r,_counts(actor.get("inventory")) & _counts(members[k].get("available")))
+            member_stock = _counts(members[k].get("available"))
+            if hh.get("alerts", {}).get(k) in ("先保命回血", "先解决口粮"):
+                member_stock = ((_counts(members[k].get("stock")) & _counts(actor.get("inventory")))
+                                - _counts(members[k].get("reserved")) - _counts(members[k].get("keep")))
+            loads[k] = project_stock(r,_counts(actor.get("inventory")) & member_stock)
             pooled.update(loads[k])
         pit = next((rec for name,rec in projects if name=="firepit"),None)
         pit_gap = materials(pit,o["recipes"],team_stock) if pit else {}
@@ -568,11 +572,36 @@ class CampProjects:
                 if offer(k,task):
                     active.add(p)
                     break
+        # Resume remembered long-term construction mining after meals/avoidance,
+        # and proactively recover/re-craft a lost pickaxe whenever minerals are needed.
+        mined = False
+        for k, r in workers.items():
+            resume_p = r.get("_resume_mining")
+            if (k in result or resume_p not in ("rocks", "goldnugget")
+                    or not need[resume_p] or resume_p in active or self.shift.skip(k, r, resume_p)):
+                continue
+            if not has_pick(r["observation"]) and r.get("_salvage_pickaxe"):
+                continue
+            resume_need = _counts({resume_p: need[resume_p]})
+            local_only = _shift(r) != "travel" and has_pick(r["observation"])
+            mining = _mining(r, k, restrictions.get(k, ()), resume_need, active,
+                             pit_first=(resume_p == "rocks" and pit_first), local_only=local_only)
+            if offer(k, mining):
+                mined = True
+                active.add(resume_p)
+                break
         # Don't let an axe and a nearby tree displace the last stone run.
         # Once the miner has that bill, Wendy can work a known web site in parallel.
-        mined = False
         miner = workers.get("buddy3")
-        if ((pit_first or (kitchen_first and need["rocks"] and not unfilled["charcoal"]))
+        if (not mined and miner and "buddy3" not in result
+                and (need["rocks"] or need["goldnugget"])
+                and not has_pick(miner["observation"]) and not miner.get("_salvage_pickaxe")):
+            if receive and _shift(row) and offer(MANAGER, _pick_handoff(rows, restrictions)):
+                return result
+            mining = _mining(miner, "buddy3", restrictions.get("buddy3", ()), need, active,
+                             pit_first=pit_first, local_only=False)
+            mined = offer("buddy3", mining)
+        if (not mined and (pit_first or (kitchen_first and need["rocks"] and not unfilled["charcoal"]))
                 and miner and "buddy3" not in result and has_pick(miner["observation"])
                 and "rocks" not in active and not self.shift.skip("buddy3",miner,"rocks")):
             mining = _mining(miner,"buddy3",restrictions.get("buddy3",()),need,active,

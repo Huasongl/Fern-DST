@@ -35,13 +35,15 @@ end
 -- An absent parent can still be alive offscreen. Check nest ownership and
 -- the surrounding area both at observation time and before queuing PICK.
 function Duel.clear_nest(G,E,a,nest)
-    if a.prefab~="wathgrithr" or not a._jev_companion_owner or not G.TheWorld.state.isday
+    if (a.prefab~="wathgrithr" and a.prefab~="wendy") or not a._jev_companion_owner or not G.TheWorld.state.isday
         or E.health_ratio(a)<.4 or nest.prefab~="tallbirdnest" then return false end
     local spawner=nest.components.childspawner
     if not spawner or spawner.childreninside~=0 or not spawner.childrenoutside
         or next(spawner.childrenoutside) then return false end
     return clear_area(G,E,a,nest)
 end
+
+local WENDY_WEAPONS={spear=true,hambat=true,tentaclespike=true,batbat=true,nightsword=true,glasscutter=true,ruins_bat=true}
 
 function Duel.fresh_bat(item)
     local c=item and item.prefab=="hambat" and item.components
@@ -62,6 +64,16 @@ function Duel.safe(G,E,a,target,guard)
         end
         local bat=inv and Duel.fresh_bat(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
         if not (bat or ready(G.EQUIPSLOTS.HANDS,"spear_wathgrithr")) or not ready(G.EQUIPSLOTS.HEAD,"wathgrithrhat") then return false end
+        if not clear_area(G,E,a,target) then return false end
+    elseif a.prefab=="wendy" then
+        local bond=a.components.ghostlybond
+        local pet=bond and bond.summoned and bond.ghost
+        local pet_alive=pet and pet:IsValid() and not (pet.components.health and pet.components.health:IsDead())
+        local inv=a.components.inventory
+        local has_weapon=armed(G,a) or (inv and inv:FindItem(function(i)
+            return WENDY_WEAPONS[i.prefab] and i.components.equippable~=nil
+        end))
+        if not pet_alive or not has_weapon then return false end
         if not clear_area(G,E,a,target) then return false end
     elseif not armed(G,a) then
         local inv=a.components.inventory

@@ -197,7 +197,8 @@ def duplicate_build(row,target):
         return False
     o = row.get("observation") or {}
     hh = row.get("household") or {}
-    home = (o.get("places") or {}).get("home") or row.get("camp_portal")
+    from team_capabilities.camp.buddy_foundation import camp_anchor
+    home = camp_anchor(o, hh, row.get("camp_portal"))
     if not home or _distance(home,target)>14:
         return False
     sites = [v for v in planning_sites(o,hh) if _distance(v,home)<=14 and
@@ -230,6 +231,8 @@ def camp_constraint(row,slot,target):
 
 class CampDispatch:
     def __init__(self, journal=None):
+        from team_capabilities.camp.solo_nursery import Nursery
+        self.nursery=Nursery()
         self.memory = ScienceMemory(journal)
         self.science = ScienceStart()
         self.projects = CampProjects()
@@ -251,6 +254,13 @@ class CampDispatch:
     def accepted(self,slot,row,task,now):
         """Only accepted boards spend a turn. Inventory still comes from observation."""
         title = task.get("title")
+        target = task.get("target") or {}
+        if title in ("营地建设", SCIENCE, "矿区连采", "首金协作") and target.get("type") == "inventory":
+            if target.get("prefab") in ("rocks", "goldnugget"):
+                self.memory.record_mining(slot, target["prefab"], now)
+        if title=="营地移栽":
+            self.nursery.accepted(task["target"])
+            return
         if title=="营地建设":
             self.projects.shift.accepted(slot,row,task,now)
             if self.solo_quarry and slot=="buddy1" and len(self.views)==1:
@@ -307,12 +317,15 @@ class CampDispatch:
         shift=self.projects.shift
         shift.observe(world,{"buddy1":row},now)
         allow_fire=cfg.get("controlled_charcoal",True) is True and "ignite_tree" not in denied
-        target=propose(row,denied,self.solo_quarry,shift,now,allow_fire)
+        self.nursery.observe(row["observation"])
+        target=propose(row,denied,self.solo_quarry,shift,now,allow_fire,self.nursery)
         if not target or target["type"] in denied or not camp_constraint(row,"buddy1",target):
             return
         if any(t.get("status") in ("expired","failed") and t.get("target")==target for t in _tasks(row)):
             return
         title={"eat":PANTRY,"cook_meal":KITCHEN}.get(target["type"],"营地建设")
+        if target is self.nursery.offer:
+            title="营地移栽"
         self.enabled=True
         self.views["buddy1"]=dict(row,_local_charcoal=allow_fire)
         self.orders["buddy1"]=(title,target)
@@ -370,6 +383,12 @@ class CampDispatch:
         occupied.update(self.receivers)
         self.science.preferred = self.memory.start(rows, now)
         self.science.stalled = self.memory.rotation_due()
+        for k, r in rows.items():
+            if k in planned and planned[k] is not r:
+                if r.get("_resume_mining"):
+                    planned[k]["_resume_mining"] = r["_resume_mining"]
+                else:
+                    planned[k].pop("_resume_mining", None)
         def take(title,targets):
             nonlocal bank_busy
             for slot,t in targets.items():

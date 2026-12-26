@@ -350,7 +350,8 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
         if loot:return loot
     strategy=row.get("_strategy") or {}
     cargo=MEAT+("monstermeat",) if strategy or known_pot(hh) else MEAT
-    if guard:cargo+=("tallbirdegg",)
+    if guard or "combat" in caps and not {"attack","equip"}.intersection(restricted):
+        cargo+=("tallbirdegg",)
     load=sum(inv.get(p,0) for p in cargo)
     # Healthy hunter stays on a productive shore. Do not hoard when a
     # meat-only teammate is running out or the return window is closing.
@@ -381,6 +382,11 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     combat=guard and "combat" in caps and not {"attack","equip","work"}.intersection(restricted)
     equipped=combat and "equip" in caps and GUARD_KIT<=gear and (b.get("health") or 0)>=.65*(b.get("health_max") or 200)
     armed=equipped and not short
+    wendy_bird=(not guard and b.get("prefab")=="wendy" and not short
+                and "combat" in caps and not {"attack","equip"}.intersection(restricted)
+                and o.get("sister_summoned") and (o.get("sister_ready") or o.get("sister_active"))
+                and bool(gear.intersection({"spear","hambat","tentaclespike","batbat","nightsword","glasscutter","ruins_bat"}))
+                and (b.get("health") or 0)>=.65*(b.get("health_max") or 150))
     local=[e for e in o.get("enemies") or () if e.get("health",1)>0 and (e.get("hostile") or e.get("prefab") in GAME)]
     if local:
         # A lone, confirmed frog does not require the full tallbird kit.
@@ -401,7 +407,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                 return dict(type="move_to",x=round(prey["x"]+(pos["x"]-prey["x"])*7/d,2),
                             z=round(prey["z"]+(pos["z"]-prey["z"])*7/d,2),arrival_radius=2)
         bird=local[0]
-        if (armed and len(local)==1 and bird.get("prefab")=="tallbird"
+        if ((armed or wendy_bird) and len(local)==1 and bird.get("prefab")=="tallbird"
                 and type(bird.get("guid")) is int and bird["guid"]>0 and bird.get("health",0)>0
                 and not bird.get("leader") and not bird.get("follower")
                 and 0<=bird.get("distance",99)<=20 and dist(bird,pos)<=20.1

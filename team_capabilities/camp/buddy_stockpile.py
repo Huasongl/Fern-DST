@@ -10,6 +10,8 @@ PER_BUDDY = {"log": 20, "rocks": 20, "cutgrass": 40, "twigs": 40, "flint": 6, "g
 # Keep active kitchen, lighting, tool and food supplies in the solo host's pack.
 SOLO_STORES = ("nitre", "houndstooth", "marble", "pigskin", "beefalowool", "gears", "silk", "spidergland",
                "goldnugget", "log", "cutgrass", "twigs", "rocks", "flint", "charcoal", "pinecone", "acorn", "cutreeds")
+NURSERY_STORES = frozenset(("dug_berrybush", "dug_berrybush2", "dug_berrybush_juicy", "dug_sapling",
+                            "dug_grass", "spoiled_food", "poop", "guano", "compost", "glommerfuel"))
 # Gross team targets for the first expedition, not a per-player quota.
 FIRST_TRIP = {"log":40, "rocks":40, "goldnugget":20, "charcoal":6, "twigs":16, "flint":8}
 LABEL = {"log": "木头", "rocks": "石头", "cutgrass": "草", "twigs": "树枝", "flint": "燧石", "goldnugget": "金子"}
@@ -70,6 +72,7 @@ def supplies_chest(o):
         allowed.add("spoiled_food")
         if shared and farm.get("solo_storage") is True and obs.get("host_manager") is True and buddy.get("prefab")=="wendy":
             allowed.update(SOLO_STORES)
+            allowed.update(NURSERY_STORES)
     for item in items:
         p = _as_map(item).get("prefab")
         if not isinstance(p, str) or p not in allowed or type(item.get("count")) is not int or item["count"] <= 0:

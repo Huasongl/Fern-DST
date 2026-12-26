@@ -22,13 +22,114 @@ BAG_LIMIT=dict(log=18,rocks=20,twigs=40,cutgrass=40,flint=8,goldnugget=8,
                silk=6,charcoal=6,berries=6,berries_juicy=4,carrot=5,honey=4,
                meat=4,smallmeat=4,froglegs=4,froglegs_cooked=4,cookedmeat=4,cookedsmallmeat=4,meatballs=3)
 
-def expedition_risk(o):
+PASSIVE_WILDLIFE = frozenset({"grassgekko", "rabbit", "butterfly", "perd", "gingerbreadpig"})
+CARNIVORE_PLANTS = frozenset({
+    "berries", "berries_cooked", "berries_juicy", "berries_juicy_cooked",
+    "carrot", "carrot_cooked", "seeds", "seeds_cooked", "ratatouille",
+    "trailmix", "dragonpie", "cactus_meat_cooked", "cookedgreen_cap",
+    "red_cap", "green_cap", "blue_cap", "petals", "sweet_potato",
+    "corn", "pumpkin", "eggplant", "pomegranate", "dragonfruit", "durian",
+    "watermelon", "potato", "tomato", "asparagus", "garlic", "onion", "pepper",
+})
+
+
+def enemy_risk_level(e):
+    """Tier nearby entities: critical (aggro) > hostile > cautious (passive frog) > benign."""
+    if not isinstance(e, dict):
+        return "hostile"
+    if e.get("targeting_buddy") or e.get("targeting_owner"):
+        return "critical"
+    prefab = e.get("prefab")
+    if e.get("hostile") is False:
+        if prefab in PASSIVE_WILDLIFE:
+            return "benign"
+        if prefab == "frog":
+            return "cautious"
+    return "hostile"
+
+
+def passive_frog_safe(enemies):
+    """Ordinary non-chasing frogs allow mining detours unless colliding or swarming."""
+    close_frogs = 0
+    for e in enemies or ():
+        if enemy_risk_level(e) != "cautious":
+            continue
+        d = e.get("distance")
+        if _valid(d):
+            if d < 3.5:
+                return False
+            if d <= 8.0:
+                close_frogs += 1
+    return close_frogs < 3
+
+
+def expedition_risk(o, *, allow_passive_frog=True):
     # Nearby wildlife shares a list with combat targets. Unknown flags, nests,
-    # aggro and server hazard zones still block autonomous departures.
-    return (o.get("escape") or (o.get("perception") or {}).get("hazards")
-            or any(e.get("prefab") not in {"grassgekko","rabbit","butterfly","perd","gingerbreadpig"}
-                   or e.get("hostile") is not False or e.get("targeting_buddy") or e.get("targeting_owner")
-                   for e in o.get("enemies") or ()))
+    # aggro and server hazard zones still block autonomous departures; passive
+    # non-chasing frogs are downgraded to cautious detour unless swarming/close.
+    if o.get("escape") or (o.get("perception") or {}).get("hazards"):
+        return True
+    enemies = o.get("enemies") or ()
+    has_cautious = False
+    for e in enemies:
+        level = enemy_risk_level(e)
+        if level in ("critical", "hostile"):
+            return True
+        if level == "cautious":
+            has_cautious = True
+    if has_cautious and (not allow_passive_frog or not passive_frog_safe(enemies)):
+        return True
+    return False
+
+
+def carried_hunger_points(o, row=None):
+    """Safe carried ration hunger points (strictly honors role diet via observation.foods)."""
+    from team_capabilities.perception.buddy_household import _edible
+    b = (o or {}).get("buddy") or {}
+    inv = _counts(b.get("inventory"))
+    if not inv:
+        return 0.0
+    foods = _edible(o, inv)
+    if not foods:
+        return 0.0
+    reserved = Counter()
+    if isinstance(row, dict):
+        slot = row.get("_camp_slot") or (o or {}).get("buddy_id")
+        member = ((row.get("household") or {}).get("members") or {}).get(slot) or {}
+        reserved = _counts(member.get("reserved"))
+    is_carnivore = b.get("prefab") == "wathgrithr"
+    total = 0.0
+    for prefab, value in foods.items():
+        if is_carnivore and prefab in CARNIVORE_PLANTS:
+            continue
+        usable = max(0, inv[prefab] - reserved[prefab])
+        if usable > 0:
+            total += usable * float(value)
+    return total
+
+
+def effective_hunger_ratio(o, row=None):
+    """Current hunger ratio plus carried safe edible rations, capped at 1.0."""
+    b = (o or {}).get("buddy") or {}
+    h, hmax = b.get("hunger"), b.get("hunger_max")
+    if not (_valid(h) and _valid(hmax) and hmax > 0):
+        return 0.0
+    return min(1.0, (float(h) + carried_hunger_points(o, row)) / float(hmax))
+
+
+def hunger_ready(o, min_effective, *, min_raw=0.35, row=None):
+    """Allow departure when fed OR carrying enough safe rations above the raw floor."""
+    b = (o or {}).get("buddy") or {}
+    h, hmax = b.get("hunger"), b.get("hunger_max")
+    if not (_valid(h) and _valid(hmax) and hmax > 0):
+        return False
+    raw = float(h) / float(hmax)
+    if raw > min_effective:
+        return True
+    if raw < min_raw:
+        return False
+    carried = carried_hunger_points(o, row)
+    return carried > 0 and min(1.0, (float(h) + carried) / float(hmax)) >= min_effective
 
 
 def camp_cooking_fire(row,slot,restricted):

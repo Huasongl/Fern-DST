@@ -102,7 +102,8 @@ function M.new(G,E)
         -- Look up only this previously seen entity, never discover unseen buildings.
         local e=G.Ents[known.guid]
         if not e or not e:IsValid() or e.prefab~=known.prefab then known.invalid="missing";return nil,"building_missing" end
-        if e:HasTag("burnt") or e:HasTag("INLIMBO") then
+        local is_hearth=e.prefab=="campfire" or e.prefab=="firepit" or e.prefab=="coldfire" or e.prefab=="coldfirepit"
+        if (e:HasTag("burnt") and not is_hearth) or e:HasTag("INLIMBO") then
             known.invalid="unavailable";return nil,"building_unavailable"
         end
         if e.components.burnable and e.components.burnable:IsBurning() and e.prefab~="campfire" and e.prefab~="firepit" and e.prefab~="coldfire" and e.prefab~="coldfirepit" then return nil,"building_burning" end

@@ -7,7 +7,8 @@ from time import monotonic, time
 from team_capabilities.camp.buddy_camp import ratios
 from team_capabilities.survival.buddy_evening import light, spectator
 from team_capabilities.camp.buddy_foundation import _distance, _point, survival_goal
-from team_capabilities.camp.buddy_supply import expedition_risk
+from team_capabilities.expedition.buddy_gather import safe_work_health
+from team_capabilities.camp.buddy_supply import expedition_risk, hunger_ready
 
 FLOWER = "abigail_flower"
 DURABLE = (FLOWER, "spear_wathgrithr", "spear", "wathgrithrhat", "armorwood", "footballhat",
@@ -56,9 +57,10 @@ def _eligible(row, distance, owner):
             and not expedition_risk(o) and "collect" in (o.get("capabilities") or ())
             and w.get("phase") in ("day","dusk") and _num(w.get("seconds_until_next_phase"))
             and w["seconds_until_next_phase"] >= (12 if nearby else 35)
-            and (hunger > (.25 if nearby else .50) or provisioned)
+            and (hunger > (.25 if nearby else .50) or provisioned
+                 or hunger_ready(o, 0.50, min_raw=0.35, row=row))
             and stats.get("sanity",0) > .20
-            and (capped or (stats.get("health",0)>=.25 and hp>=40)))
+            and (capped or safe_work_health(b) or (stats.get("health",0)>=.25 and hp>=40)))
 
 def _kit(b,o):
     # GUIDs distinguish spare tools and multiple ground stacks of the same type.
@@ -306,3 +308,22 @@ class Salvage:
         self.drops=[d for d in self.drops if d["items"]]
         self._save()
         return offers
+
+    def has_recoverable(self, slot, prefabs=("pickaxe", "goldenpickaxe")):
+        """Return True if a live, non-exhausted drop still holds any requested tool for slot."""
+        wanted = set(prefabs)
+        for drop in self.drops:
+            items = drop.get("items") or {}
+            if not wanted.intersection(items):
+                continue
+            if drop.get("owner") != slot and all(None in items[p] for p in wanted.intersection(items)):
+                continue
+            if not drop.get("inspect", True):
+                continue
+            if drop.get("legs", 0) >= 16:
+                continue
+            move_tries = (drop.get("tries") or {}).get("move", (0, 0))[0]
+            if move_tries >= 2:
+                continue
+            return True
+        return False
