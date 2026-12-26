@@ -58,13 +58,17 @@ _OPENAI_TARGET_SYNONYMS = {
 }
 
 
-def _normalize_openai_plan(parsed):
+def _normalize_openai_plan(parsed, context=None):
     """Repair common benign JSON slips from OpenAI/DeepSeek models before contract validation."""
     if not isinstance(parsed, dict):
         return parsed
     assignments = parsed.get("assignments")
-    plans = list(assignments.values()) if isinstance(assignments, dict) else [parsed]
-    for plan in plans:
+    if isinstance(assignments, dict):
+        entries = list(assignments.items())
+    else:
+        entries = [(None, parsed)]
+    members = (context or {}).get("members") or {}
+    for slot, plan in entries:
         if not isinstance(plan, dict):
             continue
         tasks = plan.get("tasks")
@@ -74,19 +78,49 @@ def _normalize_openai_plan(parsed):
         for idx, task in enumerate(tasks):
             if not isinstance(task, dict):
                 continue
-            target = task.get("target") if isinstance(task.get("target"), dict) else task
-            ttype = target.get("type")
+            nested = task.get("target")
+            if isinstance(nested, dict):
+                task.pop("target", None)
+                for k, v in nested.items():
+                    if k == "type":
+                        if not task.get("type"):
+                            task["type"] = v
+                    elif k not in task:
+                        task[k] = v
+            ttype = task.get("type")
             if isinstance(ttype, str) and ttype in _OPENAI_TARGET_SYNONYMS:
                 new_type, defaults = _OPENAI_TARGET_SYNONYMS[ttype]
-                target["type"] = new_type
+                task["type"] = new_type
                 for k, v in defaults.items():
-                    target.setdefault(k, v)
+                    task.setdefault(k, v)
             if task.get("focus") is True:
                 prio = task.get("priority") if isinstance(task.get("priority"), int) else 3
                 focused.append((prio, idx, task))
-        if len(focused) > 2:
+        prev_tasks = ((members.get(slot) or {}).get("current_task_board") or {}).get("tasks") or [] if slot else []
+        cancelled = set(plan.get("cancel_task_ids") or ())
+        new_ids = {t.get("id") for t in tasks if isinstance(t, dict) and isinstance(t.get("id"), str)}
+        required_deps = {
+            d for t in tasks if isinstance(t, dict)
+            for d in (t.get("depends_on") or ()) if isinstance(d, str)
+        }
+        required_deps.update(
+            d for t in prev_tasks
+            if isinstance(t, dict) and t.get("id") not in cancelled and t.get("id") not in new_ids
+            for d in (t.get("depends_on") or ()) if isinstance(d, str)
+        )
+        retained_focused = [
+            t for t in prev_tasks
+            if isinstance(t, dict)
+            and t.get("id") not in cancelled
+            and t.get("id") not in new_ids
+            and t.get("focus") is True
+            and not t.get("timing_error")
+            and (t.get("status") != "done" or t.get("id") in required_deps)
+        ]
+        focus_budget = max(0, 2 - len(retained_focused))
+        if len(focused) > focus_budget:
             focused.sort(key=lambda item: (item[0], item[1]))
-            for _, _, extra in focused[2:]:
+            for _, _, extra in focused[focus_budget:]:
                 extra["focus"] = False
     return parsed
 
@@ -363,13 +397,14 @@ def backend_class(api):
                     + "attack, defend_owner, farm_plot, pond_fish, deploy, fertilize, dry_meat, give_owner, give_buddy, "
                     + "drop_item, drop_item_stack, deposit, withdraw, inspect_storage, receive_item, follow, stay, return_owner, "
                     + "use_inventory_item, ignite_ground_item, deploy_structure_item, give_entity, kite_to_landmark, sleep_in_tent."
-                    + "\nAt most 2 tasks per buddy may set focus:true."
+                    + "\nPlace target fields (prefab, count, building_id, x, z, radius, etc.) directly beside 'type' on each task; NEVER nest a 'target' object."
+                    + "\nAt most 2 focused tasks total on the merged board (including retained unfinished tasks)."
                     + "\nExact JSON shape and keys for this turn: "
                     + json.dumps({"assignments": example}, ensure_ascii=False)
                     + "\nReturn ONLY valid JSON covering the requested buddy IDs."
                 )
                 text, _ = _invoke_openai_api(full, spec, cancel)
-                parsed = _normalize_openai_plan(api.extract_json_object(text))
+                parsed = _normalize_openai_plan(api.extract_json_object(text), context)
                 return parsed, json.dumps(parsed, ensure_ascii=False)
             delegate = self._get_delegate(spec, slot_role)
             if not persistent:

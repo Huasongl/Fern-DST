@@ -534,5 +534,7 @@ class CampDispatch:
                   search_budget_distance=90 if short_trip else 700 if travel else 160,
                   search_budget_seconds=32 if short_trip else 180 if long_action else 55)
         board=dict(goal=row["interaction"].get("goal") or "自主合作生存",tasks=[task],cancel_task_ids=ids)
+        from team_capabilities.execution.buddy_forage import fit_focus_budget
+        fit_focus_budget(board,row)
         validate_plan(board,row)
         return board

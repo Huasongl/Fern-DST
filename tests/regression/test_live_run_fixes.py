@@ -70,7 +70,8 @@ class LiveRunAuditFixesTest(unittest.TestCase):
         norm = _normalize_openai_plan(raw)
         tasks = norm["assignments"]["buddy1"]["tasks"]
         self.assertEqual((tasks[0]["type"], tasks[0]["prefab"]), ("equip", "torch"))
-        self.assertEqual((tasks[1]["target"]["type"], tasks[1]["target"]["prefab"]), ("equip", "pickaxe"))
+        self.assertNotIn("target", tasks[1])
+        self.assertEqual((tasks[1]["type"], tasks[1]["prefab"]), ("equip", "pickaxe"))
         self.assertEqual(sum(1 for t in tasks if t.get("focus")), 2)
         self.assertFalse(tasks[2]["focus"])
 
@@ -257,6 +258,134 @@ class LiveRunAuditFixesTest(unittest.TestCase):
         row["observation"]["world"]["seconds_until_next_phase"] = 15
         hint_15 = fire_hint(row, "buddy1")
         self.assertEqual(hint_15.get("候选动作"), {"type": "refuel", "building_id": "building:119618", "fuel_prefab": "log", "count": 1})
+
+    def test_9_openai_normalizer_flattens_nested_target_and_caps_merged_focus(self):
+        from executor.board_contract import validate_team_plan
+
+        context = {
+            "request_ids": ["buddy1"],
+            "members": {
+                "buddy1": {
+                    "interaction": {"enabled": True, "mode": "autonomous", "goal": "建家过冬"},
+                    "current_task_board": {
+                        "kind": "task_board",
+                        "schema": 2,
+                        "execution_policy": "priority_goals",
+                        "day": 4,
+                        "goal": "建家过冬",
+                        "tasks": [
+                            {
+                                "id": "torch_night3",
+                                "title": "craft torch",
+                                "priority": 1,
+                                "focus": True,
+                                "status": "blocked",
+                                "target": {"type": "inventory", "prefab": "torch", "count": 1},
+                                "depends_on": [],
+                            },
+                        ],
+                    },
+                    "observation": {
+                        "bound": True,
+                        "world": {"world_id": "w1", "day": 4, "phase": "day", "season": "autumn"},
+                        "buddy": {"prefab": "wendy", "dead": False, "inventory": {}},
+                        "capabilities": ["collect", "hunger"],
+                        "recipes": {},
+                        "places": {"buildings": []},
+                        "containers": [],
+                    },
+                }
+            },
+        }
+        raw = {
+            "assignments": {
+                "buddy1": {
+                    "reply": "先找胡萝卜吃饱。",
+                    "tasks": [
+                        {
+                            "id": "d4_carrots",
+                            "type": "inventory",
+                            "priority": 1,
+                            "focus": True,
+                            "target": {"prefab": "carrot", "count": 4, "allow_search": True},
+                        },
+                        {
+                            "id": "d4_fill_belly",
+                            "type": "hunger_ratio",
+                            "priority": 2,
+                            "focus": True,
+                            "depends_on": ["d4_carrots"],
+                            "target": {"at_least": 0.75},
+                        },
+                    ],
+                }
+            }
+        }
+        norm = _normalize_openai_plan(raw, context)
+        t0, t1 = norm["assignments"]["buddy1"]["tasks"]
+        self.assertNotIn("target", t0)
+        self.assertEqual(t0["prefab"], "carrot")
+        self.assertNotIn("target", t1)
+        self.assertEqual(t1["at_least"], 0.75)
+        # torch_night3 retains 1 focus slot, so only d4_carrots keeps focus=True
+        self.assertTrue(t0["focus"])
+        self.assertFalse(t1["focus"])
+        validated = validate_team_plan(norm, context)
+        self.assertEqual(len(validated["assignments"]), 1)
+
+    def test_10_fit_focus_budget_handles_done_depended_task(self):
+        from team_capabilities.execution.buddy_forage import fit_focus_budget
+        from executor.board_contract import validate_plan
+
+        row = {
+            "interaction": {"enabled": True, "mode": "autonomous", "goal": "建家过冬"},
+            "current_task_board": {
+                "kind": "task_board",
+                "schema": 2,
+                "execution_policy": "priority_goals",
+                "day": 4,
+                "goal": "建家过冬",
+                "tasks": [
+                    {
+                        "id": "d4_carrots",
+                        "title": "gather carrots",
+                        "priority": 1,
+                        "focus": True,
+                        "status": "done",
+                        "target": {"type": "inventory", "prefab": "carrot", "count": 4},
+                        "depends_on": [],
+                    },
+                    {
+                        "id": "d4_fill_belly",
+                        "title": "fill belly",
+                        "priority": 2,
+                        "focus": True,
+                        "status": "blocked",
+                        "target": {"type": "hunger_ratio", "at_least": 0.75},
+                        "depends_on": ["d4_carrots"],
+                    },
+                ],
+            },
+            "observation": {
+                "bound": True,
+                "world": {"world_id": "w1", "day": 4, "phase": "day", "season": "autumn"},
+                "buddy": {"prefab": "wendy", "dead": False, "inventory": {"carrot": 1}},
+                "capabilities": ["collect", "eat", "hunger"],
+                "recipes": {},
+                "places": {"buildings": []},
+                "containers": [],
+            },
+        }
+        patch = {
+            "goal": "建家过冬",
+            "tasks": [{"id": "0_snack_1", "title": "eat", "priority": 1, "focus": True, "target": {"type": "eat", "prefab": "carrot", "count": 1}}],
+            "cancel_task_ids": [],
+        }
+        fit_focus_budget(patch, row)
+        # Must demote d4_carrots (done, still retained due to depends_on) so merged board has <= 2 focused tasks
+        demoted = {t["id"]: t["focus"] for t in patch["tasks"]}
+        self.assertFalse(demoted.get("d4_carrots", True))
+        validate_plan(patch, row)
 
 
 if __name__ == "__main__":

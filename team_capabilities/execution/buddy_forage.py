@@ -25,6 +25,66 @@ from common.camp_work import SAFE_MEALS
 from common.game_rules import ROAST_ONLY_MEATS, SAFE_FOOD_PREFABS
 from executor.board_contract import validate_plan
 
+_FOCUS_KEEP_FIELDS = (
+    "id", "title", "priority", "target", "depends_on", "action_hints", "reason",
+    "start_at", "duration", "end_at", "at",
+    "search_budget_distance", "search_budget_seconds",
+)
+
+
+def fit_focus_budget(patch, row, *, protected=None):
+    """Demote excess retained focused tasks so merged boards stay within MAX_FOCUS_TASKS (2)."""
+    if not isinstance(patch, dict) or not isinstance(patch.get("tasks"), list):
+        return patch
+    prot = protected if protected is not None else PROTECTED
+    all_tasks = ((row or {}).get("current_task_board") or {}).get("tasks") or []
+    patch_tasks = list(patch["tasks"])
+    cancelled = set(patch.get("cancel_task_ids") or ())
+    patch_ids = {t.get("id") for t in patch_tasks if isinstance(t, dict) and isinstance(t.get("id"), str)}
+    required_deps = {
+        d for t in patch_tasks if isinstance(t, dict)
+        for d in (t.get("depends_on") or ()) if isinstance(d, str)
+    }
+    required_deps.update(
+        d for t in all_tasks
+        if isinstance(t, dict) and t.get("id") not in cancelled and t.get("id") not in patch_ids
+        for d in (t.get("depends_on") or ()) if isinstance(d, str)
+    )
+    kept_focused = [
+        t for t in all_tasks
+        if isinstance(t, dict)
+        and t.get("id") not in cancelled
+        and t.get("id") not in patch_ids
+        and t.get("focus") is True
+        and not t.get("timing_error")
+        and (t.get("status") != "done" or t.get("id") in required_deps)
+    ]
+    new_focused = sum(
+        1 for t in patch_tasks
+        if isinstance(t, dict) and t.get("focus") is True and not t.get("timing_error")
+    )
+    overflow = len(kept_focused) + new_focused - 2
+    if overflow > 0 and kept_focused:
+        order = sorted(
+            kept_focused,
+            key=lambda t: (
+                0 if t.get("status") in ("done", "failed", "expired") else (1 if t.get("status") == "blocked" else 2),
+                1 if (t.get("target") or {}).get("type") in prot else 0,
+                -(t.get("priority") if isinstance(t.get("priority"), int) else 3),
+            ),
+        )
+        for demote in order[:overflow]:
+            cleaned = {k: demote[k] for k in _FOCUS_KEEP_FIELDS if k in demote and demote[k] is not None}
+            cleaned["focus"] = False
+            patch_tasks.append(cleaned)
+        patch["tasks"] = patch_tasks
+    return patch
+
+
+def _validate_patch(patch, row):
+    fit_focus_budget(patch, row)
+    return validate_plan(patch, row)
+
 SLOT = "buddy1"
 PREFIX = "0_snack_"
 START, FORAGE_STOP, EAT_STOP = 0.50, 0.75, 0.85
@@ -501,7 +561,7 @@ class Forager:
                 task=dict(id=PREFIX+uuid4().hex[:12],title="就近取暖",priority=1,focus=True,target=warm)
                 patch=dict(goal=control.get("goal") or board.get("goal") or "自主生存",
                            tasks=[task],cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                validate_plan(patch,row)
+                _validate_patch(patch,row)
                 return patch
         if (not live and now>=self.voice_until
                 and row.get("review_reason") not in DUE):
@@ -522,7 +582,7 @@ class Forager:
                               search_budget_seconds=32 if target["type"]=="return_home" else 12)
                     patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
                                cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                    validate_plan(patch,row)
+                    _validate_patch(patch,row)
                     return patch
             # Eat one safe portion, then recheck real stats before the next trip.
             if (ratio<EAT_STOP and distance<=10 and phase in ("day","dusk","night")
@@ -536,7 +596,7 @@ class Forager:
                     task=dict(id=PREFIX+uuid4().hex[:12],title="营地用餐",priority=1,focus=True,target=meal)
                     patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
                                cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                    validate_plan(patch,row)
+                    _validate_patch(patch,row)
                     return patch
             # Rest and finish a ready camp shelter before discretionary trips.
             shelter=first_guard(row,self.slot,restricted) if distance<=10 and not row.get("paused") else None
@@ -549,7 +609,7 @@ class Forager:
                 task=dict(id=PREFIX+uuid4().hex[:12],title=title,priority=1,focus=True,target=shelter)
                 patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
                            cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                validate_plan(patch,row)
+                _validate_patch(patch,row)
                 return patch
             # The site is only a hint. Each leg is revalidated, and a pickup
             # always names a visible inventory entity, never a plant or recipe.
@@ -569,7 +629,7 @@ class Forager:
                               search_budget_distance=90,search_budget_seconds=32)
                     patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
                                cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                    validate_plan(patch,row)
+                    _validate_patch(patch,row)
                     return patch
             # Native fill/cast must win over a new patrol, never over an emergency.
             pond = row.get("_pond_offer")
@@ -589,7 +649,7 @@ class Forager:
                             priority=1, focus=True, search_budget_distance=160, search_budget_seconds=50)
                 patch = dict(goal=control.get("goal") or "自主生存", tasks=[task],
                              cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                validate_plan(patch, row)
+                _validate_patch(patch, row)
                 return patch
             # A confirmed kit step must win over generic rabbit and hunting surveys.
             guard=first_guard(row,self.slot,restricted)
@@ -632,7 +692,7 @@ class Forager:
                               search_budget_distance=120,search_budget_seconds=45)
                     patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
                                cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                    validate_plan(patch,row)
+                    _validate_patch(patch,row)
                     return patch
             # Shared evidence selects only a single local step. Never replace a live task.
             if (row.get("_offer") and row["_offer"][0]!="回收遗物" and not row.get("active_task_id") and not row.get("paused")
@@ -655,7 +715,7 @@ class Forager:
                               search_budget_distance=90,search_budget_seconds=32)
                     patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
                                cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                    validate_plan(patch,row)
+                    _validate_patch(patch,row)
                     return patch
             if guard:
                 if now<getattr(self,"guard_after",0):return
@@ -666,7 +726,7 @@ class Forager:
                           priority=1,focus=True,target=guard,search_budget_distance=100,search_budget_seconds=36)
                 patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
                            cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                validate_plan(patch,row)
+                _validate_patch(patch,row)
                 return patch
         if b.get("prefab")=="wathgrithr" and any(e.get("hostile") and (e.get("distance") or 0)<=16
                 for e in o.get("enemies") or ()):return
@@ -726,7 +786,7 @@ class Forager:
                           search_budget_distance=90 if title=="沿途返营" else 32,search_budget_seconds=32 if title=="沿途返营" else 16)
                 patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
                            cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
-                validate_plan(patch,row)
+                _validate_patch(patch,row)
                 return patch
         settled=manager and not self.hungry and not alarms and ratio>START
         farming=settled and bool((o.get("farm") or {}).get("near_home")) and "farm_plot" not in restricted
@@ -1031,38 +1091,13 @@ class Forager:
             if (t["id"] not in deps and t["id"] not in own and t["id"].startswith(PREFIX)
                     and t.get("status") in {"failed","expired"}):
                 own.append(t["id"])
-        patch_tasks = [task]
-        # Respect MAX_FOCUS_TASKS (2): if existing non-cancelled tasks already hold >=2
-        # focus slots, demote the lowest-priority excess focused task(s) so emergency
-        # local foraging/lighting patches are never rejected by board_contract.
-        kept_focused = [
-            t for t in all_tasks
-            if t["id"] not in own and t.get("focus") and t.get("status") != "done"
-        ]
-        if len(kept_focused) >= 2:
-            keep_fields = (
-                "id", "title", "priority", "target", "depends_on", "action_hints", "reason",
-                "at", "start_at", "end_at", "deadline", "duration_seconds",
-                "search_budget_distance", "search_budget_seconds",
-            )
-            order = sorted(
-                kept_focused,
-                key=lambda t: (
-                    1 if (t.get("target") or {}).get("type") in PROTECTED else 0,
-                    -(t.get("priority") if isinstance(t.get("priority"), int) else 3),
-                ),
-            )
-            for demote in order[: len(kept_focused) - 1]:
-                cleaned = {k: demote[k] for k in keep_fields if k in demote and demote[k] is not None}
-                cleaned["focus"] = False
-                patch_tasks.append(cleaned)
         patch = {
             "goal": control.get("goal") or board.get("goal") or "自主生存",
-            "tasks": patch_tasks,
+            "tasks": [task],
             "cancel_task_ids": own,
         }
         # Validate against exactly the same capability, dependency, and slot checks as MCP.
-        validate_plan(patch, row)
+        _validate_patch(patch, row)
         return patch
 
     async def bulk_step(self,client,row,now,restricted,patch=None):
@@ -1122,7 +1157,7 @@ class Forager:
         prior=(row.get("current_task_board") or {}).get("tasks") or []
         board=dict(goal=c.get("goal") or "自主生存",tasks=[task],
                    cancel_task_ids=[t["id"] for t in prior if t["id"] in self.owned])
-        validate_plan(board,row)
+        _validate_patch(board,row)
         result=await client.rpc("submit_task_board",board={"assignments":{self.slot:board}},
                                 versions={self.slot:row["version"]})
         if not result.get("accepted"):return False
@@ -1378,14 +1413,14 @@ class Forager:
                                   search_budget_seconds=12,search_budget_distance=36)
                         patch=dict(goal=r["interaction"].get("goal") or "自主生存",tasks=[task],
                                    cancel_task_ids=[t["id"] for t in prior if t["id"] in self.owned])
-                        validate_plan(patch,r)
+                        _validate_patch(patch,r)
             # Never cancel an ordinary board just because it was previewed as
             # idle. Only the exact assignment selected in this snapshot may win.
             assigned=bool(offer and patch and (patch["tasks"][0]["title"],patch["tasks"][0]["target"])==offer)
             if replacing:
                 if not assigned:return True
                 if replacing not in patch["cancel_task_ids"]:patch["cancel_task_ids"].append(replacing)
-                validate_plan(patch,original)
+                _validate_patch(patch,original)
             recovering=assigned and offer[0]=="回收遗物"
             pond_step=bool(patch and pond_offer and (patch["tasks"][0]["title"],patch["tasks"][0]["target"])==pond_offer)
             # The normal camp radius disallows arbitrary gifts. Only a fresh,
