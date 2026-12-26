@@ -247,6 +247,19 @@ def choose(o, tasks, search_ok, attempt=0, *, allow_forage=True, skip_search=(),
     nearest = {}
     for item in sorted(o.get("nearby") or [], key=lambda i: i["distance"]):
         nearest.setdefault(item["product"], item)
+    # Picking up dropped meat/eggs for cooking beats walking for low-value carrots.
+    if not danger(o):
+        for product in ("meat","tallbirdegg","smallmeat","froglegs","drumstick"):
+            item=nearest.get(product)
+            if (item and item.get("kind")=="pickup" and item.get("guid")
+                    and item.get("can_take") is not False and not _is_food_stale_or_spoiled(item)
+                    and item.get("guid") not in (o.get("_team_claimed_guids") or ())
+                    and product not in reserved and product not in skip_pick
+                    and (not is_carnivore or not (o["buddy"].get("inventory") or {}).get(product))
+                    and (o["buddy"].get("inventory") or {}).get(product,0)<100
+                    and 0<=item["distance"]<=12 and safe_pick(o,item)):
+                cnt=(o["buddy"].get("inventory") or {}).get(product,0)
+                return dict(type="inventory",prefab=product,count=cnt+1,allow_search=False)
     for product,item in sorted(nearest.items(),key=lambda p:(p[0] in ('seeds','seeds_cooked'),p[0]=='carrot',p[1]['distance'])):
         if (
             product in SAFE_FOOD_PREFABS
@@ -266,26 +279,31 @@ def choose(o, tasks, search_ok, attempt=0, *, allow_forage=True, skip_search=(),
                     "count": count + 1,
                     "allow_search": False,
                 }
-    # Picking up meat for cooking does not permit eating unsafe raw food.
-    if is_carnivore and not danger(o):
-        for product in ("meat","smallmeat","froglegs","drumstick"):
-            item=nearest.get(product)
-            if (item and item.get("kind")=="pickup" and item.get("guid")
-                    and item.get("can_take") is not False and not _is_food_stale_or_spoiled(item)
-                    and item.get("guid") not in (o.get("_team_claimed_guids") or ())
-                    and product not in reserved and product not in skip_pick
-                    and not (o["buddy"].get("inventory") or {}).get(product)
-                    and 0<=item["distance"]<=12 and safe_pick(o,item)):
-                return dict(type="inventory",prefab=product,count=1,allow_search=False)
     if search_ok and "search" in caps and (o.get("perception") or {}).get("points"):
+        day = ((o.get("world") or {}).get("day") or 1)
+        b_now = o.get("buddy") or {}
+        h_ratio = (b_now.get("hunger", 0) / b_now["hunger_max"]) if b_now.get("hunger_max") else 0.0
+        # From Day 3+ when not critically hungry (>33%), avoid long-range carrot hunts
+        # (+12.5 hunger even roasted); search berries (Crock Pot Meatball fillers) first
+        # and keep carrot as emergency fallback only.
+        search_pool = ["berries", "berries_juicy"] if (day >= 3 and h_ratio > 0.33) else SEARCH_FOR
         products = [
             x
-            for x in SEARCH_FOR
+            for x in search_pool
             if (not is_carnivore or x not in CARNIVORE_INEDIBLE_PLANTS)
             and x not in reserved
             and x not in nearest
             and x not in skip_search
         ]
+        if not products and search_pool is not SEARCH_FOR:
+            products = [
+                x
+                for x in SEARCH_FOR
+                if (not is_carnivore or x not in CARNIVORE_INEDIBLE_PLANTS)
+                and x not in reserved
+                and x not in nearest
+                and x not in skip_search
+            ]
         if products:
             return {"type": "explore", "cells": 5, "stop_on_products": products,
                     **({"direction":"west"} if attempt==1 else {})}
@@ -973,7 +991,7 @@ class Forager:
                 skip.update(k for k,v in (b.get("inventory") or {}).items() if v)
                 if self.search_count==3:
                     skip.add(getattr(self,"last_food_search",None) or first)
-                order=(first,other,"carrot") if self.search_count==2 else ("carrot",other,first)
+                order=(first,other,"carrot")
                 product=next((p for p in order if p not in skip),None)
                 if product and "inventory" not in restricted and "collect" in o["capabilities"]:
                     target=dict(type="inventory",prefab=product,count=1,allow_search=True)

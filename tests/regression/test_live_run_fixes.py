@@ -387,6 +387,73 @@ class LiveRunAuditFixesTest(unittest.TestCase):
         self.assertFalse(demoted.get("d4_carrots", True))
         validate_plan(patch, row)
 
+    def test_11_wendy_clears_quarry_tallbird_while_abigail_engages_and_pack_near_full(self):
+        from team_capabilities.combat.buddy_hunts import route
+
+        # Replays exact 12:40 live quarry state: Abigail engaging tallbird, 14/15 pack, pickaxe only, hunger 40%
+        row = {
+            "ready": True,
+            "interaction": {"enabled": True, "mode": "autonomous", "goal": "建家过冬"},
+            "household": {"world_id": "w1", "complete": True, "stock": {}, "hunt_marks": [], "members": {"buddy1": {"verified": True}}},
+            "observation": {
+                "bound": True,
+                "host_manager": True,
+                "owner": {"guid": 1},
+                "world": {"world_id": "w1", "day": 4, "phase": "day", "season": "autumn", "seconds_until_next_phase": 180},
+                "buddy": {
+                    "guid": 1, "prefab": "wendy", "dead": False,
+                    "health": 150, "health_max": 150, "hunger": 60, "hunger_max": 150, "sanity": 180, "sanity_max": 200,
+                    "position": {"x": 20, "z": 0},
+                    "inventory": {f"item_{i}": 1 for i in range(13)} | {"pickaxe": 1},
+                },
+                "places": {"home": {"id": "home:1", "x": 0, "z": 0}, "buildings": []},
+                "capabilities": ["combat", "attack", "equip", "move", "collect", "home"],
+                "equipment": [
+                    {"guid": 10, "prefab": "pickaxe", "usable": True},
+                    {"guid": 11, "prefab": "torch", "usable": True, "fuel_percent": 0.9},
+                ],
+                "sister_summoned": True,
+                "sister_ready": True,
+                "sister_active": True,
+                "sister_target": "tallbird",
+                "enemies": [{"guid": 888, "prefab": "tallbird", "health": 720, "hostile": True, "distance": 9, "x": 29, "z": 0}],
+                "perception": {"hazards": []},
+                "nearby": [],
+            },
+        }
+        act = route(row, "buddy1", restricted=set())
+        self.assertEqual(act, {"type": "attack", "target_guid": 888, "min_health_ratio": 0.45})
+
+    def test_12_day3_forage_deprioritizes_carrot_search_and_picks_dropped_meat_first(self):
+        from team_capabilities.execution.buddy_forage import choose
+
+        obs = {
+            "world": {"day": 4, "phase": "day", "seconds_until_next_phase": 180},
+            "buddy": {"prefab": "wendy", "hunger": 65, "hunger_max": 150, "position": {"x": 0, "z": 0}, "inventory": {}},
+            "capabilities": ["eat", "collect", "search"],
+            "foods": [],
+            "nearby": [
+                {"guid": 1, "product": "carrot", "kind": "pick", "distance": 4, "x": 4, "z": 0},
+                {"guid": 2, "product": "meat", "kind": "pickup", "distance": 8, "x": 8, "z": 0},
+            ],
+            "perception": {"points": [{"x": 10, "z": 10}], "hazards": []},
+        }
+        # Visible dropped meat beats closer carrot
+        act_meat = choose(obs, [], search_ok=True)
+        self.assertEqual(act_meat, {"type": "inventory", "prefab": "meat", "count": 1, "allow_search": False})
+
+        # Day 4 long-range search at 43% hunger: searches berries, omits low-value carrot
+        obs["nearby"] = []
+        act_search = choose(obs, [], search_ok=True)
+        self.assertEqual(act_search["type"], "explore")
+        self.assertNotIn("carrot", act_search["stop_on_products"])
+        self.assertIn("berries", act_search["stop_on_products"])
+
+        # Starving (<=28%) emergency fallback still allows carrot
+        obs["buddy"]["hunger"] = 30
+        act_emerg = choose(obs, [], search_ok=True)
+        self.assertIn("carrot", act_emerg["stop_on_products"])
+
 
 if __name__ == "__main__":
     unittest.main()

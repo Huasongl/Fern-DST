@@ -43,7 +43,7 @@ function Duel.clear_nest(G,E,a,nest)
     return clear_area(G,E,a,nest)
 end
 
-local WENDY_WEAPONS={spear=true,hambat=true,tentaclespike=true,batbat=true,nightsword=true,glasscutter=true,ruins_bat=true}
+local WENDY_WEAPONS={spear=true,hambat=true,tentaclespike=true,batbat=true,nightsword=true,glasscutter=true,ruins_bat=true,axe=true,goldenaxe=true,pickaxe=true,goldenpickaxe=true}
 
 function Duel.fresh_bat(item)
     local c=item and item.prefab=="hambat" and item.components

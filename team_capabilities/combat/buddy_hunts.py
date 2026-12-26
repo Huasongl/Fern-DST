@@ -367,27 +367,48 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
             return dict(type="return_home",home_id=home["id"])
         return
     if (w["phase"]!="day" or left<55 or not b.get("hunger_max")
-            or w.get("issnowing") or len(inv)>=12
+            or w.get("issnowing")
             or any(x.get("targeting_buddy") or x.get("targeting_owner") for x in o.get("enemies") or [])):return
     ratio=b.get("hunger",0)/b["hunger_max"]
-    if ratio<=.25 or (not guard and ratio<.50):return
+    gear={g["prefab"] for g in o.get("equipment") or () if g.get("usable") and g.get("prefab")}
+    combat=guard and "combat" in caps and not {"attack","equip","work"}.intersection(restricted)
+    equipped=combat and "equip" in caps and GUARD_KIT<=gear and (b.get("health") or 0)>=.65*(b.get("health_max") or 200)
     short=ratio<.50 or left<90
+    armed=equipped and not short
+    wendy_weapons={"spear","hambat","tentaclespike","batbat","nightsword","glasscutter","ruins_bat",
+                   "axe","goldenaxe","pickaxe","goldenpickaxe"}
+    wendy_bird=(not guard and b.get("prefab")=="wendy" and left>=55
+                and "combat" in caps and not {"attack","equip"}.intersection(restricted)
+                and o.get("sister_summoned") and (o.get("sister_ready") or o.get("sister_active"))
+                and bool(gear.intersection(wendy_weapons))
+                and (b.get("health") or 0)>=.65*(b.get("health_max") or 150)
+                and ratio>=.35)
+    local=[e for e in o.get("enemies") or () if e.get("health",1)>0 and (e.get("hostile") or e.get("prefab") in GAME)]
+    # Clear an immediately visible lone Tallbird (e.g. guarding quarry gold) even when
+    # Abigail is already engaging it, bag has 12-14 stacks, or hunger is 35%-50%:
+    # killing it yields 2x big meat + tallbirdegg and clears safe mining access.
+    if (wendy_bird and len(local)==1 and local[0].get("prefab")=="tallbird"
+            and (len(inv)<15 or any(inv.get(p) for p in ("meat","tallbirdegg")))):
+        bird=local[0]
+        if (type(bird.get("guid")) is int and bird["guid"]>0 and bird.get("health",0)>0
+                and not bird.get("leader") and not bird.get("follower")
+                and 0<=bird.get("distance",99)<=20 and dist(bird,pos)<=20.1
+                and not any(h.get("prefab") not in ("tallbird","tallbirdnest") for h in (o.get("perception") or {}).get("hazards") or [])):
+            d=dist(bird,pos)
+            if d>16 or bird["distance"]>16:
+                if d>16 and "move" in caps and "move_to" not in restricted:
+                    return dict(type="move_to",x=round(bird["x"]+(pos["x"]-bird["x"])*12/d,2),
+                                z=round(bird["z"]+(pos["z"]-bird["z"])*12/d,2),arrival_radius=2)
+                return
+            return dict(type="attack",target_guid=bird["guid"],min_health_ratio=.45)
+    if len(inv)>=12:return
+    if ratio<=.25 or (not guard and ratio<.50):return
     shortage=row.get("_guard_needs_meat") and need_legs
     # Aggressive stance does not imply an active fight. While supplying a
     # hungry guard the native sister can follow Wendy to the next shoreline.
     if not guard and (not o.get("sister_ready") or o.get("sister_target")
                       or o.get("sister_active") and not (shortage or silk_run)):return
     if not silk_run and (not guard or any(inv.get(p) for p in RATIONS)) and sum((hh.get("stock") or {}).get(p,0) for p in RATIONS)>=8:return
-    gear={g["prefab"] for g in o.get("equipment") or () if g.get("usable") and g.get("prefab")}
-    combat=guard and "combat" in caps and not {"attack","equip","work"}.intersection(restricted)
-    equipped=combat and "equip" in caps and GUARD_KIT<=gear and (b.get("health") or 0)>=.65*(b.get("health_max") or 200)
-    armed=equipped and not short
-    wendy_bird=(not guard and b.get("prefab")=="wendy" and not short
-                and "combat" in caps and not {"attack","equip"}.intersection(restricted)
-                and o.get("sister_summoned") and (o.get("sister_ready") or o.get("sister_active"))
-                and bool(gear.intersection({"spear","hambat","tentaclespike","batbat","nightsword","glasscutter","ruins_bat"}))
-                and (b.get("health") or 0)>=.65*(b.get("health_max") or 150))
-    local=[e for e in o.get("enemies") or () if e.get("health",1)>0 and (e.get("hostile") or e.get("prefab") in GAME)]
     if local:
         # A lone, confirmed frog does not require the full tallbird kit.
         if (combat and "equip" in caps and len(local)==1 and local[0].get("prefab")=="frog"
@@ -446,7 +467,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                 m=min(near,key=lambda p:dist(p,pos))
                 return dict(type="move_to",x=m["x"],z=m["z"],arrival_radius=3)
 
-    types=POND_HUNT|{"tallbird","tallbirdnest"} if armed else POND_HUNT
+    types=POND_HUNT|{"tallbird","tallbirdnest"} if (armed or wendy_bird) else POND_HUNT
     if silk_run:
         types={"spider","spiderden"}
     if (not guard or equipped) and "move" in caps and "move_to" not in restricted:
@@ -460,7 +481,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
             if any(not x.get("remembered") and x["kind"] not in family|SMALL_GAME and dist(m,x)<18 for x in hh["hunt_marks"]):continue
             # Silk is useful, but a spider is not a source of edible frog legs.
             rank=int((guard or need_legs) and m["kind"] not in ("frog","pond"))
-            if guard and m["kind"] not in POND_HUNT:
+            if (guard or wendy_bird) and m["kind"] not in POND_HUNT:
                 # A recent single sighting beats a speculative pond visit.
                 # A nest alone never authorizes combat or harvesting.
                 if any(x is not m and x["kind"]=="tallbird" and dist(m,x)<18 for x in hh["hunt_marks"]):continue
@@ -485,7 +506,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
         sites=["pond","spiderden"] if not guard or equipped else []
         if silk_run:
             sites=["spiderden"]
-        if armed:sites.append("tallbirdnest")
+        if armed or wendy_bird:sites.append("tallbirdnest")
         # Keep both discovery stops when scouting unexplored ground.
         stops=[p for p in sites if p not in visible]
         direction=_guard_bearing(o["perception"],pos,attempt) if guard else ("east","ne","se","north","west","south")[attempt]

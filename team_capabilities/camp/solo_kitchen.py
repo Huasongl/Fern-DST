@@ -121,7 +121,7 @@ def _stash_at_home(row, home, bag, free, caps, denied, needed=None):
     reserved = _counts(me.get("reserved"))
     need = Counter(needed or {})
     blocked = set(row.get("unsafe_products") or ()) | _SOUL_ITEMS
-    use_stack = "drop_item_stack" in caps
+    use_stack = "drop_item" not in caps and "drop_item_stack" in caps
 
     equipped_prefabs = {e.get("prefab") for e in (o.get("equipment") or ()) if e.get("equipped")}
     lights = [e for e in (o.get("equipment") or ()) if e.get("usable") and e.get("prefab") in _LIGHT_PREFABS]
