@@ -27,25 +27,24 @@
 例如：`buddy`、`camp`、`combat`、`survival`、`planner`、`voice`、`lua`、`skin`、`release`、`docs` 等。
 
 ### `summary` 与正文要求
-- **首行（Subject）**：使用**简洁英文祈使句**，冒号后首字母小写，末尾**不加句号**；尽量控制在 72 字符以内。
-- **正文（Body，非微小改动建议补充）**：借鉴 Chromium 等大型仓库规范，空一行后简述 **Why（根因、背景与设计取舍）**，而不是复述 diff；避免后续协作者或 Agent 误改回旧坑（如每行尽量 72 字符内折行）。
-- **验证尾注（`Test:` Footer，涉及代码改动时建议补充）**：在最末段用 `Test:` 标明实际执行的测试命令与结果（若为纯文档改动可写 `Test: not applicable (docs only)` 或省略）。
+- **首行（Subject）**：采用 **英文 Conventional Commits 前缀 + 简洁中文说明**，冒号后接一句话概括核心改动，末尾**不加句号**；尽量简明易扫读。
+- **正文（Body，非微小改动建议补充）**：借鉴 Chromium 等大型仓库规范，空一行后用中文简述 **Why（根因、背景与设计取舍）**，而不是复述 diff；避免后续协作者或 Agent 误改回旧坑。
+- **验证尾注（`Test:` Footer，涉及代码改动时建议补充）**：在最末段用 `Test:` 标明实际执行的测试命令与结果（纯文档改动可写 `Test: git diff --check (docs only)` 或省略）。
 - 完整示例：
   ```text
-  fix(camp): clarify existing tech stations in planner prompts
+  feat(combat): 温蒂带阿比盖尔直清矿区高脚鸟并优先大肉口粮
 
-  Stateless planner calls saw remote researchlab entries marked
-  "unconfirmed" without an explicit building_id and rebuilt a second lab
-  in the wild. Surface existing tech station IDs/coordinates in base_plan
-  and foundation_hint instead of adding a global hard-ban, keeping
-  satellite outposts possible.
+  实局前5天中，肥鱼遇高脚鸟因阿比盖尔接战状态、背包12～14格及仅持斧/镐被拦下，
+  导致0次主动攻击；同时本地觅食发起了52次低收益胡萝卜搜索（生/熟仅+12.5饱食）。
+  现放开温蒂+阿比盖尔清场落单高脚鸟拿2大肉+鸟蛋并清出金矿，第3天起降级远寻胡萝卜、
+  优先拾肉与浆果入锅，同时将家内满包放地改为优先使用原生 drop_item。
 
-  Test: unittest discover -s tests (384/384 OK); xiaobai.py --check
+  Test: unittest discover -s tests (388/388 OK, skipped=1); xiaobai.py --check
   ```
 - 纯微调/单行文档修改可只写首行，例如：
-  - `fix(skin): darken DeepSeek and Gemini neutral mouths and bump to v0.11.2`
-  - `chore(release): bump team_capabilities to v0.13.1`
-  - `docs: add AGENTS.md with upstream Conventional Commits guidelines`
+  - `fix(camp): 在规划提示中明示已建科技站坐标与编号`
+  - `chore(release): 同步 team_capabilities 版本至 v0.13.1`
+  - `docs: 调整提交规范为英文前缀加中文说明`
 - 不要把大段临时调试日志贴进 commit message。
 - 涉及用户可感知的行为/玩法变更时，同步更新根目录 [CHANGELOG.md](CHANGELOG.md)。
 
