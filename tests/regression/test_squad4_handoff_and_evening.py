@@ -35,7 +35,7 @@ def make_squad4():
         "buddy1": ("wendy", "肥鱼", dict(x=2, z=0)),
         "buddy2": ("wickerbottom", "小克", dict(x=0, z=0)),
         "buddy3": ("winona", "阿吉", dict(x=-2, z=0)),
-        "buddy4": ("wathgrithr", "米妮", dict(x=0, z=2)),
+        "buddy4": ("wathgrithr", "小妮", dict(x=0, z=2)),
     }
     for slot, (prefab, name, pos) in specs.items():
         row = rows[slot]

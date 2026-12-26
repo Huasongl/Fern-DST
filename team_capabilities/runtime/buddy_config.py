@@ -66,8 +66,8 @@ DEFAULT_BUDDY3: dict = {
 }
 
 DEFAULT_BUDDY4: dict = {
-    "name": "米妮",
-    "aliases": ["小米", "米尼"],
+    "name": "小妮",
+    "aliases": ["米妮", "小米", "米尼"],
     "character": "wathgrithr",
     "role": "combat_scout",
     "backend": {"type": "agy", "model": "gemini-4-neon-high", "effort": "high"},
@@ -179,25 +179,63 @@ def load_config(path: Path | None = None) -> dict:
     return cfg
 
 
-def is_wendy_host(row: dict, slot: str) -> bool:
-    """Only the mod can certify the automated Wendy host. Absence of peers is insufficient."""
+def _managed_host(row: dict, character: str) -> bool:
+    """Require the mod flag and the actual player GUID, not just a matching name."""
     o = row.get("observation") or {}
     b = o.get("buddy") or {}
-    return (slot == "buddy1" and o.get("host_manager") is True and not row.get("is_self")
-            and not o.get("is_self") and b.get("prefab") == "wendy" and bool(b.get("guid"))
+    return (o.get("host_manager") is True and not row.get("is_self")
+            and not o.get("is_self") and b.get("prefab") == character and bool(b.get("guid"))
             and b["guid"] == (o.get("owner") or {}).get("guid"))
 
 
+def is_wendy_host(row: dict, slot: str) -> bool:
+    return slot == "buddy1" and _managed_host(row, "wendy")
+
+
+def _wendy_capabilities(cfg):
+    actor = dict(cfg["buddies"]["buddy1"])
+    # Preserve explicit custom policies. Only remove the default forager limits.
+    if set(actor.get("restricted_actions") or ()) == set(DEFAULT_FORAGER_BLOCKED):
+        actor["restricted_actions"] = ["give_owner", "receive_item", "defend_owner", "farm_plot"]
+    return actor
+
+
 def for_roster(cfg: dict, members: dict) -> dict:
-    """Project the opted-in solo host for this observation only. Never infer it from missing peers."""
+    """Project the actual managed roster without changing other worlds' defaults."""
+    if set(members or {}) == set(VALID_SLOTS) and set(VALID_SLOTS) <= set(cfg.get("buddies", {})):
+        # Keep planners independent even while one peer is rebinding.
+        cfg = {**cfg, "shared_codex_planner": False, "team_strategy": False,
+               "local_routines": True, "independent_squad": True}
+        if (is_wendy_host(members["buddy1"] or {}, "buddy1")
+                or _managed_host(members["buddy2"] or {}, "wickerbottom")):
+            roster = dict(cfg["buddies"])
+            roster["buddy1"] = _wendy_capabilities(cfg)
+            for slot, blocked in (("buddy3",DEFAULT_TRANSPLANTER_BLOCKED), ("buddy4",DEFAULT_COMBAT_SCOUT_BLOCKED)):
+                if set(roster[slot].get("restricted_actions") or ()) == set(blocked):
+                    roster[slot] = {**roster[slot], "restricted_actions": [
+                        action for action in blocked if action not in ("withdraw","deposit","inspect_storage")]}
+            peer = ((members["buddy2"] or {}).get("observation") or {}).get("buddy") or {}
+            if peer.get("prefab") in ("wilson","wickerbottom"):
+                roster["buddy2"] = {**roster["buddy2"], "character":peer["prefab"]}
+            cfg["buddies"] = roster
+        return cfg
+    if (set(members or {}) == {"buddy1", "buddy2"}
+            and set(members) <= set(cfg.get("buddies") or {})
+            and is_wendy_host(members["buddy1"] or {}, "buddy1")):
+        peer = members["buddy2"] or {}
+        obs = peer.get("observation") or {}
+        actor = obs.get("buddy") or {}
+        host = members["buddy1"]["observation"]["buddy"]
+        if (not peer.get("is_self") and not obs.get("is_self") and not obs.get("host_manager")
+                and actor.get("prefab") == "wilson" and actor.get("guid")
+                and actor["guid"] != host["guid"] and (obs.get("owner") or {}).get("guid") == host["guid"]):
+            return {**cfg, "buddies": {"buddy1":_wendy_capabilities(cfg), "buddy2":cfg["buddies"]["buddy2"]},
+                    "shared_codex_planner": False, "team_strategy": False, "duo_wendy": True}
     if (set(members or {}) != {"buddy1"} or "buddy1" not in cfg.get("buddies", {})
             or not is_wendy_host(members["buddy1"] or {}, "buddy1")):
         return cfg
-    actor = dict(cfg["buddies"]["buddy1"])
+    actor = _wendy_capabilities(cfg)
     actor["role"] = "camp_manager"
-    # Only replace standard team job restrictions. Preserve a custom policy.
-    if set(actor.get("restricted_actions") or ()) == set(DEFAULT_FORAGER_BLOCKED):
-        actor["restricted_actions"] = ["give_owner", "receive_item", "defend_owner", "farm_plot"]
     return {**cfg, "buddies": {"buddy1": actor}, "solo_wendy": True}
 
 

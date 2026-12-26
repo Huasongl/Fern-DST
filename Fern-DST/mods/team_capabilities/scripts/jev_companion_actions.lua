@@ -3,6 +3,7 @@ local M={}
 local Storage=require("jev_companion_storage")
 local Continuous=require("jev_continuous")
 local Nursery=require("jev_nursery")
+local Buildings=require("jev_layout/buildings")
 local TREES={evergreen={"log","pinecone"},evergreen_sparse={"log","pinecone"},deciduoustree={"log","acorn"},twiggytree={"log","twigs","twiggy_nut"}}
 local ROCKS={rock1={"rocks","flint","nitre"},rock2={"rocks","flint","goldnugget"},rock_flintless={"rocks"},rock_flintless_med={"rocks"},rock_flintless_low={"rocks"},rock_ice={"ice"}}
 local DIGGABLES={grass={"dug_grass"},sapling={"dug_sapling"},berrybush={"dug_berrybush"},berrybush2={"dug_berrybush2"},berrybush_juicy={"dug_berrybush_juicy"}}
@@ -19,6 +20,7 @@ local FUEL_PREFABS={log=true,charcoal=true,pinecone=true,acorn=true,twiggy_nut=t
 local SAFE_MEALS={
     meatballs=true,ratatouille=true,perogies=true,baconeggs=true,bonestew=true,
     honeyham=true,honeynuggets=true,taffy=true,trailmix=true,dragonpie=true,
+    frogglebunwich=true,talleggs=true,vegstinger=true,
 }
 local IGNITE_TREES={evergreen=true,evergreen_sparse=true,deciduoustree=true,twiggytree=true}
 local MEAL_CATALOG={
@@ -29,7 +31,11 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"berries","berries","berries","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"ice","ice","ice","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","berries","froglegs"},cook_seconds=15},
-    {product="meatballs",ingredients={"carrot","carrot","carrot","froglegs"},cook_seconds=15},
+    {product="frogglebunwich",ingredients={"carrot","carrot","carrot","froglegs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"carrot","froglegs","twigs","twigs"},cook_seconds=40},
+    {product="talleggs",ingredients={"carrot","tallbirdegg","twigs","twigs"},cook_seconds=40},
+    {product="talleggs",ingredients={"berries","berries","carrot","tallbirdegg"},cook_seconds=40},
+    {product="vegstinger",ingredients={"carrot","carrot","ice","tomato"},cook_seconds=10},
     {product="meatballs",ingredients={"berries","berries","berries","fishmeat_small"},cook_seconds=15},
     {product="meatballs",ingredients={"carrot","carrot","carrot","meat"},cook_seconds=15},
     {product="meatballs",ingredients={"carrot","carrot","carrot","smallmeat"},cook_seconds=15},
@@ -79,7 +85,7 @@ local MEAL_CATALOG={
     {product="dragonpie",ingredients={"dragonfruit","twigs","twigs","twigs"},cook_seconds=40},
     {product="dragonpie",ingredients={"dragonfruit","berries","berries","berries"},cook_seconds=40},
 }
-local DEFAULT_RECIPES={"researchlab3","researchlab4","dragonflychest","siestahut","tent","firesuppressor","icebox","lightning_rod","meatrack","coldfire","coldfirepit","umbrella","rainhat","grass_umbrella","strawhat","beefalohat","hambat","transistor","bandage","healingsalve","hammer","farm_plow_item","farm_hoe","wateringcan","earmuffshat","winterhat","heatrock","treasurechest","cookpot","shovel","rope","boards","cutstone","researchlab2","researchlab","firepit","campfire","footballhat","armorwood","spear","fishingrod","torch","pickaxe","axe"}
+local DEFAULT_RECIPES={"researchlab3","researchlab4","dragonflychest","siestahut","tent","firesuppressor","icebox","lightning_rod","meatrack","coldfire","coldfirepit","umbrella","rainhat","grass_umbrella","strawhat","beefalohat","hambat","transistor","bandage","healingsalve","hammer","farm_plow_item","farm_hoe","wateringcan","earmuffshat","winterhat","heatrock","treasurechest","cookpot","shovel","rope","boards","cutstone","researchlab2","researchlab","firepit","campfire","footballhat","backpack","armorwood","spear","fishingrod","torch","pickaxe","axe"}
 local NON_COMBAT_ALLY={chester=true,hutch=true,glommer=true,abigail=true,bernie_active=true,bernie_big=true}
 local KITE_HITS={
     hound=2,firehound=2,icehound=2,spider_warrior=2,merm=2,pigman=2,pigguard=2,
@@ -345,22 +351,34 @@ function M.new(G,E)
         if not finite(cx) or not finite(cz) or not E.valid_point(a,cx,cz,12) then return end
         local radius=args.radius or 6
         if not finite(radius) or radius<2 or radius>8 then return end
+        local function try(x,z)
+            local p=G.Vector3(x,0,z)
+            if E.valid_point(a,x,z,20) and G.TheWorld.Map:CanDeployRecipeAtPoint(p,recipe,0,a) then
+                local clear=true
+                for _,e in ipairs(G.TheSim:FindEntities(x,0,z,4,nil,{"INLIMBO","FX","DECOR"})) do
+                    local ex,ez=position(e)
+                    local parent=e.entity and e.entity:GetParent()
+                    local safe_pit=e.prefab=="firepit" or e.prefab=="coldfirepit"
+                        or (parent and (parent.prefab=="firepit" or parent.prefab=="coldfirepit"))
+                    if (not safe_pit and (e:HasTag("fire") or ((e.components or {}).burnable and e.components.burnable:IsBurning())))
+                        or ((recipe.product=="campfire" or recipe.product=="firepit") and TREES[e.prefab] and (ex-x)^2+(ez-z)^2<16) then clear=false;break end
+                end
+                if clear then return p end
+            end
+        end
+        local ranked=Buildings.candidates(G,E,a,recipe.product,cx,cz,radius)
+        if ranked then
+            for _,candidate in ipairs(ranked) do
+                local point=try(candidate.x,candidate.z)
+                if point then return point end
+            end
+            return
+        end
+        -- Temporary campfires and non-camp recipes retain the original placement order.
         for _,distance in ipairs({2,2.5,3,4,5,6,7,8}) do
             if distance<=radius then for n=0,11 do
-                local x,z=cx+math.cos(n*math.pi/6)*distance,cz+math.sin(n*math.pi/6)*distance
-                local p=G.Vector3(x,0,z)
-                if E.valid_point(a,x,z,20) and G.TheWorld.Map:CanDeployRecipeAtPoint(p,recipe,0,a) then
-                    local clear=true
-                    for _,e in ipairs(G.TheSim:FindEntities(x,0,z,4,nil,{"INLIMBO","FX","DECOR"})) do
-                        local ex,ez=position(e)
-                        local parent=e.entity and e.entity:GetParent()
-                        local safe_pit=e.prefab=="firepit" or e.prefab=="coldfirepit"
-                            or (parent and (parent.prefab=="firepit" or parent.prefab=="coldfirepit"))
-                        if (not safe_pit and (e:HasTag("fire") or ((e.components or {}).burnable and e.components.burnable:IsBurning())))
-                            or ((recipe.product=="campfire" or recipe.product=="firepit") and TREES[e.prefab] and (ex-x)^2+(ez-z)^2<16) then clear=false;break end
-                    end
-                    if clear then return p end
-                end
+                local point=try(cx+math.cos(n*math.pi/6)*distance,cz+math.sin(n*math.pi/6)*distance)
+                if point then return point end
             end end
         end
     end
@@ -508,7 +526,22 @@ function M.new(G,E)
         end
         return {available=true,ratio_available=true,targets=targets}
     end
+    -- Only the opted-in solo Wendy host may prepare charcoal in autumn woodland.
+    -- Keep the ordinary isolation rules for all other actors and seasons.
+    local function woodland_charcoal(a)
+        local slot=a._jev_companion_slot
+        local state=G.TheWorld and G.TheWorld.state
+        return state and state.season=="autumn" and not state.israining and not state.issnowing
+            and slot and slot.id=="buddy1" and slot.host_manager==true and a.prefab=="wendy"
+            and a.userid and a.userid~="" and a._jev_companion_owner==a.userid
+            and E.is_host_manager and E.is_host_manager(a)
+    end
+    local function wild_fuel(e)
+        return IGNITE_TREES[e.prefab] or e.prefab=="grass" or e.prefab=="sapling"
+            or e.prefab=="sapling_moon" or e.prefab=="flower" or e.prefab=="fern"
+    end
     function A.camp_work(a,entities)
+        local woodland=woodland_charcoal(a)
         local fixtures,trees,barren_plants={},{},{}
         for _,e in ipairs(entities or {}) do
             if e and e:IsValid() and not e:HasTag("INLIMBO") then
@@ -577,7 +610,7 @@ function M.new(G,E)
                             local f=G.TUNING and G.TUNING.SPRING_FIRE_RANGE_MOD
                             if type(f)=="number" and f>1 and f<math.huge then spring_mod=f end
                         end
-                        local struct_r=7.5*spring_mod
+                        local struct_r=woodland and 12 or 7.5*spring_mod
                         local tree_r=4.5*spring_mod
                         local player_r=8
                         for _,other in ipairs(G.TheSim:FindEntities(tx,0,tz,math.max(struct_r,8),nil,{"INLIMBO","FX","DECOR"})) do
@@ -588,9 +621,12 @@ function M.new(G,E)
                                     status,unsafe_reason="unsafe","near_structure";break
                                 elseif other:HasTag("player") and od<=player_r then
                                     status,unsafe_reason="unsafe","near_player";break
-                                elseif IGNITE_TREES[other.prefab] and od<=tree_r then
+                                elseif woodland and od<=8 and other:HasTag("fire") then
+                                    status,unsafe_reason="unsafe","near_fire";break
+                                elseif not woodland and IGNITE_TREES[other.prefab] and od<=tree_r then
                                     status,unsafe_reason="unsafe","near_tree";break
-                                elseif od<=8 and other.components and other.components.burnable then
+                                elseif od<=8 and other.components and other.components.burnable
+                                        and not (woodland and wild_fuel(other)) then
                                     status,unsafe_reason="unsafe","near_fuel";break
                                 end
                             end
@@ -741,21 +777,36 @@ function M.new(G,E)
             local cz=finite(args.z) and args.z or az
             local radius=finite(args.radius) and math.max(2,math.min(12,args.radius)) or 6
             local pt
-            for _,rad in ipairs({0,2.5,4,6,8,10}) do
-                if rad<=radius then
-                    local steps=rad==0 and 1 or 8
-                    for n=0,steps-1 do
-                        local x,z=cx+math.cos(n*2*math.pi/steps)*rad,cz+math.sin(n*2*math.pi/steps)*rad
-                        local cand=G.Vector3(x,0,z)
-                        if E.valid_point(a,x,z,18) and item.components.deployable:CanDeploy(cand) then
-                            pt=cand;break
-                        end
+            local planned
+            if not args.nursery then
+                -- The generic deploy action defaults to home with no radius.
+                -- Use the full garden in that case, but honor an explicit radius.
+                planned=Nursery.camp_sites(G,E,a,prefab,cx,cz,args.radius and radius or 12)
+            end
+            if planned then
+                for _,p in ipairs(planned) do
+                    local cand=G.Vector3(p.x,0,p.z)
+                    if Nursery.reachable(G,E,a,p.x,p.z) and item.components.deployable:CanDeploy(cand) then
+                        pt=cand;break
                     end
-                    if pt then break end
+                end
+            else
+                for _,rad in ipairs({0,2.5,4,6,8,10}) do
+                    if rad<=radius then
+                        local steps=rad==0 and 1 or 8
+                        for n=0,steps-1 do
+                            local x,z=cx+math.cos(n*2*math.pi/steps)*rad,cz+math.sin(n*2*math.pi/steps)*rad
+                            local cand=G.Vector3(x,0,z)
+                            if E.valid_point(a,x,z,18) and item.components.deployable:CanDeploy(cand) then
+                                pt=cand;break
+                            end
+                        end
+                        if pt then break end
+                    end
                 end
             end
             if not pt then return false,"no_deploy_site" end
-            if args.nursery and not Nursery.reachable(G,E,a,pt.x,pt.z) then return false,"unsafe_planting_site" end
+            if args.nursery and not Nursery.valid_site(G,E,a,prefab,pt.x,pt.z) then return false,"unsafe_planting_site" end
             q.deploy_prefab=prefab;q.before=E.count(a,prefab)
             local action=G.BufferedAction(a,nil,G.ACTIONS.DEPLOY,item,pt)
             action:AddSuccessAction(function() q.deployed=true end)
@@ -1140,6 +1191,11 @@ function M.new(G,E)
             watch(a,"tent")
             local inv=a.components.inventory
             if inv and inv.Has and inv:Has("petals",12) then watch(a,"flowerhat") end
+            if inv and inv.Has and inv:Has("pigskin",1) then watch(a,"footballhat") end
+            if a.prefab=="wickerbottom" then
+                for _,id in ipairs({"birdtrap","birdcage","papyrus","book_horticulture","farm_plow_item","farm_hoe","wateringcan"}) do watch(a,id) end
+            end
+            watch(a,"backpack")
             watch(a,"axe");local bytes=0
             for index=#a._jev_companion_recipes,1,-1 do
                 local id=a._jev_companion_recipes[index]

@@ -2,7 +2,7 @@
 $payload=[Console]::In.ReadToEnd()
 $cfg=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json
 if($cfg.voice -match '^Microsoft (Kokoro-[0-9]{1,3}|Breeze)$'){
-    $dir=Join-Path $env:LOCALAPPDATA 'DST-Xiaobai'
+    $dir=Join-Path $env:LOCALAPPDATA 'Fern-DST-Team'
     $si=New-Object System.Diagnostics.ProcessStartInfo
     $si.FileName=Join-Path $dir 'venv\Scripts\python.exe'
     $si.WorkingDirectory=$dir

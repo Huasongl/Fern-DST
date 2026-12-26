@@ -16,7 +16,7 @@ SLOTS=('buddy1','buddy2','buddy3','buddy4')
 NOTE='极低权重，仅当现状同等可行时参考。不得据此发起任务、改变优先级或推断本局库存。搜索完成不等于找到食物。'
 def folder():
     if os.getenv('DST_BUDDY_STATE'):return Path(os.environ['DST_BUDDY_STATE']).parent/'decision_history'
-    return Path(os.getenv('DST_BUDDY_HOME') or Path(os.getenv('LOCALAPPDATA','.'))/'DST-Xiaobai')/'decision_history'
+    return Path(os.getenv('DST_BUDDY_HOME') or Path(os.getenv('LOCALAPPDATA','.'))/'Fern-DST-Team')/'decision_history'
 
 def summarize(path,exclude=None):
     """Last 4,000 verified result records, matching a queue in the same world and slot."""

@@ -1,10 +1,10 @@
 name = "Fern-DST: Team Capabilities"
 description = [[
-在服务器模组中启用这一项即可。房主进入地图后，按队伍设置唤起本机后台，召唤伙伴合作生存。可配置启动方式、伙伴和目标。默认手动控制主角。选择“四人·房主小克”后，威尔逊房主由 AI 控制，另召唤三名伙伴。
+新房间默认四人。房主选薇克巴顿，由小克接管。另三位是肥鱼（温蒂）、阿吉（薇诺娜）、小妮（薇格弗德）。四人各自规划，共用营地。
 
-首次使用请在房主电脑运行 Windows 安装包的 Install.cmd，登录自己的 AI 服务。自主模式会消耗模型额度。其他玩家需安装同版模组，加入房间不会自动启动他们的后台。
+房主先运行 Windows 安装包的 Install.cmd，登录 AI 服务，再启用此服务器模组。自主生存消耗模型额度。其他玩家需安装同版模组，加入时不会自动启动后台。
 
-按 Y 输入 /buddy auto off 可暂停自主行动。基于 wjc1207 的 Fern-DST。
+F8 切换视角，Shift+F8 开关轮播，Ctrl+F8 回房主。按 Y 输入 /buddy auto off 暂停自主行动。基于 wjc1207 的 Fern-DST。
 ]]
 author = "Retard Wang"
 version = "0.14.0"
@@ -32,7 +32,7 @@ configuration_options =
     },
     {
         name="buddy_start", label="进世界后",
-        hover="自主模式会调用本机配置的 AI。只启动后台时，仍可用 /buddy 指令手动召唤。",
+        hover="托管房主需选「召唤并自主生存」。只启动后台时，可用 /buddy summon 手动召唤。",
         options={
             {description="召唤并自主生存",data="auto"},
             {description="召唤并跟随",data="summon"},
@@ -41,12 +41,19 @@ configuration_options =
         },default="auto"
     },
     {
+        name="buddy_camera_seconds", label="四人观战轮播",
+        hover="四人托管默认每 3 分钟轮换附近视角。F8 切换，Shift+F8 开关轮播，Ctrl+F8 回房主。",
+        options={{description="手动",data=0},{description="每分钟",data=60},
+                 {description="每三分钟",data=180},{description="每五分钟",data=300}},default=180
+    },
+    {
         name="buddy_team", label="自动召唤",
-        hover="房主小克选威尔逊，单人房主肥鱼选温蒂。需召唤并自主生存。/buddy auto off 暂停。",
-        options={{description="四人（另召唤四个伙伴）",data="squad"},
-                 {description="四人·房主小克（威尔逊）",data="host_squad"},
+        hover="托管人数含房主。四人选薇克巴顿，单人和双人选温蒂。手动房主只额外召唤伙伴。",
+        options={{description="四人·房主小克（薇克巴顿）",data="host_wicker_squad"},
+                 {description="双人·房主肥鱼＋小克（选温蒂）",data="host_duo"},
+                 {description="手动房主·另召唤四名伙伴",data="squad"},
                  {description="单人·房主肥鱼（温蒂）",data="host_wendy"},
-                 {description="肥鱼和小克",data="duo"},{description="仅肥鱼",data="feiyu"}},default="squad"
+                 {description="手动房主·另召唤肥鱼和小克",data="duo"},{description="手动房主·另召唤肥鱼",data="feiyu"}},default="host_wicker_squad"
     },
     {
         name="buddy_goal", label="自主目标",
@@ -61,22 +68,22 @@ configuration_options =
     {
         name = "scan_radius",
         label = "感知半径",
-        hover = "Strict server-side local perception radius (no global map cheating).",
+        hover = "服务器只返回角色周围指定范围内的观察结果。",
         options =
         {
-            { description = "10 (tight)", data = 10 },
-            { description = "15 (client-like)", data = 15 },
-            { description = "20 (default)", data = 20 },
+            { description = "10（较小）", data = 10 },
+            { description = "15（接近客户端）", data = 15 },
+            { description = "20（默认）", data = 20 },
         },
         default = 20,
     },
     {
         name = "action_delay_ms",
         label = "模拟操作延迟",
-        hover = "Optional delay before executing actions on the server (useful for client-like benchmarks).",
+        hover = "服务器在执行动作前等待指定时间，用于模拟客户端操作延迟。",
         options =
         {
-            { description = "0 ms (default)", data = 0 },
+            { description = "0 ms（默认）", data = 0 },
             { description = "100 ms", data = 100 },
             { description = "200 ms", data = 200 },
             { description = "350 ms", data = 350 },

@@ -37,7 +37,7 @@ def config(voice):
 def auth():
     w,k=json.loads(m.win32crypt.CryptUnprotectData(m.CACHE.read_bytes(),None,None,None,1)[1])
     return m.endpoint(w),k
-async def stream(text,voice,accept,credentials=None,transcript=None):
+async def stream(text,voice,accept,credentials=None,transcript=None,on_usage=None):
     url,key=credentials or auth()
     cfg=config(voice)
     cfg['session']['turn_detection']=None
@@ -63,11 +63,13 @@ async def stream(text,voice,accept,credentials=None,transcript=None):
             elif t=='error':raise ValueError('server error')
             elif t=='response.done':
                 resp=evt.get('response') or {}
+                if on_usage:
+                    on_usage(resp.get("usage"))
                 if resp.get('status')!='completed' or not n:raise ValueError('no audio')
                 return n
         raise ConnectionError
 
-async def play(text,voice=None,device=None,credentials=None,valid=lambda:True,max_wait=5.5,gate=None):
+async def play(text,voice=None,device=None,credentials=None,valid=lambda:True,max_wait=5.5,gate=None,on_usage=None):
     if not valid():return False
     if device is None:device=next(iter(list(m.devices())[1]))[1]
     speaker=m.Output()
@@ -78,7 +80,7 @@ async def play(text,voice=None,device=None,credentials=None,valid=lambda:True,ma
         with speaker.lock:
             if len(speaker.buf)>48000*18:raise BufferError
             speaker.buf.extend(part)
-    task=asyncio.create_task(stream(text,voice or selected(),receive,credentials))
+    task=asyncio.create_task(stream(text,voice or selected(),receive,credentials,on_usage=on_usage))
     locked=False
     try:
         while True:

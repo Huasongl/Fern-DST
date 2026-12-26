@@ -10,6 +10,7 @@ import time
 
 from common.task_timing import number
 from executor.region_resources import room_resources
+from executor.regrowth import Regrowth
 
 CELL = 4
 NEIGHBORS = ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -54,6 +55,7 @@ class WorldGraph:
         self.world_id: str | None = None
         self.cells: OrderedDict[tuple[int, int], dict] = OrderedDict()
         self.sources: OrderedDict = OrderedDict()
+        self.regrowth = Regrowth()
         self.pois: OrderedDict[str, dict] = OrderedDict()
         # node_id -> {room_type, cells(set), frontier(set), sum_x, sum_z, products(set), pois(set), roads(int)}
         self.nodes: dict[str, dict] = {}
@@ -66,6 +68,7 @@ class WorldGraph:
         self.world_id = world_id
         self.cells.clear()
         self.sources.clear()
+        self.regrowth = Regrowth()
         self.pois.clear()
         self.nodes.clear()
         self.edges.clear()
@@ -176,6 +179,11 @@ class WorldGraph:
             return
         for row in perception.get("cells", []):
             self._add_cell(row)
+        for row in perception.get("map_edge") or ():
+            if isinstance(row, dict) and (row.get("gx"), row.get("gz")) not in self.cells:
+                self._add_cell(row)
+        if self.world_id and self.regrowth.observe(observed, self.sources):
+            self._dirty = True
         # Record observed resource products on their containing region node.
         for row in observed.get("nearby", []):
             if number(row.get("x")) and number(row.get("z")) and row.get("product"):
@@ -191,7 +199,22 @@ class WorldGraph:
                         if product not in self.nodes[nid]["products"]:
                             self.nodes[nid]["products"].add(product)
                             self._dirty = True
+        world = observed.get("world") or {}
+        day, fraction = world.get("day"), world.get("time")
+        now = day + fraction if number(day) and number(fraction) and 0 <= fraction <= 1 else None
+        if now is not None:
+            for poi in self.pois.values():
+                if poi.get("fish_seen", now) > now + .02:
+                    for field in ("fish_seen", "fish_left", "fish_due"):
+                        poi.pop(field, None)
+                    self._dirty = True
         for row in perception.get("pois") or []:
+            if isinstance(row, dict) and row.get("prefab") == "pond" and now is not None and number(row.get("fish_left")):
+                seconds = row.get("fish_seconds")
+                duration = sum(t for t in (world.get("phase_duration_seconds") or {}).values() if number(t) and t > 0) or 480
+                # An empty pond with an unhooked catch has no timer yet. Scout later.
+                delay = max(1, seconds) if number(seconds) else 30
+                row = dict(row, fish_seen=round(now, 5), fish_due=round(now + delay / duration, 5))
             self._add_poi(row)
         if self._dirty and self.persist_root is not None and self.clock() - self._last_save >= SAVE_INTERVAL_SECONDS:
             self.save()
@@ -204,7 +227,10 @@ class WorldGraph:
             return
         x, z = round(float(row["x"]), 1), round(float(row["z"]), 1)
         guid = row.get("guid")
-        if prefab == "beefalo":
+        if prefab == "pond":
+            # GUIDs change across reloads. Nearby ponds can have different stocks.
+            key = f"pond:{x}:{z}"
+        elif prefab == "beefalo":
             # Cluster roaming herd sightings by coarse 24-unit cell so one herd does not spam POIs.
             key = f"beefalo:{int(math.floor(x / 24 + 0.5))}:{int(math.floor(z / 24 + 0.5))}"
         elif isinstance(guid, int) and guid > 0:
@@ -221,6 +247,17 @@ class WorldGraph:
             **({"node_id": nid} if nid else {}),
         }
         prev = self.pois.get(key)
+        if prefab == "pond":
+            seen, count, due = (row.get(k) for k in ("fish_seen", "fish_left", "fish_due"))
+            if number(seen) and number(count) and number(due) and 0 <= count and seen <= due:
+                if prev and prev.get("fish_seen", seen) > seen:
+                    return
+                if (prev and prev.get("fish_left") == count and seen - prev.get("fish_seen", seen) < .01
+                        and abs(due - prev.get("fish_due", due)) < .01):
+                    return
+                entry.update(fish_seen=seen, fish_left=int(count), fish_due=due)
+            elif prev and "fish_seen" in prev:
+                entry.update({k:prev[k] for k in ("fish_seen", "fish_left", "fish_due")})
         if prev != entry:
             self.pois[key] = entry
             self.pois.move_to_end(key)
@@ -388,6 +425,7 @@ class WorldGraph:
             ],
             "products": {nid: sorted(node["products"]) for nid, node in self.nodes.items() if node["products"]},
             "pois": list(self.pois.values()),
+            "regrowth": self.regrowth.dump(),
         }
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -417,6 +455,7 @@ class WorldGraph:
         for nid, prods in (data.get("products") or {}).items():
             if nid in self.nodes and isinstance(prods, list):
                 self.nodes[nid]["products"].update(p for p in prods if isinstance(p, str))
+        self.regrowth.load(data.get("regrowth"))
         for poi in data.get("pois") or []:
             if isinstance(poi, dict):
                 self._add_poi(poi)

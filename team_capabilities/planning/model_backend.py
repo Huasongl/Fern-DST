@@ -458,7 +458,7 @@ def backend_class(api):
                             advice[slot].pop(label, None)
             from team_capabilities.execution.buddy_autonomy import team_facts
             data = {
-                "分工原则": "你决定目标和时机，本地继续执行。建议仅供参考，紧急先自救。按实际持料者安排施工，缺肉时留给米妮。黄昏不会刷查理，通常可继续干活，临夜(约20秒)再添柴过夜；夜间待命设天亮截止。",
+                "分工原则": "你决定目标和时机，本地继续执行。建议仅供参考，紧急先自救。按实际持料者安排施工，缺肉时留给小妮。黄昏不会刷查理，通常可继续干活，临夜(约20秒)再添柴过夜。",
                 "队伍现场": team_facts(context.get("members") or {}),
                 "本轮生存建议": advice,
                 "队友交流": table.read(context["request_ids"]),
@@ -472,12 +472,39 @@ def backend_class(api):
                 data["偏好"] = prefs.replace("我叫肥鱼，", "")
             self.local.pending_guide_hash = (world_key, guide_hash)
             prefix = ("" if compact_resume else RULE + "\n")
+            if self.local.cfg.get("independent_squad") or self.local.cfg.get("duo_wendy"):
+                data["本局分工"]="只安排自己的任务，保持独立生存。共用营地、地图和物资信息。只避让已占用的具体设施和采集点，继续其他有用工作。"
+                if self.local.cfg.get("independent_squad"):
+                    for requester in context["request_ids"]:
+                        actor = ((context["members"][requester].get("observation") or {}).get("buddy") or {}).get("prefab")
+                        if actor == "wickerbottom":
+                            data["本局分工"] += "小克有家即可与起锅并行开田，先保口粮照明。捡种、钻地、锄地、播普通种筛选，及时浇水除草照料。春秋同田番茄土豆各四株，夏番茄冬土豆，巨大田禁催熟。缺种可用鸟笼换种。采芦苇造纸、留粪和多余普通种做园艺书，仅纯试种田读。"
+                            member=context["members"][requester]
+                            world=(member["observation"].get("world") or {})
+                            if member.get("glommer_statue"):
+                                data["格罗姆"] = dict(雕像=member["glommer_statue"],月相=world.get("moonphase"),
+                                    满月=bool(world.get("isfullmoon")),建议="满月时安全才采雕像上的花带回营地，避开疯猪，别为等满月耽误种田。")
+                        elif actor == "wendy":
+                            data["本局分工"] += "优先保障供肉、备炭起锅和首餐，伙伴开田时继续推进厨房。"
             if len(context.get("members") or {})==1:
                 solo = next(iter(context["members"]))
                 data["名单"] = {solo:names[solo]}
                 data["本局分工"] = "本局只有你一人。独立采集、建家、做饭。每次专心推进一个任务，不请求交接、不等队友。"
                 data["分工原则"] = "按当前角色能力独立生存。安全时可以在 reply 里结合刚发生的事偶尔用第一人称碎碎念，尽量十八字内，别重复。不要编造观众、收获或队友，不添加说话任务。"
                 data["队友交流"] = []
+            from common.gather_chain import autumn_night_mobile
+            for slot in context["request_ids"]:
+                row = context["members"].get(slot) or {}
+                obs = row.get("observation") or {}
+                world = obs.get("world") or {}
+                if world.get("season") == "autumn" and world.get("phase") in ("dusk", "night"):
+                    if world["phase"] == "dusk":
+                        hint = "先续做现有任务，提前备光，不因天黑自动回营或预排整夜驻守。"
+                    elif autumn_night_mobile(obs):
+                        hint = "照明充足，沿已知安全路线继续赶路或就近徒手拾取、采草枝，不要默认驻守等天亮。"
+                    else:
+                        hint = "先排险补光，安全后重新判断。只在确认火光范围内做营务，无安全工作才短暂停留。"
+                    data.setdefault("秋夜", {})[slot] = hint + "不探新图，不换下唯一光源，玩家指令优先。"
             return prefix + json.dumps(data, ensure_ascii=False) + "\n" + original
 
         def _plan_group(self, sub_ctx, spec, cancel, *, world_id, slot_role):
@@ -606,7 +633,7 @@ def backend_class(api):
                     signature=backend_signature(spec)
                     tag=hashlib.sha256(repr(signature).encode("utf8")).hexdigest()[:12]
                     groups.setdefault(("team",signature),(spec,[],f"companion_team_{tag}"))[1].append(slot)
-                elif spec.get("session_mode", "persistent") != "ephemeral":
+                elif cfg.get("independent_squad") or cfg.get("duo_wendy") or spec.get("session_mode", "persistent") != "ephemeral":
                     key = ("slot", slot)
                     groups[key] = (spec, [slot], f"companion_{slot}")
                 else:

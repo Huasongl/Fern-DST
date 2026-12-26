@@ -79,3 +79,30 @@ assert(#f.shared_storage(host,{}).supplies_bins==0)
 host.x=0
 chest(7,3)
 assert(f.shared_storage(host,{}).supplies_bin==8)
+
+local peer=actor("solo")
+peer.userid=nil
+peer.prefab="wilson"
+peer._jev_companion_slot={id="buddy2",camp_manager=function() return host end}
+local third=chest(9,4)
+f.mark_bin(peer,third,true)
+assert(third._jev_solo_owner=="solo" and f.shared_storage(host,{third,second}).solo_bin_count==2)
+assert(f.shared_storage(peer,{foreign,third,second}).supplies_bin==8)
+peer.x=18
+assert(not f.shared_storage(peer,{third}))
+peer.x=0
+peer._jev_companion_owner="other"
+assert(not f.shared_storage(peer,{third}))
+
+-- A managed Wickerbottom owns the public bin. Wendy can only see her own team's bin.
+local librarian=actor("book")
+librarian.prefab="wickerbottom"
+librarian._jev_companion_slot={id="buddy2",host_manager=true,camp_manager=function() return librarian end}
+local pantry=chest(10,3)
+f.mark_bin(librarian,pantry,true)
+local cook=actor("book")
+cook.userid=nil
+cook._jev_companion_slot={id="buddy1",camp_manager=function() return librarian end}
+assert(f.shared_storage(cook,{pantry}).supplies_bin==10)
+cook._jev_companion_owner="other"
+assert(not f.shared_storage(cook,{pantry}))

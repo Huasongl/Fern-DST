@@ -1,0 +1,194 @@
+package.path="Fern-DST/mods/team_capabilities/scripts/?.lua;"..package.path
+local Start=require("jev_buddy_start")
+local function yes() return true end
+local function no() return false end
+local function check_start(preset,prebound,wrong)
+    local f=Start.new{team=preset,mode="auto",goal="survive"}
+    local c={control={revision=0},deleting={},children={},summon_queue={},roster={}}
+    function c:fetch_roster(cb) cb(true) end
+    local count=0
+    local managed=preset=="host_duo"
+    local function bind(first)
+        local id=first and "buddy1" or "buddy2"
+        local name=first and "肥鱼" or "小克"
+        local guid=first and 1 or 2
+        c.roster[#c.roster+1]={id=id,name=name,bound=true,guid=guid}
+        c.children[id]={team_name=name,token="ok",control={revision=0},requests={},ready=yes,
+            snapshot={buddy_id=id,buddy_name=name,buddy={guid=guid,prefab=first and "wendy" or "wilson"},
+            host_manager=managed and first,owner={guid=managed and not wrong and 1 or 3}}}
+    end
+    if prebound then bind(true);bind(false) end
+    function c:summon(name,host)
+        count=count+1
+        assert(count<=2 and name==(count==1 and "肥鱼 wendy" or "小克 wilson"))
+        assert(host==(count==1 and managed))
+        bind(count==1)
+        return true
+    end
+    function c:set_autonomy(active,goal)
+        assert(active and not self.started and #self.roster==2 and goal=="survive")
+        self.started=true
+    end
+    for i=1,7 do f:tick(c,i,true,error,function() assert(wrong) end) end
+    assert(f.done and (not not c.started)==not wrong)
+    assert(count==(prebound and 0 or (wrong and 1 or 2)))
+end
+check_start("host_duo",false,false)
+check_start("host_duo",true,false)
+check_start("host_duo",false,true)
+check_start("duo",false,false)
+
+local opts={}
+local env=setmetatable({}, {__index=_G})
+local chunk=assert(loadfile("Fern-DST/mods/team_capabilities/modinfo.lua"))
+setfenv(chunk,env);chunk()
+for _,entry in ipairs(env.configuration_options) do opts[entry.name]=entry.default end
+assert(opts.buddy_team=="host_wicker_squad" and opts.buddy_start=="auto")
+local choices={}
+for _,entry in ipairs(env.configuration_options) do
+    if entry.name=="buddy_team" then
+        for _,v in ipairs(entry.options) do choices[v.data]=true end
+    end
+end
+assert(not choices.host_squad and not choices.host_wendy_squad)
+for _,name in ipairs({"host_wendy","host_duo","duo","squad","feiyu",opts.buddy_team}) do
+    assert(choices[name],name)
+end
+local function check_roster(preset,size,owner)
+    local team=Start.new{team=preset,mode=opts.buddy_start,goal="survive"}
+    local c={control={revision=0},deleting={},children={},summon_queue={},roster={}}
+    function c:fetch_roster(cb) cb(true) end
+    local names={"肥鱼","小克","阿吉","小妮"}
+    local prefabs={"wendy",preset=="host_wicker_squad" and "wickerbottom" or "wilson","winona","wathgrithr"}
+    function c:summon(name,managed)
+        local i=#self.roster+1
+        assert(i<=size and managed==(i==owner) and name==names[i].." "..prefabs[i])
+        local id="buddy"..i
+        self.roster[i]={id=id,name=names[i],bound=true,guid=i}
+        self.children[id]={team_name=names[i],token="ok",control={revision=0},requests={},ready=yes,
+            snapshot={buddy_id=id,buddy_name=names[i],buddy={guid=i,prefab=prefabs[i]},
+                host_manager=managed,owner={guid=owner}}}
+        return true
+    end
+    function c:set_autonomy(on,goal) assert(on and not self.started and #self.roster==size);self.started=true end
+    for i=1,9 do team:tick(c,i,true,error,error) end
+    assert(team.done and c.started)
+end
+check_roster(opts.buddy_team,4,2)
+check_roster("host_duo",2,1)
+check_roster("host_wendy",1,1)
+check_roster("squad",4,5)
+local warned=false
+local bad={TheNet={GetIsHosting=yes,IsDedicated=no},ThePlayer={prefab="wilson"}}
+assert(not Start.host(bad,function(k) return opts[k] end,function() warned=true end))
+assert(warned)
+for _,old in ipairs({"host_wendy_squad","host_squad"}) do
+    local msg
+    assert(not Start.host(bad,function(k) if k=="buddy_team" then return old end return opts[k] end,
+        function(s) msg=s end))
+    assert(msg and msg:find("重新选择"))
+end
+local owner={prefab="wickerbottom",userid="host"}
+local hostenv={ThePlayer=owner,TheNet={GetIsHosting=yes,IsDedicated=no},TheWorld={},pcall=function() return true,string.rep("a",64) end}
+local W=require("jev_companion_world")
+local manager=W.new(hostenv,nil,nil,nil,nil,{host_wicker=true})
+assert(manager.is_host_manager(owner))
+assert(not manager.is_host_manager({userid="guest",prefab="wickerbottom"}))
+assert(not W.new(hostenv,nil,nil,nil,nil,{host_manager=true}).is_host_manager(owner))
+local tick=assert(Start.host(hostenv,function(k) return opts[k] end,error))
+local prediction=true
+owner.components={locomotor={}}
+function owner:EnableMovementPrediction(on) prediction=on end
+local child={control={enabled=true,mode="autonomous"},snapshot={host_manager=true,bound=true,owner={guid=3},buddy={guid=3}}}
+local connected={children={buddy2=child},control={revision=1}}
+tick(connected,1,true)
+assert(not prediction)
+child.control.enabled=false
+tick(connected,2,true)
+assert(prediction)
+-- Verify the actual client checkpoint and reconnect with the second slot as host.
+do
+    local now=0
+    local t=require("jev_companion_client").new_team{
+        now=function() return now end,nonce="world",http_enabled=true,notice=yes,
+        http=function(q,cb) cb({sequence=q.sequence,session_id=q.session_id,server_id="same"}) end}
+    t.fetch_roster=yes
+    for i,prefab in ipairs({"wendy","wickerbottom","winona","wathgrithr"}) do
+        local id="buddy"..i
+        t.roster[i]={id=id,guid=i,name=id,bound=true}
+        local c={token=id,tick=yes,ready=yes,last_snapshot=0,result_order={},control={revision=0},
+            snapshot={token=id,bound=true,buddy_id=id,buddy_name=id,owner={guid=2},world={world_id="home"},
+                buddy={guid=i,prefab=prefab},host_manager=i==2}}
+        function c:interrupt(_,_,_,goal)
+            self.control={enabled=goal~=nil,mode=goal and "autonomous" or "stay",goal=goal,revision=self.control.revision+1}
+        end
+        t.children[id]=c
+    end
+    t:set_autonomy(true,"farm")
+    t:tick(false)
+    assert(t.last_auto and t.last_auto.owner==2)
+    now=6
+    t:tick(false)
+    assert(t.control.enabled and not t.reconnect and t.children.buddy2.control.revision==3)
+    t.children.buddy2.snapshot.buddy.prefab="wendy"
+    now=7
+    t:tick(false)
+    assert(not t.last_auto)
+end
+do
+    local portal={IsValid=yes,HasTag=function(_,tag) return tag~="haunted" end,IsInLimbo=no,components={hauntable={}}}
+    local haunted=false
+    hostenv.TheSim={FindEntities=function() return {portal} end}
+    hostenv.ACTIONS={HAUNT="haunt"}
+    hostenv.BufferedAction=function(a,p,action) assert(a==owner and p==portal);return action end
+    owner.HasTag=yes
+    owner.Transform={GetWorldPosition=function() return 0,0,0 end}
+    owner.components.locomotor={PushAction=function(_,act) haunted=act=="haunt" end}
+    owner._jev_companion_owner=owner.userid
+    owner._jev_companion_slot={id="buddy2",host_manager=true}
+    manager.distance=function() return 2 end
+    assert(manager.return_ghost({buddy=owner,player=owner,is_self=true,host_return=true},1) and haunted)
+end
+local B=require("jev_layout/buildings")
+local S=require("jev_layout/space")
+local R=require("jev_layout/planting/rows")
+local P=require("jev_layout/planting/plots")
+local objs={}
+local G={TheWorld={Map={GetTileAtPoint=function() return 0 end}},WORLD_TILES={FARMING_SOIL=55},
+         TheSim={FindEntities=function() return objs end}}
+local E={position=function(e) return e.x,e.z end,valid_point=yes}
+local home={x=0,z=0}
+local a={_jev_companion_places={home=home}}
+local function add(name,p)
+    objs[#objs+1]={x=p.x,z=p.z,HasTag=no,prefab=name,components={pickable={transplanted=true}}}
+end
+add("multiplayer_portal",{x=0,z=0})
+local function place(name)
+    local pt=assert(B.candidates(G,E,a,name,0,0,6)[1],name)
+    assert(S.d2(pt.x,pt.z,home)>=25)
+    add(name,pt)
+    return pt
+end
+local lab=place("researchlab")
+a._jev_companion_places.home=lab
+local pit=place("firepit")
+local pot=place("cookpot")
+local chest=place("treasurechest")
+assert(S.d2(pot.x,pot.z,chest)>=9)
+assert(not B.candidates(G,E,a,"campfire",0,0,6))
+local first=R.sites(S.read(G,E,home),"dug_berrybush")[1]
+add("berrybush",first)
+local nextsite=R.sites(S.read(G,E,home),"dug_berrybush")[1]
+assert(first.x==nextsite.x or first.z==nextsite.z)
+assert(S.d2(nextsite.x,nextsite.z,pot)>=16 and S.d2(nextsite.x,nextsite.z,pit)>=42.25)
+objs={}
+add("multiplayer_portal",{x=0,z=9})
+assert(not S.fit(S.read(G,E,home),0,2,"storage"))
+add("pond",{x=10,z=3})
+local area=S.read(G,E,home)
+assert(P.score(area,8,3,G.TheWorld.Map)>P.score(area,-8,3,G.TheWorld.Map))
+E.valid_point=function(_,x,z) return x>0 end
+assert(B.candidates(G,E,a,"cookpot",0,0,6)[1].x>0)
+G.TheWorld.Map.GetTileAtPoint=function() return 55 end
+assert(#B.candidates(G,E,a,"cookpot",0,0,6)==0 and #R.sites(area,"dug_grass")==0)
+print("duo and layout checks passed")

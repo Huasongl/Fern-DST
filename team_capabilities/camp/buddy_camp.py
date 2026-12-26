@@ -5,6 +5,7 @@ from team_capabilities.perception.buddy_household import planning_sites
 import math
 from common.camp_work import SAFE_MEALS
 from common.game_rules import SAFE_FOOD_PREFABS
+from common.gather_chain import PACKS, ground_pack
 
 LIMIT = {'health':.45, 'hunger':.50, 'sanity':.35}
 PREP = {'boards','cutstone','transistor','rope'}
@@ -13,7 +14,18 @@ FIRE = {'campfire','firepit'}
 WARM_HATS = {'winterhat','beefalohat','earmuffshat'}
 HEAD_ARMOR = {'wathgrithrhat','footballhat'}
 STRONG_WEAPONS = {'spear_wathgrithr','hambat','tentaclespike'}
-DEFAULT_PEER_NAMES = {'buddy1':'肥鱼','buddy2':'小克','buddy3':'阿吉','buddy4':'米妮'}
+DEFAULT_PEER_NAMES = {'buddy1':'肥鱼','buddy2':'小克','buddy3':'阿吉','buddy4':'小妮'}
+
+def solo_pot_priority(o, household):
+    from team_capabilities.runtime.buddy_config import is_wendy_host
+    w = o.get("world") or {}
+    hh = household or {}
+    return (set(hh.get("members") or {}) == {"buddy1"} and hh.get("complete")
+            and w.get("world_id") and w["world_id"] == hh.get("world_id")
+            and w.get("season") == "autumn" and (w.get("day") or 1) < 15
+            and (w.get("remaining_days_in_season",20) or 0) > 6
+            and is_wendy_host({"observation":o}, "buddy1"))
+
 
 def _owned_items(obs):
     if not isinstance(obs,dict):return set()
@@ -124,9 +136,8 @@ def menu(o,tasks):
     pots={b['id'] for b in (o.get('places') or {}).get('buildings',[]) if b.get('prefab')=='cookpot' and b.get('status')=='observed'}
     pot=next((p for p in work.get('fixtures',[]) if p.get('building_id') in pots and p.get('contents_known') and not p.get('items') and p.get('phase') in ('open','closed')),None)
     if not pot:return {}
-    r=ratios(o)
-    order=['meatballs','baconeggs','bonestew','honeynuggets','ratatouille']
-    if r.get('health',1)<=.65:order=['perogies','dragonpie','trailmix','honeyham']+order
+    from team_capabilities.food.meal_value import meal_rank
+    from common.camp_work import validate_target
     opts=[]
     for m in work.get('meals') or []:
         prod,items=m['product'],m['ingredients']
@@ -134,7 +145,16 @@ def menu(o,tasks):
         if prod=='ratatouille':continue
         if prod not in SAFE_MEALS or prod=='taffy' or len(items)!=4:continue
         missing=Counter(items)-inv
-        opts.append((sum(missing.values()),order.index(prod) if prod in order else 10,prod,items,dict(missing)))
+        if missing["ice"] or missing["tomato"]:
+            continue
+        try:
+            validate_target(dict(type="cook_meal",building_id=pot["building_id"],product=prod,ingredients=items))
+        except ValueError:
+            continue
+        n=sum(missing.values())
+        rank=meal_rank(prod,items,o["buddy"],missing=n)
+        if rank is not None:
+            opts.append((n,rank,prod,items,dict(missing)))
     if not opts:return {}
     n,_,prod,items,missing=min(opts)
     if n:return {'候选菜':prod,'还缺':missing}
@@ -238,9 +258,17 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
     )
     if inv.get('gears',0)>0 or any_peer_gears:
         plan.insert(plan.index('meatrack'),'icebox')
+    status['外出装备']='平时背背包，优先头盔。木甲仅在缺头盔且确需战斗时考虑，勿为穿甲扔下背包。'
+    solo = solo_pot_priority(o, household)
+    first_pot = solo and 'cookpot' not in nearby and bool({'researchlab','researchlab2'} & nearby.keys())
+    if not _owned_items(o) & PACKS:
+        if solo and ground_pack(o):
+            status['外出装备']='背包已落地，安全时先脱下木甲，捡回背包并确认穿戴，不要重做。'
+        else:
+            plan.insert(plan.index('shovel'),'backpack')
+    if not _owned_items(o) & HEAD_ARMOR and inv.get('pigskin') and b.get('prefab')!='wathgrithr':
+        plan.insert(plan.index('meatrack'),'footballhat')
     if day>=6 or o.get('enemies'):
-        if 'armorwood' not in equip and not inv.get('armorwood'):
-            plan.insert(plan.index('meatrack'),'armorwood')
         if 'spear' not in equip and 'hambat' not in equip and not inv.get('spear') and not inv.get('hambat'):
             plan.insert(plan.index('meatrack'),'spear')
     if home and 'has_field' in field and not field.get('plowing'):
@@ -257,6 +285,9 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
     from team_capabilities.survival.buddy_fire import emergency, ready_pit
     free=inv if budget is None else budget
     plan.insert(0 if late or ready_pit(o,free) else 1,'firepit')
+    if first_pot and 'cookpot' in plan:
+        plan.remove('cookpot')
+        plan.insert(plan.index('firepit')+1,'cookpot')
     if emergency(o,nearby,free):
         plan.insert(0,'campfire')
     active={t['target'].get('prefab') for t in board if t.get('status') in ('in_progress','ready','maintaining') and t.get('target',{}).get('type')=='structure'}
@@ -322,7 +353,10 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
         if cap>1 and nearby_counts[name]>=1:
             opt['多人扩建']=f'{team_size}人小队扩建第{nearby_counts[name]+1}座(目标{cap}座)'
         if locked:opt['科技']='先到合适的科技站或补前置'
-        if rare:opt['提示']='仅采安全可得材料，木炭只捡或砍已烧焦的树，缺料暂缓'
+        if first_pot and name == 'cookpot' and 'charcoal' in missing:
+            rare = False
+            opt['提示']='优先捡炭、砍焦树。缺炭就带斧和火把找林地，点火由本地检查，按入包量续做。'
+        elif rare:opt['提示']='仅采安全可得材料，木炭只捡或砍已烧焦的树，缺料暂缓'
         if r.get('ready') and (budget is None or not needed):
             if r.get('placement') and 'place' in o.get('capabilities',[]):
                 pos=b.get('position') or {}
@@ -337,7 +371,7 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
     status['暂缓']=[op['项目'] for delay,_,op in options if delay][:5]
     free_slots=b.get('free_slots')
     if isinstance(free_slots,int) and free_slots<=1 and all(isinstance(p.get(k),(int,float)) for p in (b.get('position') or {}, center) for k in ('x','z')) and math.hypot(b['position']['x']-x,b['position']['z']-z)<=12:
-        status['满包整理']='按当前任务优先级随身保留必需品（施工原料、1件主照明与当前工具），其余暂时无用的任意物资/备用装备/富余食物均可直接用 drop_item 放在家里地面腾格；零散花瓣(petals)可直接 eat 吃掉回1血腾格'
+        status['满包整理']='保留金子、背包、施工原料、照明与当前工具。富余材料优先存箱，必要时在营地放下低价值杂物。'
     return status
 
 def _production(row,peer,key,peer_key,hh,jobs):
@@ -446,16 +480,16 @@ def notes(ctx):
                 t.get('blocked_reason')=='repeated_enemy_targeting' for t in jobs):
             info['路线受阻']='同一任务已连续遇袭，换安全来源或方向，别重复派往原处。'
         if (o.get('buddy') or {}).get('prefab')=="wendy" and has_alive_wathgrithr:
-            info["掩护备料"]="阿比盖尔防守、清近处普通蜘蛛，留巢。安全后拾蛛丝，近处交米妮凑6丝搭帐篷。"
+            info["掩护备料"]="阿比盖尔防守、清近处普通蜘蛛，留巢。安全后拾蛛丝，近处交小妮凑6丝搭帐篷。"
         bed=(row.get("household") or {}).get("tent_assignments",{}).get(key)
         trade=(row.get('household') or {}).get('camp_exchange',{}).get(key)
         if trade:info['营地换料']=trade
         if bed:
             info["帐篷休息"]={"target_guid":bed,"建议":"安全饱食时优先睡分配的帐篷回血回理智，无需先做料理。"}
         info['普通种子只可应急吃一颗']=seed_allowed(o)
-        info['口粮优先级']='第1-2天可顺手拔胡萝卜应急；第3天起勿专程远搜胡萝卜(生/熟均仅+12.5饱食，性价比低)。优先猎肉(高脚鸟必掉2大肉烤熟各+25饱食+鸟蛋生+25/烤+37.5)与蛙腿，配浆果入锅做肉丸(+62.5)、肉汤(+150)或苏格兰高鸟蛋(+150)。'
+        info['口粮优先级']='第1-2天可顺手拔胡萝卜应急；第3天起勿专程远搜胡萝卜(生/熟均仅+12.5饱食，性价比低)。优先捡大肉和蛙腿，蛙腿配3浆果做肉丸。高脚鸟蛋要另查巢和实际入包，按本轮四格配方做苏格兰高鸟蛋。'
         if (o.get('buddy') or {}).get('prefab')=='wendy':
-            info['高脚鸟与矿区协同']='矿区金矿旁常见落单高脚鸟，温蒂带阿比盖尔扛伤增伤(持长矛或斧/镐)可直接击杀，既拿2大肉+鸟蛋解决饱食，又清出金矿安全采矿，不必一味绕行。'
+            info['高脚鸟与矿区协同']='矿区金矿旁常见落单高脚鸟，温蒂带阿比盖尔扛伤增伤(持长矛或斧/镐)可直接击杀，捡大肉、另查鸟巢，又清出金矿安全采矿，不必一味绕行。'
         inv_now = (o.get('buddy') or {}).get('inventory') or {}
         slots_left = (o.get('buddy') or {}).get('free_slots')
         if not isinstance(slots_left, int):
@@ -469,6 +503,11 @@ def notes(ctx):
             hh={}
         if hh:
             from team_capabilities.perception.buddy_household import advice
+            if len(roster) == 1 and key == "buddy1" and not info["警戒"]:
+                from team_capabilities.camp.solo_kitchen import pot_reminder
+                reminder = pot_reminder(row)
+                if reminder:
+                    info["起锅备料"] = reminder
             info['家庭经营']=advice(hh,key)
             if row.get("_lab_progress"):
                 info['一本进度']=row["_lab_progress"]
@@ -536,7 +575,7 @@ def notes(ctx):
                 else:
                     scout_brief["女武神自造神装"]="矛盔已齐，白天血量至少65%时可猎一两只同类青蛙或普通蜘蛛。饱食过半且白天剩至少90秒可猎落单高脚鸟，不追混群、不拆巢。先捡肉再取无守卫的蛋，怪物肉只入锅。"
                     if int(own_inv.get("trap",0) or 0)>=1:
-                        scout_brief["草陷阱用法"]="仅空闲时在近家兔洞旁 drop_item 放已有草陷阱；敌袭立刻中止。"
+                        scout_brief["草陷阱用法"]="白天或黄昏尽早用 deploy_structure_item 把 trap 放到实测空兔洞坐标，放完继续原任务，不守洞。"
                 missing_hat=[]
                 missing_weapon=[]
                 for tslot,trow in alive_roster.items():
@@ -590,7 +629,7 @@ def notes(ctx):
                           'buddy4':('south','南','营地南侧近处取金石和燧石，备战后守营')}
                 if key in cardinal:
                     eng_dir,zh_dir,focus_text=cardinal[key]
-                    fan_out={'专属方向':zh_dir,'direction':eng_dir,'探图重点':'分区顺收，优先首金开一本。前三天安全有足够火把和口粮可野外过夜，取到首金交小克，营地相遇再换料。'+focus_text}
+                    fan_out={'专属方向':zh_dir,'direction':eng_dir,'探图重点':'分区顺收，优先首金开一本。秋季安全有足够火把和口粮可野外过夜，取到首金交小克，营地相遇再换料。'+focus_text}
                     if 'search' in (o.get('capabilities') or []) and (o.get('buddy') or {}).get('prefab')!='wathgrithr':
                         fan_out['候选动作']={'type':'explore','direction':eng_dir,'cells':6}
                     info['前期分向探图']=fan_out
@@ -624,7 +663,7 @@ def notes(ctx):
                 info['备餐']=menu(o,jobs)
             if has_alive_wathgrithr:
                 prep_note=dict(info['备餐']) if isinstance(info.get('备餐'),dict) else {}
-                prep_note['女武神肉食优先']='队内有女武神米妮(只吃肉/肉蛋料理)，有肉优先做肉丸/饺子/培根煎蛋并留份交接'
+                prep_note['女武神肉食优先']='队内有女武神小妮(只吃肉/肉蛋料理)，有肉优先做肉丸/饺子/培根煎蛋并留份交接'
                 info['备餐']=prep_note
             own=hh.get('members',{}).get(key,{})
             friend=hh.get('members',{}).get(peer_key,{})
@@ -722,7 +761,7 @@ def notes(ctx):
             action=(info.get(field) or {}).get("候选动作") or {}
             if action.get("type")=="inventory" and not action.get("recipe_id") and action.get("prefab") in avoid:
                 info.pop(field,None)
-    # Proactive meat-support hint for hungry Wathgrithr (米妮) when any teammate carries safe meat/dishes.
+    # Proactive meat-support hint for hungry Wathgrithr (小妮) when any teammate carries safe meat/dishes.
     if has_alive_wathgrithr:
         meat_dishes=('meatballs','perogies','baconeggs','bonestew','meat_dried','smallmeat_dried','cookedmeat','cookedsmallmeat')
         raw_meats=('meat','smallmeat','drumstick','froglegs','monstermeat')

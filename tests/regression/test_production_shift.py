@@ -183,6 +183,10 @@ class Production(unittest.TestCase):
 
 @unittest.skipIf(LuaRuntime is None,"requires Lua 5.1 through lupa")
 class NativeIgnition(unittest.TestCase):
+    def test_walk_then_drop_trap_at_live_hole(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("dofile('tests/regression/rabbit_trap.lua')")
+
     def test_actor_rechecks_spread_after_equipping(self):
         lua=LuaRuntime(unpack_returned_tuples=True)
         lua.execute("""
@@ -219,6 +223,30 @@ class NativeIgnition(unittest.TestCase):
         near[3]=unit(10)
         near[3].components.burnable={}
         assert(not run() and sent==1)
+        -- The same engine scan runs during observation and immediately before LIGHT.
+        actor.prefab="wendy";actor.userid="owner";actor._jev_companion_owner="owner"
+        actor._jev_companion_slot={id="buddy1",host_manager=true}
+        E.is_host_manager=function(a) return a==actor end
+        G.TheWorld={state={season="autumn"}}
+        near[3].prefab="evergreen"
+        near[4]=unit(9);near[4].prefab="grass";near[4].components.burnable={}
+        near[5]=unit(11);near[5].prefab="sapling";near[5].components.burnable={}
+        assert(action.camp_work(actor,{tree}).trees[1].status=="ignitable")
+        assert(run() and sent==2)
+        near[6]=unit(9,"player")
+        assert(not run())
+        near[6]=unit(16,"structure")
+        assert(not run())
+        near[6]=unit(9);near[6].prefab="backpack";near[6].components.burnable={}
+        assert(not run())
+        near[6]=unit(9,"fire");near[6].prefab="evergreen"
+        assert(not run())
+        near[6]=nil
+        G.TheWorld.state.season="summer"
+        assert(not run())
+        G.TheWorld.state.season="autumn"
+        actor._jev_companion_slot.host_manager=false
+        assert(not run() and sent==2)
         """)
 
 

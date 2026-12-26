@@ -31,7 +31,7 @@ except ImportError:  # pragma: no cover - fallback when imported standalone
     _HERE = PROJECT_ROOT
     _DEFAULT_RUNTIME = Path(
         os.environ.get("DST_BUDDY_HOME")
-        or (Path(os.environ.get("LOCALAPPDATA", str(_HERE))) / "DST-Xiaobai")
+        or (Path(os.environ.get("LOCALAPPDATA", str(_HERE))) / "Fern-DST-Team")
     )
     DEFAULT_LOG = _DEFAULT_RUNTIME / "decision_history" / "model_calls.jsonl"
 

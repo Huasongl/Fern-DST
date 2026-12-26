@@ -13,10 +13,10 @@ TOOLS = ('pickaxe','goldenpickaxe','axe','torch','fishingrod','spear_wathgrithr'
 RAW = ('log','rocks','goldnugget','twigs','cutgrass','flint','silk','charcoal','pigskin','monstermeat','ice')
 # Conservative food equivalents for a planning estimate only. Do not count
 # raw monster meat, remote supplies or a promised meal as ready to eat.
-MEALS = dict(meatballs=62.5,bonestew=150,perogies=37.5,cookedmeat=25,
+MEALS = dict(meatballs=62.5,talleggs=150,frogglebunwich=37.5,bonestew=150,perogies=37.5,cookedmeat=25,
              froglegs_cooked=12.5,cookedsmallmeat=12.5,fishmeat_small_cooked=12.5,
              meat=25,smallmeat=12.5,froglegs=12.5,pondfish=12.5,fishmeat_small=12.5)
-PLANTS = dict(berries=9.375,berries_cooked=12.5,carrot=12.5,carrot_cooked=12.5)
+PLANTS = dict(vegstinger=25,berries=9.375,berries_cooked=12.5,carrot=12.5,carrot_cooked=12.5)
 TYPES = dict(rock2='goldnugget',rock1='rocks',rock_flintless='rocks',evergreen='log',
              deciduoustree='log',grass='cutgrass',sapling='twigs',spiderden='spiderden',
              pond='pond',frog='frog',tallbird='tallbird',tallbirdnest='tallbirdnest',spider='spider')

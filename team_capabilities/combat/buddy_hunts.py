@@ -9,7 +9,7 @@ SMALL_GAME={"rabbit","perd"}
 POIS={"pond","spiderden","tallbirdnest"}
 HUNT_DROPS=("meat","smallmeat","froglegs","drumstick")
 MEAT=HUNT_DROPS+("pondfish","fishmeat_small")
-COOKED=("meatballs","cookedmeat","cookedsmallmeat","froglegs_cooked","drumstick_cooked","meat_dried","smallmeat_dried",
+COOKED=("meatballs","talleggs","frogglebunwich","cookedmeat","cookedsmallmeat","froglegs_cooked","drumstick_cooked","meat_dried","smallmeat_dried",
         "perogies","baconeggs","bonestew","honeyham","honeynuggets","fishmeat_small_cooked")
 RATIONS=MEAT+COOKED
 def point(p):
@@ -23,7 +23,7 @@ def live_ponds(o):
     world=(o.get("world") or {}).get("world_id")
     pos=(o.get("buddy") or {}).get("position")
     for p in (o.get("fishing") or {}).get("ponds") or ():
-        if (point(p) and p.get("prefab","pond")=="pond" and not (p.get("frozen") or p.get("unsafe"))
+        if (point(p) and p.get("fish_left")!=0 and p.get("prefab","pond")=="pond" and not (p.get("frozen") or p.get("unsafe"))
                 and p.get("world_id",world)==world and type(p.get("guid")) is int and p["guid"]>0
                 and dist(pos,p)<=12 and 0<=p.get("distance",99)<=12):
             yield p
@@ -33,18 +33,37 @@ class HuntBoard:
         self.world=None
         self.seen={}
         self.visited={}
+        self.pond_windows={}
 
     def update(self,world,rows,now):
         if not world or world!=self.world:
             self.world=world
             self.seen.clear()
             self.visited.clear()
+            self.pond_windows.clear()
         if not world:return []
         self.visited={key:t for key,t in self.visited.items() if 0<=now-t<50}
         current={}
+        clock=None
         for slot,row in rows.items():
             o=row.get("observation") or {}
             if not o.get("bound") or (o.get("buddy") or {}).get("dead") or (o.get("world") or {}).get("world_id")!=world:continue
+            w=o["world"]
+            if isinstance(w.get("day"), (int,float)) and isinstance(w.get("time"), (int,float)):
+                observed_day=w["day"]+w["time"]
+                clock=max(clock or observed_day,observed_day)
+                duration=sum((w.get("phase_duration_seconds") or {}).values()) or 480
+                for p in (o.get("perception") or {}).get("pois") or ():
+                    if p.get("prefab")!="pond" or not point(p) or "frogs_out" not in p:continue
+                    key=("pond",int(p["x"]//12),int(p["z"]//12))
+                    if p.get("frogs_out",0)>0 and not p.get("frozen"):
+                        self.pond_windows.pop(key,None)
+                        continue
+                    # Re-scout after the next event. Regen alone does not promise a frog.
+                    delay=p.get("spawn_seconds" if p.get("frogs_in") else "regen_seconds")
+                    if p.get("frozen") or not p.get("spawning"):
+                        delay=duration*(1-w["time"])
+                    self.pond_windows[key]=(observed_day,observed_day+max(1,delay if isinstance(delay,(int,float)) else 30)/duration)
             # A fishing scan can see a shore missed by the general POI scan.
             # Only refresh the short-lived mark from a real local observation.
             ponds=[dict(p,prefab="pond") for p in live_ponds(o)]
@@ -83,6 +102,11 @@ class HuntBoard:
                 if key in known:continue
                 known.add(key)
                 marks.append(dict(kind=p["kind"],x=p["x"],z=p["z"],age=120,remembered=True))
+        if clock is not None:
+            self.pond_windows={k:v for k,v in self.pond_windows.items() if v[0]-.01 <= clock < v[1]}
+            for mark in marks:
+                wait=self.pond_windows.get((mark["kind"],int(mark["x"]//12),int(mark["z"]//12)))
+                if wait:mark["frog_recheck_days"]=round(wait[1]-clock,4)
         return marks
 
 def share(rows):
@@ -401,6 +425,23 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                                 z=round(bird["z"]+(pos["z"]-bird["z"])*12/d,2),arrival_radius=2)
                 return
             return dict(type="attack",target_guid=bird["guid"],min_health_ratio=.45)
+    # A short daylight approach brings Abigail within her native 10-unit range.
+    # No speculative trip, no mixed fights, and never spend the last hunger reserve.
+    if (not guard and not silk_run and .25 < ratio <= .55 and o.get("sister_ready")
+            and not o.get("sister_target") and "move" in caps and "move_to" not in restricted
+            and b.get("health",0) >= .5*(b.get("health_max") or 150)
+            and (b.get("free_slots") if b.get("free_slots") is not None else 15-len(inv)) > 0
+            and not any(inv.get(p) for p in RATIONS)
+            and not (row.get("interaction") or {}).get("messages")
+            and all(e.get("prefab")=="frog" and point(e) for e in local)
+            and all(h.get("prefab")=="frog" for h in (o.get("perception") or {}).get("hazards") or [])):
+        frogs=local or [m for m in hh["hunt_marks"] if m.get("kind")=="frog" and m["age"]<8 and point(m)]
+        if frogs:
+            prey=min(frogs,key=lambda p:dist(p,pos))
+            d=dist(prey,pos)
+            if 10<d<=20:
+                return dict(type="move_to",x=round(prey["x"]+(pos["x"]-prey["x"])*8/d,2),
+                            z=round(prey["z"]+(pos["z"]-prey["z"])*8/d,2),arrival_radius=1)
     if len(inv)>=12:return
     if ratio<=.25 or (not guard and ratio<.50):return
     shortage=row.get("_guard_needs_meat") and need_legs
@@ -473,7 +514,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     if (not guard or equipped) and "move" in caps and "move_to" not in restricted:
         candidates=[]
         for m in hh["hunt_marks"]:
-            if m["kind"] not in types:continue
+            if m["kind"] not in types or m.get("frog_recheck_days"):continue
             d=dist(m,pos)
             if d<=(16 if guard else 10) or d>(20 if short else 100) or (d>20 and "search" not in caps):continue
             if d+dist(m,home)>3*(left-55):continue

@@ -9,6 +9,7 @@ CAMP_ACTIONS = {"open_container", "store_item", "take_item", "start_meal", "harv
 SAFE_MEALS = {
     "meatballs", "ratatouille", "perogies", "baconeggs", "bonestew",
     "honeyham", "honeynuggets", "taffy", "trailmix", "dragonpie",
+    "frogglebunwich", "talleggs", "vegstinger",
 }
 
 
@@ -41,7 +42,11 @@ def validate_target(target):
         ingredients = target.get("ingredients")
         if not isinstance(ingredients, list) or len(ingredients) != 4:
             raise ValueError("A meal requires exactly four ingredient prefabs")
-        clean.update(product=product, ingredients=sorted(prefab(item) for item in ingredients))
+        items = sorted(prefab(item) for item in ingredients)
+        # Older clients may still advertise this sandwich as meatballs.
+        if product == "meatballs" and items == ["carrot"] * 3 + ["froglegs"]:
+            raise ValueError("Frog legs with three carrots yield frogglebunwich")
+        clean.update(product=product, ingredients=items)
     return clean
 
 

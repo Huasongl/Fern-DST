@@ -33,7 +33,7 @@ from executor.companion_tasks import (
 from transport.http_bridge import BridgeError
 
 TERMINAL = {"completed", "failed", "interrupted"}
-OPS = {"summon", "bind", "follow", "stay", "stop", "move", "collect", "recipes", "equip", "unequip", "work", "craft",
+OPS = {"check_rabbit_trap", "summon", "bind", "follow", "stay", "stop", "move", "collect", "recipes", "equip", "unequip", "work", "craft",
        "place", "search", "visit_building", "refuel", "set_home",
        "cook_load", "start_meal", "harvest_meal", "ignite_tree", "attack",
        "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat", "harvest_rack"} | COUNTED_TARGETS | NEXTGEN_PRIMITIVES
@@ -225,6 +225,13 @@ class CompanionBridge:
             snapshot = self.state.get("companion") or {}
             if op in ({"recipes", "equip", "unequip", "work", "craft", "place", "search", "visit_building", "refuel", "ignite_tree", "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat"} | NEXTGEN_PRIMITIVES) and op not in snapshot.get("capabilities", []):
                 raise BridgeError("Companion capability unavailable; update the server mod")
+            if op == "check_rabbit_trap":
+                trap_guid = args.get("target_guid")
+                traps = (snapshot.get("camp_work") or {}).get("rabbit_traps") or ()
+                if ("check_rabbit_trap" not in snapshot.get("capabilities", ())
+                        or type(trap_guid) is not int or trap_guid <= 0 or set(args) != {"target_guid"}
+                        or not any(t.get("guid") == trap_guid and t.get("ready") is True for t in traps)):
+                    raise BridgeError("Trap must be observed with a catch")
             if op == "harvest_rack" and "dry_meat" not in snapshot.get("capabilities", []):
                 raise BridgeError("Companion capability unavailable; update the server mod")
             if op in {"cook_load", "start_meal", "harvest_meal"}:

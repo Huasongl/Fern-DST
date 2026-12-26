@@ -9,10 +9,10 @@ from team_capabilities.survival.buddy_ration20 import _idle, _roasting_step
 from team_capabilities.survival.buddy_sanity_health import _is_food_stale_or_spoiled
 from team_capabilities.camp.buddy_stockpile import supplies_chest
 
-PLANTS = ("dragonpie", "trailmix", "berries_juicy_cooked", "berries_juicy", "berries_cooked",
+PLANTS = ("vegstinger", "dragonpie", "trailmix", "berries_juicy_cooked", "berries_juicy", "berries_cooked",
           "berries", "carrot_cooked", "carrot")
 # Ingredients are storage-only. Never add monster meat to a ready-to-eat diet.
-INGREDIENTS = ("monstermeat", "bird_egg", "honey", "ice")
+INGREDIENTS = ("tallbirdegg", "monstermeat", "bird_egg", "honey", "ice")
 PANTRY_FOODS = frozenset(RATIONS + PLANTS + INGREDIENTS)
 CAMP_RADIUS = 7
 GUARD = "buddy4"
@@ -68,7 +68,7 @@ def _diet(row):
     guard = (((row.get("household") or {}).get("members") or {}).get(GUARD) or {})
     if (guard.get("verified") and any(_counts(guard.get("stock"))[p] for p in COOKED)
             and _fraction(b,"hunger") < .85 and min(_fraction(b,"health"),_fraction(b,"sanity")) < .7):
-        return ("perogies","honeyham","honeynuggets") + PLANTS
+        return ("perogies","honeyham","honeynuggets","talleggs","frogglebunwich") + PLANTS
     return PLANTS
 
 
@@ -315,6 +315,14 @@ class CampPantry:
             if KEEPER in boxes and sum(stock[p] for p in COOKED) >= 2:
                 need = "stocked"
             ready[KEEPER]["_kitchen_need"] = need
+            # Score for the actual diner in camp, never pool deficits across people.
+            if at:
+                stat = need if need in ("health", "sanity") else "hunger"
+                diner = GUARD if need in ("guard","urgent_guard","guard_health") else min(
+                    at, key=lambda s: (_fraction(peers[s]["observation"]["buddy"], stat), s))
+                ready[KEEPER]["_kitchen_diner"] = peers[diner]["observation"]["buddy"]
+            else:
+                ready[KEEPER].pop("_kitchen_diner", None)
         urgency = sorted(ready, key=lambda s: (_ratio(ready[s]), s))
         bags = {s:_bag(r,s) for s,r in ready.items()}
         for s in urgency:

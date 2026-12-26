@@ -6,7 +6,7 @@ HERE = PROJECT_ROOT
 CONFIG = HERE / "voice.json"
 NAMES = ["Huihui", "Yaoyao", "Kangkang"]
 DEFAULT = dict(engine="windows", voice="Huihui", speed=1.0, volume=0.9,
-               url="", model="", speaker="", key_env="XIAOBAI_TTS_KEY")
+               url="", model="", speaker="", key_env="FERN_DST_TTS_KEY")
 def read():
     return DEFAULT | (json.loads(CONFIG.read_text(encoding="utf-8-sig")) if CONFIG.exists() else {})
 def save(cfg):
@@ -38,7 +38,7 @@ def remote(text,c):
         raise ValueError("请使用不含密钥和查询参数的接口地址")
     payload=dict(input=text,voice=c["speaker"],model=c["model"],response_format="wav",speed=c["speed"])
     headers={"Content-Type":"application/json","Accept":"audio/wav"}
-    token=os.environ.get(c["key_env"]) if c.get("key_env")=="XIAOBAI_TTS_KEY" else None
+    token=os.environ.get(c["key_env"]) if c.get("key_env")=="FERN_DST_TTS_KEY" else None
     if token: headers["Authorization"]="Bearer "+token
     req=urllib.request.Request(c["url"],data=json.dumps(payload).encode(),headers=headers)
     with urllib.request.build_opener(NoRedirect).open(req,timeout=12) as r:

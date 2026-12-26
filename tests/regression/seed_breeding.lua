@@ -1,0 +1,172 @@
+-- Native actions must still match a live, re-observed plot option.
+local function yes() return true end
+local function no() return false end
+local function noop() end
+local function entity(id,p)
+    return {GUID=id,prefab=p,IsValid=yes,HasTag=no,components={},x=0,z=0,
+        Transform={GetWorldPosition=function() return 0,0,0 end}}
+end
+local now=0
+local G={TheWorld={state={isday=true},components={}},TheSim={},Ents={},EQUIPSLOTS={HANDS="hands"},
+    ACTIONS={GIVE="give",DROP="drop",STORE="store",BAIT="bait",CHECKTRAP="check",PICKUP="pickup",
+        DIG="dig",TILL="till",DEPLOY="deploy"},WORLD_TILES={FARMING_SOIL=5},
+    GetTime=function() return now end,
+    BufferedAction=function(a,e,act,v,pt) return {target=e,action=act,item=v,pt=pt} end,
+    Vector3=function(x,y,z) return {x=x,z=z} end}
+local E={dead=no,valid_point=yes,now=G.GetTime,position=function(e) return e.x,e.z end,
+         distance=function(a,b) return math.sqrt((a.x-b.x)^2+(a.z-b.z)^2) end}
+local a=entity(1,"wickerbottom")
+local bag,objects={},{}
+local inv={GetEquippedItem=function() return bag.farm_hoe end,
+    FindItems=function(_,fn)
+        local out={}
+        for _,v in pairs(bag) do if fn(v) then table.insert(out,v) end end
+        return out
+    end}
+a.components.inventory=inv
+function E.count(_,p) return bag[p] and bag[p].n or 0 end
+function G.TheSim:FindEntities(x,y,z,r,tags)
+    local out={}
+    for _,e in ipairs(objects) do
+        if (not tags or e:HasTag(tags[1])) and (x-e.x)^2+(z-e.z)^2<=r*r then table.insert(out,e) end
+    end
+    return out
+end
+local function own(p,n,components)
+    local v=entity(10,p)
+    v.n=n
+    v.components=components or {}
+    bag[p]=v
+    return v
+end
+local function push(_,job,act) job.action=act.action;job.native_succeeded=true;return true end
+local B=require("jev_seed_breeding")
+local cage=entity(18,"birdcage")
+local bird
+cage.components.occupiable={GetOccupant=function() return bird end,CanOccupy=yes}
+cage.components.trader={WantsToAccept=yes}
+G.Ents[18]=cage
+objects={cage}
+local function action(expected)
+    local f={options={},near_home=true,plants=0}
+    B.scan(G,E,a,a,f,yes)
+    local opt=f.options[1]
+    if not expected then assert(not opt);return end
+    local q={op=opt.action,args=opt}
+    assert(B.start(G,E,push,a,q) and q.action==expected)
+end
+own("birdtrap",1)
+action("drop")
+local trap=entity(19,"birdtrap")
+G.Ents[19]=trap
+objects={cage,trap}
+trap.components.trap={IsSprung=no,AcceptingBait=yes,IsBaited=no}
+own("seeds",1)
+action(nil)
+bag.seeds.n=2
+action("bait")
+trap.components.trap.IsSprung=yes
+action("check")
+bird=nil
+local crow=own("crow",1,{occupier={}})
+action("store")
+bird=crow
+action(nil)
+own("tomato",1)
+action("give")
+local seed=entity(20,"tomato_seeds")
+G.Ents[20]=seed
+seed.components.inventoryitem={}
+objects={cage,seed}
+action("pickup")
+local plants={}
+objects=plants
+for i=1,2 do
+    local p=entity(i+20,"farm_plant_randomseed")
+    p.plant_def={is_randomseed=true}
+    function p:HasTag(t) return t=="farm_plant" end
+    plants[i]=p
+end
+assert(B.trials(G,E,a))
+plants[2].plant_def={product="tomato"}
+assert(not B.trials(G,E,a))
+
+G.Ents[100]=entity(100,"researchlab")
+a._jev_companion_slot={id="buddy2"}
+a._jev_companion_places={home={anchor_id="lab",x=0,z=0},rows={lab={guid=100}}}
+G.TheWorld.Map={GetTileCenterPoint=function() return 0,0,0 end,
+    GetTileAtPoint=function(_,x,_,z) return math.abs(x)<2 and math.abs(z)<2 and 5 or 0 end,
+    GetTileCoordsAtPoint=function() return 1,1 end}
+local occupied={}
+function G.TheWorld.Map:CanTillSoilAtPoint(x,_,z)
+    for _,p in ipairs(occupied) do if (x-p.x)^2+(z-p.z)^2<1.25^2 then return false end end
+    return true
+end
+bag={}
+own("seeds",9,{farmplantable={}})
+own("farm_hoe",1,{farmtiller={}})
+objects={}
+local farm=require("jev_home_farm").new(G,E,push)
+for i=1,8 do
+    local r=farm.scan(a)
+    local opt=r.options[1]
+    assert(opt and opt.action=="farm_till" and (opt.x~=0 or opt.z~=0))
+    local q={args={plot_id=opt.id}}
+    assert(farm.run(a,q) and q.job.action=="till")
+    occupied[i]=opt
+end
+local junk=entity(101,"farm_soil_debris")
+junk.components.workable={GetWorkAction=function() return "dig" end,CanBeWorked=yes}
+function junk:HasTag(tag) return tag=="farm_debris" end
+objects={junk}
+assert(farm.scan(a).need_shovel)
+local nutrients={20,20,20}
+G.TheWorld.components.farming_manager={GetTileNutrients=function() return unpack(nutrients) end,IsSoilMoistAtPoint=yes}
+objects=plants
+plants[1].plant_def={product="potato",nutrient_consumption={0,0,4}}
+plants[2].plant_def={product="tomato",nutrient_consumption={2,2,0}}
+for _,p in ipairs(plants) do G.Ents[p.GUID]=p end
+own("glommerfuel",1,{fertilizer={nutrients={8,8,8}},deployable={CanDeploy=yes}})
+own("spoiled_fish_small",1,{fertilizer={nutrients={8,0,0}},deployable={CanDeploy=yes}})
+local function feed()
+    for _,opt in ipairs(farm.scan(a).options) do
+        if opt.action=="farm_feed" then
+            local q={args={plot_id=opt.id}}
+            assert(farm.run(a,q) and q.job.action=="deploy")
+            return opt.material
+        end
+    end
+end
+assert(not feed())
+nutrients={0,20,20}
+assert(feed()=="spoiled_fish_small")
+nutrients={0,0,0}
+assert(feed()=="glommerfuel")
+
+local w=G.TheWorld
+w.ListenForEvent=noop
+w.RemoveEventCallback=noop
+function w:DoPeriodicTask(_,fn) w.tick=fn;return {Cancel=noop} end
+G.ThePlayer=entity(51,"wendy")
+G.ThePlayer.HUD={}
+G.TheNet={IsDedicated=no}
+G.TheInput={AddKeyUpHandler=noop}
+G.TheCamera={target=G.ThePlayer,SetTarget=function(self,t) self.target=t end,Snap=noop}
+a._jev_companion_displayname={value=function() return "小克" end}
+a.IsAsleep=no
+a.entity={IsVisible=yes}
+a.GetDistanceSqToInst=function() return 4 end
+objects={a}
+local c=require("jev_buddy_camera").install(G)
+assert(c.select("auto",true))
+now=179
+w.tick()
+assert(G.TheCamera.target==G.ThePlayer)
+now=180
+w.tick()
+assert(G.TheCamera.target==a)
+objects={}
+w.tick()
+assert(G.TheCamera.target==G.ThePlayer)
+assert(c.select("off") and c.manual)
+print("seed trials, native plots, fertilizer, cage and camera checks passed")

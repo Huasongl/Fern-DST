@@ -156,9 +156,9 @@ def clear_pack_clutter(row, slot, restricted):
             qty = int(inv.get(prefab) or 0)
             if qty <= 0 or prefab in reserved:
                 continue
-            if prefab == "spoiled_food" and needs_fert:
+            if prefab == "spoiled_food" and (needs_fert or b.get("prefab")=="wickerbottom"):
                 continue
-            if prefab == "seeds" and hunger_ratio < 0.50 and not has_other_food:
+            if prefab == "seeds" and (b.get("prefab") == "wickerbottom" or (hunger_ratio < 0.50 and not has_other_food)):
                 continue
             return ("丢杂物腾格", dict(type="drop_item", prefab=prefab, count=min(40, qty)))
     return None
@@ -193,6 +193,7 @@ CARNIVORE_INEDIBLE_PLANTS = frozenset({
     "seeds",
     "seeds_cooked",
     "ratatouille",
+    "vegstinger",
     "trailmix",
     "dragonpie",
     "cactus_meat_cooked",
@@ -622,12 +623,20 @@ class Forager:
         if self.hungry and START < ratio < FORAGE_STOP and not carried_snack:
             from team_capabilities.runtime.buddy_config import is_wendy_host
             if (is_wendy_host(row,self.slot)
-                    and set((row.get("household") or {}).get("members") or {})=={self.slot}):
+                    and (row.get("_duo_kitchen") or set((row.get("household") or {}).get("members") or {})=={self.slot})):
+                # Between the meal receipt and the next dispatch there may be
+                # no live job. Re-derive the project from this world's buildings
+                # instead of replaying a stale mining order or searching until 75%.
+                from team_capabilities.camp.solo_kitchen import stage
+                if (world.get("phase") == "day" and not live and not row.get("_urgent_offers")
+                        and not danger(o) and stage(row) == "build"):
+                    done_eating = True
                 for task in live:
                     if task.get("status") not in BUSY:continue
                     target=task.get("target") or {}
                     if ((target.get("type")=="inventory" and target.get("prefab") in ("rocks","goldnugget","charcoal"))
-                            or (target.get("type")=="move_to" and task.get("id","").startswith(CAMP_PREFIX))):
+                            or (task.get("id","").startswith(CAMP_PREFIX)
+                                and target.get("type") in ("inventory","move_to","ignite_tree","structure","explore"))):
                         done_eating=True
                         break
         if self.search_day!=world.get('day') or done_eating:
@@ -1306,14 +1315,20 @@ class Forager:
             return task if now-since>=3 else None
         material=(task.get("title") in {"备火把材料","顺路补库存"} and product in {"twigs","cutgrass"})
         snack=(task.get("title") in {"自主补给","顺路补库存"} and product in SEARCH_FOR)
+        # A routine pickup is exactly one local item. A timed-out collect
+        # otherwise leaves the whole board blocked, including after planning.
+        reason=task.get("blocked_reason") or ""
+        berry_failure=product=="berries_juicy" and reason.startswith("action_failed:berry_")
+        routine=(task.get("title")=="常驻拾取" and (reason=="action_failed:action_timeout" or berry_failure)
+                 and isinstance(product,str) and bool(product) and not row["interaction"].get("messages"))
         if (task.get("status")!="blocked" or task.get("id") not in self.owned
                 or not task["id"].startswith(PREFIX) or task.get("depends_on") or task.get("at")
-                or not (material or snack) or target.get("type")!="inventory"
+                or not (material or snack or routine) or target.get("type")!="inventory"
                 or target.get("allow_search") is not False or target.get("recipe_id")
                 or target.get("source_prefabs") or target.get("pickup_guid")):
             return
         have=(o["buddy"].get("inventory") or {}).get(product,0)
-        if not have < target.get("count",0) <= (have+1 if snack else 4):return
+        if not have < target.get("count",0) <= (have+1 if snack or routine else 4):return
         key=(task["id"],product,target["count"],have)
         since=previous[1] if previous and previous[0]==key else now
         self.blocked_batch=(key,since)
@@ -1437,6 +1452,8 @@ class Forager:
                     # throttles reoffers separately from ordinary food searches.
                     self.cooldown=0
                     return True
+                if stale["title"]=="常驻拾取":
+                    self.missed_pickup=(stale["target"]["prefab"],now+20)
                 if stale["target"]["prefab"] in SEARCH_FOR:
                     self.missed_food=(stale["target"]["prefab"],now+10)
                     self.search_at=0
@@ -1513,7 +1530,11 @@ class Forager:
             if (not patch and not steward and not waiting and getattr(client,"local_routines",False)
                     and now>=max(self.cooldown,self.dodge_until,self.voice_until,self.routine_after)):
                 from team_capabilities.planning.buddy_routine import next_job
-                job=next_job(r,self.slot,restricted,self.routine_turn)
+                missed_pickup=getattr(self,"missed_pickup",None)
+                view=r
+                if missed_pickup and now<missed_pickup[1]:
+                    view=dict(r,unsafe_products=set(r.get("unsafe_products") or ())|{missed_pickup[0]})
+                job=next_job(view,self.slot,restricted,self.routine_turn)
                 if job:
                     label,target=job
                     prior=(r.get("current_task_board") or {}).get("tasks") or []
@@ -2002,9 +2023,9 @@ def plan_camp_and_pond(client,rows,now,restricted,busy,*,cfg=None):
         for slot,row in rows.items():
             offer=client.offers.get(slot)
             row["_quarry_pending"]=bool(offer and offer[0]=="矿区连采" and offer[1]["type"]!="return_home")
-        solo = ((cfg or {}).get("solo_wendy") and getattr(client,"local_routines",False))
+        host_camp = ((cfg or {}).get("solo_wendy") or (cfg or {}).get("duo_wendy"))
         if isinstance(client.camp,CampDispatch):
-            client.camp.solo_quarry=client.quarries["buddy1"] if solo else None
+            client.camp.solo_quarry=(client.quarries["buddy1"] if host_camp and getattr(client,"local_routines",False) else None)
         client.camp.plan(rows,now,restricted,camp_busy,after_science=fishing,cfg=cfg)
     except (KeyError,ValueError,TypeError,AttributeError,ArithmeticError) as exc:
         client.camp=CampDispatch(getattr(client,"goal_journal",None))

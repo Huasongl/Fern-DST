@@ -52,9 +52,12 @@ class Speech:
         self.cv=threading.Condition();self.gate=threading.Lock()
         self.rows={};self.generation={k:0 for k in SLOTS}
         self.pending=OrderedDict();self.last={};self.closed=False;self.seen=0
+        from team_capabilities.voice.speech_cost import SpeechMeter
+        self.meter=SpeechMeter()
         self._last_err={}
     def state(self,data):
         rows=identities(data)
+        if rows:self.meter.tick(next(iter(rows.values()))[0])
         with self.cv:
             for k in SLOTS:
                 if self.rows.get(k)!=rows.get(k):
@@ -85,7 +88,13 @@ class Speech:
                 continue
             try:
                 v=cloud.selected(k)
-                ok=asyncio.run(cloud.play(s,v,valid=lambda:self.valid(k,n),gate=self.gate,max_wait=7.8-(time.monotonic()-stamp)))
+                world=self.meter.world
+                reported=[]
+                def charge(usage):
+                    reported.append(True)
+                    self.meter.record(k,world,usage)
+                ok=asyncio.run(cloud.play(s,v,valid=lambda:self.valid(k,n),gate=self.gate,on_usage=charge,max_wait=7.8-(time.monotonic()-stamp)))
+                if not reported:self.meter.record(k,world,None)
                 log.info('%s %s voice=%s elapsed=%.2f','played' if ok else 'cancelled',k,v,time.monotonic()-stamp)
                 print('千问语音',SLOTS.get(k,k),v,'已播放' if ok else '过期或取消',flush=True)
             except Exception as e:

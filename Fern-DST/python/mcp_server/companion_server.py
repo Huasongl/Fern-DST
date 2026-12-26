@@ -35,7 +35,7 @@ def create_server(bridge, *, poll=.2, timing_path=None):
         "task_key and total_count preserve a cumulative receipt across retries. Never take items from owner inventory. "
         "Use buddy_places for buildings actually seen by the actor. visit_building={building_id} returns over long distances; "
         "unconfirmed means outside local observation, not missing. Ordinary move still has a 20-unit limit. "
-        "Use buddy_meals / cook_load / start_meal / harvest_meal for supported Crock Pot recipes (meatballs, ratatouille, perogies, baconeggs, bonestew, honeyham, honeynuggets, taffy, trailmix, dragonpie). A full-world region graph is not yet supported."))
+        "Use buddy_meals / cook_load / start_meal / harvest_meal for supported Crock Pot recipes (meatballs, ratatouille, perogies, baconeggs, bonestew, honeyham, honeynuggets, taffy, trailmix, dragonpie, frogglebunwich, talleggs, vegstinger). A full-world region graph is not yet supported."))
     def invoke(fn, *args, **kwargs):
         try:
             return fn(*args, **kwargs)
@@ -161,7 +161,7 @@ def main():
         print("Workshop pairing: run with --print-pair-command to display /buddy pair <token>.", file=sys.stderr)
     try:
         if service:
-            # Xiaobai: keep Python diagnostics separate from the MCP stdio protocol.
+            # Team Capabilities: keep Python diagnostics separate from the MCP stdio protocol.
             import builtins
             import functools
             old_print = builtins.print

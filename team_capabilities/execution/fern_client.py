@@ -162,7 +162,9 @@ def with_foraging(base, *, persist_goals=False):
                             self.urgent_offers.setdefault(who,{})[title]=target
                     except (KeyError,ValueError,TypeError,AttributeError,ArithmeticError) as exc:
                         print("dispatch skipped",title,type(exc).__name__,flush=True)
-                self.local_routines=cfg.get("shared_codex_planner") is True
+                # Planning isolation must not disable the native survival routines.
+                self.local_routines=any(cfg.get(k) is True for k in
+                                        ("local_routines","shared_codex_planner","duo_wendy","solo_wendy"))
                 now = time.monotonic()
                 from team_capabilities.planning.buddy_campaign import use_team
                 coordinated=False
@@ -211,6 +213,9 @@ def with_foraging(base, *, persist_goals=False):
                     field_orders(self,local,expedition_busy,restricted,now)
                 plan_camp_and_pond(self,local,now,restricted,busy,cfg=cfg)
                 managers = set(camp_manager_slots(cfg))
+                if cfg.get("duo_wendy") and set(local)=={"buddy1","buddy2"}:
+                    # Wendy manages the first pot locally and also needs live recipes.
+                    local["buddy1"]["_duo_kitchen"]=True
                 # Sender checks the receiver's live ready bit before local
                 # work suppresses that receiver's planner request.
                 for slot in sorted(rows, key=self.pond_receivers.__contains__):
@@ -222,7 +227,7 @@ def with_foraging(base, *, persist_goals=False):
                         if owners[slot]=="executor" and not self.pending:
                             row["ready"]=False
                         continue
-                    if slot in managers and not self.pending and row.get('ready') and not row.get('active_task_id'):
+                    if (slot in managers or row.get("_duo_kitchen")) and not self.pending and row.get('ready') and not row.get('active_task_id'):
                         o=row.get('observation') or {}
                         control=row.get('interaction') or {}
                         if control.get('enabled') and control.get('mode')=='autonomous' and o.get('token') and o.get('recipes') and not danger(o):
@@ -251,7 +256,7 @@ def with_foraging(base, *, persist_goals=False):
                             row["ready"]=False
                         elif now>=self.director.next_call:
                             self.director.stalled.add(slot)
-                    elif (cfg.get("shared_codex_planner") is True and not self.pending and row.get("ready")
+                    elif (self.local_routines and not self.pending and row.get("ready")
                           and (local_work_in_progress(row,self.local_actors[slot],time.monotonic())
                                or review_cooldown(row,self.review_after.get(slot),time.monotonic()))):
                         # Only suppress a new request. Preserve visibility to teammates

@@ -131,7 +131,7 @@ class Windows:
         try:
             if C.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
                 return None
-            exe, script = base / "venv/Scripts/python.exe", base / "xiaobai.py"
+            exe, script = base / "venv/Scripts/python.exe", base / "main.py"
             if not exe.is_file() or not script.is_file():
                 raise FileNotFoundError()
             info = subprocess.STARTUPINFO()

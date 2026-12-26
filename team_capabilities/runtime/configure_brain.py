@@ -22,7 +22,7 @@ PROVIDERS = {
                      url="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
                      model="qwen-plus", env="DASHSCOPE_API_KEY"),
     "custom":   dict(label="其他 OpenAI 兼容接口（填写完整 /chat/completions 地址）", type="openai",
-                     url="", model="", env="XIAOBAI_API_KEY"),
+                     url="", model="", env="FERN_DST_API_KEY"),
 }
 
 

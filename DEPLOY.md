@@ -1,6 +1,6 @@
 # Fern-DST: Team Capabilities · 新电脑部署
 
-纯文字模式（不装语音模型）。伙伴的“大脑”可选：**Codex CLI**、**DeepSeek API**、**千问（百炼 DashScope）** 或任意 **OpenAI 兼容接口**。
+本页介绍源码安装。首次安装默认使用文字，可选 **Codex CLI**、**DeepSeek API**、**千问（百炼 DashScope）** 或其他 **OpenAI 兼容接口**。使用含 `Install.cmd` 的 Windows 安装包时，请看[安装包说明](autostart/README.md)。
 
 ## 前置条件
 1. Windows 10/11，Steam 版《饥荒联机版》
@@ -12,17 +12,22 @@
 
 ## 安装
 
-已有本地 master 工作区时，直接在该目录安装。以下克隆命令仅适用于已将 master 发布到个人远端的情况。先核对分支名称，避免新电脑默认检出旧版。
+**退出游戏。** 安装脚本要求仓库位于 `%LOCALAPPDATA%\Fern-DST-Team`。已有该目录的工作区时跳过第一行。
 
 ```powershell
-git clone --branch master https://github.com/Huasongl/Fern-DST.git "$env:LOCALAPPDATA\DST-Xiaobai"
-```
-**退出游戏**，双击 `%LOCALAPPDATA%\DST-Xiaobai\Setup.cmd`。找不到游戏时运行：
-```
-Setup.cmd -Game "D:\SteamLibrary\steamapps\common\Don't Starve Together"
+git clone --branch master https://github.com/Huasongl/Fern-DST.git "$env:LOCALAPPDATA\Fern-DST-Team"
+Set-Location "$env:LOCALAPPDATA\Fern-DST-Team"
+.\Setup.cmd
 ```
 
-`Setup.cmd` 会依次完成：
+如果找不到游戏，请将下面的示例路径换成实际游戏目录。
+
+```powershell
+.\Setup.cmd -Game "D:\SteamLibrary\steamapps\common\Don't Starve Together"
+```
+
+### 安装脚本的工作
+
 1. 检查 Fern-DST 目录是否完整
 2. 创建 venv，按 `requirements.txt` 安装依赖
 3. 首次运行时**选择大脑**（Codex / DeepSeek / 千问 / 自定义），填写模型名和 Key，并做一次连通测试；同时生成 `voice.json`（`enabled=false`）
@@ -30,34 +35,49 @@ Setup.cmd -Game "D:\SteamLibrary\steamapps\common\Don't Starve Together"
 5. 把 `team_capabilities` 模组镜像到游戏的 `mods` 目录
 6. 调用 `autostart/install.py`，完成配对并注册登录自启动
 
-可以重复运行，已有的本机配置不会被覆盖。
+可重复运行。安装器会沿用已有的模型和语音设置。
 
 ## 切换大脑
-**退出游戏**，运行 `Setup.cmd -Brain`。Setup 会重启后台助手，让新的 Key 生效。只想查看当前配置：
+**退出游戏**，在仓库目录运行 `.\Setup.cmd -Brain`。安装器会重启后台助手。下方命令可查看当前配置。
+
+```powershell
+.\venv\Scripts\python.exe configure_brain.py --show
 ```
-venv\Scripts\python configure_brain.py --show
-```
-Key 存在 Windows 用户环境变量里，不写进任何文件：
+安装向导把密钥保存在 Windows 用户环境变量中。
+
 | 接口 | 环境变量 |
 |---|---|
 | DeepSeek | `DEEPSEEK_API_KEY` |
 | 千问 | `DASHSCOPE_API_KEY` |
-| 自定义 | `XIAOBAI_API_KEY` |
+| 自定义 | `FERN_DST_API_KEY` |
 
 高级用法：在 `team_config.json` 里给某个伙伴单独写 `backend`，就能让不同伙伴用不同的大脑。
 
 ## 进游戏
-创建游戏 → 模组 → 服务器模组，启用 **Fern-DST: Team Capabilities**，进入世界后伙伴会自动连接。
+在「创建游戏 → 模组 → 服务器模组」启用 **Fern-DST: Team Capabilities**。新房间默认「召唤并自主生存」和「四人·房主小克（薇克巴顿）」。房主选薇克巴顿后，小克接管房主，另召唤肥鱼（温蒂）、阿吉（薇诺娜）、小妮（薇格弗德）。旧房间若使用已移除的四人选项，请先重选与房主角色匹配的队伍，其他模式见[玩法表](README.md#先选玩法)。
+
+进入地图后按 **Y** 输入 `/buddy list` 核对队伍。后台未连接时，输入 `/buddy pair status` 检查配对。在控制器未运行时，可双击 `Play.cmd`，或在仓库目录执行 `.\venv\Scripts\python.exe main.py`，选择 `1` 以文字模式启动。选择 `5` 可检查连接。
+
+## 迁移已有安装
+
+已在 `%LOCALAPPDATA%\Fern-DST-Team` 安装的用户可跳过本节。其他安装位置请先退出游戏、停止控制器和自动启动助手，记下现有启动快捷方式的目标和参数。
+
+1. 将原工作区整体移到新目录，保留未跟踪的个人配置、配对、角色记忆和语音资源。已有同名目录时先核对内容，不要覆盖。
+2. 虚拟环境的命令入口会记录绝对路径。将原环境移到备份位置，使用新目录中的 `Setup.cmd` 重建环境并重新注册助手。若已有登录启动快捷方式，请先确认它指向原安装，再移出启动文件夹。另装的本地语音环境按需重建。
+3. 自定义服务如沿用旧密钥变量，请在本机迁移到 `FERN_DST_API_KEY` 或 `FERN_DST_TTS_KEY`，同步修改本机配置对应的变量名。不要把密钥写进仓库。使用千问时保留 `DASHSCOPE_API_KEY`。
+4. 更新桌面快捷方式的目标、参数和工作目录。运行 `venv\Scripts\python.exe -B main.py --check`，确认自检通过后再从 Steam 进入游戏。
 
 ## 更新
 
-仅在个人远端已有 master 分支时运行拉取命令。本机独立开发期间使用当前提交。
+退出游戏后，在使用 `origin/master` 的工作区执行以下命令。若拉取失败，先处理本机改动或分支差异。
 
 ```powershell
-cd "$env:LOCALAPPDATA\DST-Xiaobai"
+Set-Location "$env:LOCALAPPDATA\Fern-DST-Team"
 git pull --ff-only origin master
+if ($LASTEXITCODE -eq 0) { .\Setup.cmd }
 ```
-然后**退出游戏**，重新运行 `Setup.cmd`。
+
+更新后重新进场，通常可继续原存档。
 
 ## 同步原作者更新（wjc1207/Fern-DST）
 原作者的代码放在 `Fern-DST/` 子目录里，用 subtree 方式合并：

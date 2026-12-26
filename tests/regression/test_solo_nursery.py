@@ -83,6 +83,23 @@ class SoloNursery(unittest.TestCase):
         self.o["escape"]={"status":"active"}
         self.assertIsNone(nearby_loot(self.o,sweep))
 
+    def test_duo_host_plants_after_pot_and_yields_to_peer(self):
+        from copy import deepcopy
+        from team_capabilities.runtime.buddy_config import DEFAULT_CONFIG, for_roster
+        peer = deepcopy(self.f.f.row)
+        obs = peer["observation"]
+        obs.update(buddy_id="buddy2", host_manager=False)
+        obs["buddy"].update(prefab="wilson", guid=999, inventory={"torch":1})
+        self.f.f.rows["buddy2"] = peer
+        self.f.cfg = for_roster(DEFAULT_CONFIG, self.f.f.rows)
+        self.assertTrue(self.f.cfg["duo_wendy"])
+        self.assertFalse(self.f.cfg["shared_codex_planner"])
+        self.bag["dug_berrybush"]=4
+        self.n["site"]=dict(prefab="dug_berrybush",x=9,z=2.25)
+        self.assertEqual(self.f.plan()["type"], "deploy")
+        peer["current_task_board"]=dict(tasks=[dict(id="peer",status="ready",target=dict(type="deploy"))])
+        self.assertNotEqual((self.f.plan(now=112) or {}).get("type"), "deploy")
+
     def test_night_plant_store_then_day_retrieve(self):
         self.o["world"]["phase"]="night"
         fire=dict(prefab="firepit",distance=2,lit=True,fuel_percent=.8)

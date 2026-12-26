@@ -210,10 +210,20 @@ def duplicate_build(row,target):
         return True
     if kind=="treasurechest":
         return len(sites)>=2
-    if kind in ("tent","meatrack","cookpot"):
+    if kind=="cookpot":
+        # A local expansion must re-prove the backlog, even at board validation.
+        from team_capabilities.food.buddy_kitchen import needs_extra_pot
+        from team_capabilities.perception.buddy_household import _counts
+        slot = o.get("buddy_id")
+        member = (hh.get("members") or {}).get(slot) or {}
+        free = _counts(member.get("available")) & _counts((o.get("buddy") or {}).get("inventory"))
+        if row.get("_duo_kitchen") or row.get("_independent_cook"):
+            return row.get("_peer_building_pot") or not needs_extra_pot(row, free)
+        # Compatibility with legacy team planning.
+        return len(hh.get("members") or {})<3 or len(sites)>=2
+    if kind in ("tent","meatrack"):
         size = len(hh.get("members") or {})
-        cap = max(1,size) if kind=="tent" else ({"meatrack":3,"cookpot":2}[kind] if size>=3 else 1)
-        return len(sites)>=cap
+        return len(sites)>=(max(1,size) if kind=="tent" else (3 if size>=3 else 1))
     return any(_distance(v,target)<=target.get("radius",6) for v in sites) or kind in (
         "researchlab","researchlab2","firepit","coldfirepit","icebox","birdcage")
 
@@ -263,7 +273,7 @@ class CampDispatch:
             return
         if title=="营地建设":
             self.projects.shift.accepted(slot,row,task,now)
-            if self.solo_quarry and slot=="buddy1" and len(self.views)==1:
+            if self.solo_quarry and slot=="buddy1" and (len(self.views)==1 or self.views.get(slot,{}).get("_duo_kitchen")):
                 self.solo_quarry.accepted(row,task["target"])
             return
         if title == SCIENCE:
@@ -301,6 +311,9 @@ class CampDispatch:
 
     def _immediate_crop(self,slot,row,target,now):
         # Give carried seedlings and ripe crops a short turn before another mining run.
+        if (slot=="buddy2" and row.get("_independent_cook")
+                and row["observation"]["buddy"].get("prefab")=="wickerbottom"):
+            return True
         if len(self._turns(slot,row,now)) >= 2:
             return False
         if slot == "buddy3":
@@ -311,14 +324,66 @@ class CampDispatch:
         return any(p.get("id")==target["plot_id"] and p.get("action") in ("farm_pick","farm_gather")
                    for p in options)
 
+    def _duo_pot_delivery(self, host, peer, denied):
+        """Pass spare materials to the builder only when both are free, close and at home."""
+        from team_capabilities.camp.solo_kitchen import stage
+        from team_capabilities.camp.buddy_foundation import camp_anchor
+        from team_capabilities.camp.buddy_production_shift import OPENING
+        from team_capabilities.survival.buddy_ration20 import _idle
+        hh = host.get("household") or {}
+        world = hh.get("world_id")
+        if (not hh.get("complete") or not world or stage(host) != "build"
+                or "give_buddy" in denied or "give_buddy" not in peer["observation"].get("capabilities", ())
+                or not _idle(host,"buddy1",world) or not _idle(peer,"buddy2",world)):
+            return False
+        o = host["observation"]
+        home = camp_anchor(o,hh,host.get("camp_portal"))
+        if not home or ((o.get("recipes") or {}).get("cookpot") or {}).get("buffered"):
+            return False
+        builder, donor = o["buddy"], peer["observation"]["buddy"]
+        if (any(b["hunger"] < .45*b["hunger_max"] or _distance(b.get("position"),home)>8
+                for b in (builder, donor)) or _distance(builder.get("position"),donor.get("position"))>3):
+            return False
+        available = [_counts(hh["members"][slot].get("available")) & _counts(b.get("inventory"))
+                     for slot,b in (("buddy1",builder),("buddy2",donor))]
+        for item in ("charcoal","cutstone","twigs"):
+            count = min(OPENING["cookpot"][item] - available[0][item], available[1][item], BATCH)
+            if count <= 0 or (not (builder.get("inventory") or {}).get(item) and not builder.get("free_slots")):
+                continue
+            target = dict(type="give_buddy",target_buddy_id="buddy1",prefab=item,count=count)
+            if not camp_constraint(peer,"buddy2",target):
+                continue
+            self.enabled = True
+            self.receivers.add("buddy1")
+            self.views["buddy2"] = peer
+            self.orders["buddy2"] = ("营地建设",target)
+            return True
+        return False
+
     def _solo_plan(self,row,now,denied,cfg):
         from team_capabilities.camp.solo_kitchen import propose
-        world=(row["observation"].get("world") or {}).get("world_id")
         shift=self.projects.shift
-        shift.observe(world,{"buddy1":row},now)
         allow_fire=cfg.get("controlled_charcoal",True) is True and "ignite_tree" not in denied
         self.nursery.observe(row["observation"])
-        target=propose(row,denied,self.solo_quarry,shift,now,allow_fire,self.nursery)
+        # Finding a tree ends the native search. Allow a fresh local action to
+        # replace only that blocked camp job, never a player or model assignment.
+        live = [t for t in _tasks(row) if t.get("status") not in FINISHED]
+        if len(live) == 1:
+            job = live[0]
+            previous = job.get("target") or {}
+            if (job.get("id","").startswith(CAMP_PREFIX) and job.get("status")=="blocked"
+                    and previous.get("type")=="inventory" and previous.get("prefab")=="charcoal"
+                    and not job.get("at") and not job.get("depends_on")
+                    and not (row.get("current_task_board") or {}).get("residence_constraint")):
+                row = _preview(row,"buddy1") or row
+        nursery = self.nursery
+        if row.get("_duo_kitchen"):
+            from team_capabilities.camp.solo_kitchen import stage
+            # The host can tend the garden after the first pot. Do not double-book
+            # a site while Wilson is working on plants or placing a building.
+            if stage(row) != "meals" or row.get("_peer_planting"):
+                nursery = None
+        target=propose(row,denied,self.solo_quarry,shift,now,allow_fire,nursery)
         if not target or target["type"] in denied or not camp_constraint(row,"buddy1",target):
             return
         if any(t.get("status") in ("expired","failed") and t.get("target")==target for t in _tasks(row)):
@@ -337,10 +402,43 @@ class CampDispatch:
         for row in rows.values():
             row.pop("_camp_team",None)
             row.pop("_camp_slot",None)
+            for key in ("_claimed_pots","_peer_building_pot","_peer_planting","_duo_kitchen","_independent_cook"):
+                row.pop(key,None)
         if not self.enabled:
-            if (set(rows)=={"buddy1"} and self.solo_quarry and (cfg or {}).get("solo_wendy")
-                    and "buddy1" not in busy):
-                self._solo_plan(rows["buddy1"],now,restrictions.get("buddy1",()),cfg)
+            duo = set(rows)=={"buddy1","buddy2"} and (cfg or {}).get("duo_wendy")
+            if duo:
+                peer = rows["buddy2"]
+                peer_building = any((t.get("target") or {}).get("prefab")=="cookpot"
+                                    and t.get("status") not in FINISHED for t in _tasks(peer))
+                # Reserve this specific appliance immediately, including offers
+                # made in this tick before the household ledger is refreshed.
+                from team_capabilities.food.buddy_kitchen import idle_meal
+                if "buddy2" not in busy:
+                    meal = idle_meal(peer,"buddy2",restrictions.get("buddy2",()))
+                    if meal and camp_constraint(peer,"buddy2",meal):
+                        self.enabled=True
+                        self.views["buddy2"]=peer
+                        self.orders["buddy2"]=(KITCHEN,meal)
+            if self.solo_quarry and (duo or set(rows)=={"buddy1"} and (cfg or {}).get("solo_wendy")):
+                host = rows["buddy1"]
+                denied = restrictions.get("buddy1", ())
+                if duo:
+                    planting = any(t.get("status") not in FINISHED and
+                                   (t.get("target") or {}).get("type") in ("deploy", "fertilize", "farm_plot", "structure")
+                                   for t in _tasks(peer))
+                    taken = {self.orders["buddy2"][1]["building_id"]} if "buddy2" in self.orders else set()
+                    host.update(_duo_kitchen=True, _peer_planting=planting,
+                                _peer_building_pot=peer_building, _claimed_pots=sorted(taken))
+                world = ((rows["buddy1"].get("observation") or {}).get("world") or {}).get("world_id")
+                if world:
+                    self.projects.shift.observe(world,rows,now)
+                    from team_capabilities.camp.solo_kitchen import observe_charcoal
+                    observe_charcoal(host, self.projects.shift)
+                if "buddy1" not in busy:
+                    if (duo and "buddy2" not in busy and "buddy2" not in self.orders and not peer_building
+                            and self._duo_pot_delivery(host, peer, restrictions.get("buddy2",()))):
+                        return self.orders
+                    self._solo_plan(host,now,denied,cfg)
             return self.orders
         world = team_world(r.get("observation") or {} for r in rows.values())
         if not world:
@@ -357,6 +455,8 @@ class CampDispatch:
         for k,r in rows.items():
             r["_camp_team"]=True
             r["_camp_slot"]=k
+            if (cfg or {}).get("independent_squad"):
+                r["_independent_cook"]=True
             for task in _tasks(r):
                 target=task.get("target") or {}
                 if task.get("status") in FINISHED or task.get("status")=="blocked":
@@ -465,9 +565,22 @@ class CampDispatch:
             issue(REST,lambda:self._beds(planned,limits,occupied,cfg or {"buddies":{}},rows))
         issue(SCIENCE,lambda:work(self.science))
         self.memory.record(rows, self.science, self.orders, now)
-        if "buddy2" not in occupied:
-            from team_capabilities.food.buddy_kitchen import idle_meal
-            issue(KITCHEN,lambda:{"buddy2":idle_meal(planned["buddy2"],"buddy2",limits["buddy2"])})
+        from team_capabilities.food.buddy_kitchen import idle_meal
+        cooks = ("buddy2","buddy1","buddy3","buddy4") if (cfg or {}).get("independent_squad") else ("buddy2",)
+        claimed = set()
+        for cook in cooks:
+            if cook in occupied:
+                continue
+            planned[cook]["_claimed_pots"]=sorted(claimed)
+            issue(KITCHEN,lambda:{cook:idle_meal(planned[cook],cook,limits[cook])})
+            if cook in self.orders and self.orders[cook][0]==KITCHEN:
+                claimed.add(self.orders[cook][1]["building_id"])
+        building_pot = any((task.get("target") or {}).get("prefab")=="cookpot"
+                           and task.get("status") not in FINISHED for r in rows.values() for task in _tasks(r))
+        for k in set(cooks)-occupied:
+            for view in (rows[k],planned[k]):
+                view["_claimed_pots"]=sorted(claimed)
+                view["_peer_building_pot"]=building_pot
         if after_science:
             occupied.update(after_science(set(occupied)))
 
@@ -486,6 +599,16 @@ class CampDispatch:
 
         if {"buddy2","buddy3"} - occupied:
             issue(GARDEN,maintenance)
+        if (cfg or {}).get("independent_squad") and not building_pot:
+            from team_capabilities.food.buddy_kitchen import expand_squad_kitchen
+            def expansion():
+                for k in ("buddy1","buddy2","buddy3","buddy4"):
+                    if k not in occupied and k in self.views:
+                        target=expand_squad_kitchen(self.views[k],k,limits[k])
+                        if target:
+                            return {k:target}
+                return {}
+            issue("营地建设",expansion)
         issue("营地建设",lambda:work(self.projects))
         if later:
             issue(GARDEN,lambda:later)
@@ -501,9 +624,17 @@ class CampDispatch:
         title,target=self.orders[slot]
         if target["type"]=="ignite_tree":
             from team_capabilities.camp.buddy_production_shift import isolated_tree
-            solo=slot=="buddy1" and self.solo_quarry is not None and set(self.views)=={"buddy1"}
+            solo=slot=="buddy1" and self.solo_quarry is not None and (set(self.views)=={"buddy1"} or self.views[slot].get("_duo_kitchen"))
             if ((slot!="buddy3" and not solo) or not self.views[slot].get("_local_charcoal")
-                    or not _preview(row,slot) or isolated_tree(row,solo=solo)!=target):
+                    or not _preview(row,slot)):
+                return
+            if solo and self.views[slot].get("_duo_kitchen"):
+                row = dict(row, _duo_kitchen=True)
+            if solo and row["observation"]["world"].get("phase") == "night":
+                from team_capabilities.camp.solo_kitchen import night_tree
+                if night_tree(row, self.projects.shift) != target:
+                    return
+            elif isolated_tree(row,solo=solo)!=target:
                 return
         ids=[t["id"] for t in _tasks(row)
              if t.get("id","").startswith((CAMP_PREFIX,"0_snack_","bulk_"))]

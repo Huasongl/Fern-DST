@@ -10,6 +10,7 @@ from common.camp_work import (fixture as camp_fixture, loaded as camp_loaded,
                               target_error as camp_error, validate_target as validate_camp_target)
 from common.coordinates import validate_point
 from common.game_rules import ROAST_ONLY_MEATS
+from common.gather_chain import ground_pack
 from common.task_timing import number, seconds_to
 from common.places import PLACE_TARGETS, target_progress as building_progress
 from common.placement import validate as validate_placement, resolve as placement_area, inside as inside_placement
@@ -68,6 +69,7 @@ SAFE_DEPLOY_ITEMS = frozenset({
     "wall_stone_item",
     "wall_wood_item",
     "wall_hay_item",
+    "trap",
     "trap_teeth",
     "dug_grass",
     "dug_sapling",
@@ -93,7 +95,7 @@ BUNNYMAN_HOSTILE_ITEMS = frozenset({
     "meat_dried", "smallmeat_dried", "monstermeat_dried",
     "hambat", "batwing", "batwing_cooked", "eel", "eel_cooked",
     "fishsticks", "fishtacos", "surfnturf", "kabobs", "turkeydinner",
-    "unagi", "monsterlasagna", "frogglebunwich",
+    "unagi", "monsterlasagna", "frogglebunwich", "talleggs",
     "plantmeat", "plantmeat_cooked", "leafymeat", "leafymeat_cooked",
     "barnacle", "barnacle_cooked",
     "trunk_summer", "trunk_winter", "trunk_cooked",
@@ -726,7 +728,7 @@ def validate_target(target, *, supported=CAPABILITIES):
         raise ValueError(detail)
     if kind == "farm_plot":
         key = target.get("plot_id")
-        if not isinstance(key, str) or not re.fullmatch(r"(?:(?:pick|water|tend|fill|weed|split|gather)_[0-9]{1,16}|feed_[0-9]{1,16}_[a-z_]{1,22}|sow_[0-9]{1,16}_(?:[a-z]{1,20}_)?seeds|(?:plow|till)_-?[0-9]{1,6}_-?[0-9]{1,6})", key):
+        if not isinstance(key, str) or not re.fullmatch(r"(?:(?:pick|water|tend|fill|weed|split|gather|bird(?:loot|tomato|potato|seeds|check|bait|store|set))_[0-9]{1,16}|feed_[0-9]{1,16}_[a-z_]{1,22}|sow_[0-9]{1,16}_(?:[a-z]{1,20}_)?seeds|(?:plow|till)_-?[0-9]{1,6}_-?[0-9]{1,6})", key):
             raise ValueError("Expected one observed farm plot option")
         return {"type":kind,"plot_id":key}
     if kind == "pond_fish":
@@ -1221,6 +1223,7 @@ class CompanionTasks:
                 tkey = receipt.get("task_key")
                 if not isinstance(tkey, str) or type(receipt.get("count")) is not int:
                     continue
+                self._ack_roast(record, receipt)
                 if kind == "hunger_ratio" and tkey == base_key:
                     record["hunger_eaten"] = max(record.get("hunger_eaten", 0), receipt["count"])
                 elif kind == "health_ratio" and tkey.startswith(f"{base_key}_h_"):
@@ -1363,6 +1366,10 @@ class CompanionTasks:
 
     def note_action(self, task, op, args):
         self.goals.pause_accounting()
+        if op == "craft" and args.get("recipe_id") == "backpack":
+            self.goals.records[task["id"]]["pack_craft_pending"] = True
+        if op == "unequip" and task["target"].get("recipe_id") == "backpack":
+            self.goals.records[task["id"]]["pack_stow_attempted"] = True
         if op == "move" and task["target"]["type"] == "move_to":
             record = self.goals.records.get(task["id"])
             pos = ((self.observed or {}).get("buddy") or {}).get("position") or {}
@@ -1392,6 +1399,14 @@ class CompanionTasks:
         record = self.goals.records.get(task_id)
         data = action.get("data") or {}
         task = next((t for t in (self.plan or {}).get("tasks", []) if t["id"] == task_id), None)
+        if (record and record.pop("pack_craft_pending",False) and task
+                and task["target"].get("recipe_id") == "backpack"
+                and action.get("status") == "failed" and action.get("reason") == "action_timeout"
+                and observed.get("host_manager") and not observed.get("is_self")
+                and ground_pack(observed)):
+            # This is evidence of a dropped pack, not proof of ownership.
+            record["recover_pack"] = True
+            return True
         if (task and record is not None and task["target"].get("type")=="structure"
                 and task["target"].get("prefab")=="campfire" and action.get("status")=="completed"
                 and action.get("reason")=="new_structure_observed"):
@@ -1403,6 +1418,7 @@ class CompanionTasks:
                 # observation, not the stale snapshot preceding the receipt.
                 record["check_move_origin"] = start
         if record and isinstance(data.get("task_key"), str) and record.get("transfer_key") and type(data.get("count")) is int:
+            self._ack_roast(record, data)
             base_key = record["transfer_key"]
             tkey = data["task_key"]
             if tkey == base_key:
@@ -1522,6 +1538,41 @@ class CompanionTasks:
         return None
 
     @staticmethod
+    def _roast_for_vitals(task, record, observed, prefab):
+        # The game accepts a single cook + eat per receipt. Keep the same
+        # id on transport retries, then issue a new one only after eating.
+        if observed.get("is_self"):
+            return task, "needs_replan", {"reason": "need_lit_fire"}
+        keys = record.setdefault("roast_keys", {})
+        key = keys.setdefault(prefab, uuid.uuid4().hex)
+        return task, "eat", dict(prefab=prefab, total_count=1, roast_nearby=True, task_key=key)
+
+    @staticmethod
+    def _ack_roast(record, receipt):
+        keys = record.get("roast_keys")
+        if keys and receipt.get("count") == 1:
+            for prefab, key in list(keys.items()):
+                if key == receipt.get("task_key"):
+                    del keys[prefab]
+
+    def _prepare_pack_slot(self, task, observed):
+        # DST drops a crafted backpack if the body slot is occupied.
+        body = next((e for e in observed.get("equipment") or ()
+                     if e.get("equipped") and e.get("slot") == "body"), None)
+        if not body:
+            return None
+        if (not observed.get("is_self") and not observed.get("enemies")
+                and not observed.get("escape") and not observed.get("guarding")
+                and not (observed.get("perception") or {}).get("hazards")
+                and not any((observed.get("buddy") or {}).get(k) for k in ("freezing", "overheating"))
+                and (observed.get("world") or {}).get("phase") in ("day", "dusk")
+                and body.get("prefab") in ("armorwood", "armorgrass") and body.get("can_unequip")
+                and body.get("guid") and "unequip" in capabilities(observed)
+                and not self.goals.records[task["id"]].get("pack_stow_attempted")):
+            return task, "unequip", {"item_guid": body["guid"]}
+        return task, "needs_replan", {"reason": "body_slot_occupied"}
+
+    @staticmethod
     def recipe_action(target, observed):
         row = (observed.get("recipes") or {}).get(target["recipe_id"], {})
         placement = target["type"] == "structure"
@@ -1562,18 +1613,28 @@ class CompanionTasks:
         return "unequip", {"item_guid": item["guid"]}
 
     @staticmethod
-    def _hand_light_protected(observed):
+    def _hand_light_protected(observed, work=None):
         """True during night when hands hold the only active light and no nearby lit fire exists."""
         if (observed.get("world") or {}).get("phase") != "night":
             return False
         gear = [r for r in observed.get("equipment", []) if r.get("usable")]
         if any(r.get("equipped") and r.get("prefab") in ("minerhat", "molehat") for r in gear):
             return False
-        lit = any(f.get("lit") and f.get("prefab") in ("firepit", "campfire", "coldfire", "coldfirepit")
-                  and number(f.get("distance")) and 0 <= f["distance"] <= 3.5
-                  for f in (observed.get("refueling") or {}).get("targets") or ())
-        if lit:
-            return False
+        for fire in (observed.get("refueling") or {}).get("targets") or ():
+            distance = fire.get("distance")
+            if (not fire.get("lit") or fire.get("prefab") not in ("firepit", "campfire", "coldfire", "coldfirepit")
+                    or not number(distance) or not 0 <= distance <= 3.5):
+                continue
+            if work is None:
+                return False
+            # Older snapshots omit the fire coordinates. In that case use an
+            # upper bound via the actor, never assume a distant tree is lit.
+            located = all(number(fire.get(k)) for k in ("x", "z"))
+            origin = fire if located else (observed.get("buddy") or {}).get("position") or {}
+            if all(number(point.get(k)) for point in (work, origin) for k in ("x", "z")):
+                span = math.hypot(work["x"]-origin["x"], work["z"]-origin["z"])
+                if span + (0 if located else distance) <= 3.5:
+                    return False
         return any(r.get("equipped") and r.get("prefab") in ("torch", "lantern", "lighter") for r in gear)
 
     @staticmethod
@@ -1794,6 +1855,8 @@ class CompanionTasks:
                     return task, "needs_replan", {"reason": "food_not_carried_or_inedible"}
                 record = self.goals.records[task["id"]]
                 record.setdefault("transfer_key", uuid.uuid4().hex)
+                if chosen["prefab"] in ROAST_ONLY_MEATS:
+                    return self._roast_for_vitals(task, record, observed, chosen["prefab"])
                 return task, "eat", {"prefab": chosen["prefab"], "total_count": record.get("hunger_eaten", 0) + 1,
                                      "task_key": record["transfer_key"]}
             if kind == "health_ratio":
@@ -1820,6 +1883,8 @@ class CompanionTasks:
                     record = self.goals.records[task["id"]]
                     base_key = record.setdefault("transfer_key", uuid.uuid4().hex)
                     prefab = best_food["prefab"]
+                    if prefab in ROAST_ONLY_MEATS:
+                        return self._roast_for_vitals(task, record, observed, prefab)
                     counts = record.setdefault("eat_counts", {})
                     return task, "eat", {"prefab": prefab, "total_count": counts.get(prefab, 0) + 1,
                                          "task_key": f"{base_key}_e_{prefab}"[:64]}
@@ -2070,6 +2135,19 @@ class CompanionTasks:
                     return not self.search.shore_check(r.get("x"), r.get("z"))
                 candidates = [r for r in visible if accessible(r)]
                 works = [r for r in workable if accessible(r)]
+                if target.get("recipe_id") == "backpack" and self.goals.records[task["id"]].get("recover_pack"):
+                    pack = ground_pack(observed)
+                    if (not pack or not accessible(pack) or "collect" not in capabilities(observed)
+                            or observed.get("enemies") or (observed.get("world") or {}).get("phase") == "night"
+                            or "backpack" in (observed.get("_unsafe_products") or ())
+                            or "backpack" in (observed.get("_team_claimed_products") or ())):
+                        return task, "needs_replan", {"reason":"recovery_item_unavailable"}
+                    prepare = self._prepare_pack_slot(task, observed)
+                    if prepare:
+                        return prepare
+                    if pack.get("can_take") is not True:
+                        return task, "needs_replan", {"reason":"recovery_item_unavailable"}
+                    return task, "collect", {"target_guid":pack["guid"]}
                 if (not candidates and not works and (visible or workable) and not target.get("recipe_id")
                         and "search" in capabilities(observed)):
                     for r in sorted(visible+workable,key=lambda v:v.get("distance",99))[:4]:
@@ -2095,14 +2173,19 @@ class CompanionTasks:
                 if candidates:
                     return task, "collect", {"target_guid": min(candidates, key=lambda r: r["distance"])["guid"]}
                 if target.get("recipe_id"):
-                    return task, *self.recipe_action(target, observed)
+                    op, args = self.recipe_action(target, observed)
+                    if op == "craft" and args.get("recipe_id") == "backpack" and not observed.get("is_self"):
+                        prepare = self._prepare_pack_slot(task, observed)
+                        if prepare:
+                            return prepare
+                    return task, op, args
                 if works and {"work", "equip"}.issubset(capabilities(observed)):
                     work = min(works, key=lambda r: _work_score(r, observed))
                     tools = [r for r in observed.get("equipment", []) if r.get("usable") and work["work"] in r.get("tools", [])]
                     if tools:
                         equipped = next((r for r in tools if r.get("equipped")), None)
                         if not equipped:
-                            if self._hand_light_protected(observed):
+                            if self._hand_light_protected(observed, work):
                                 navigation.append((task, "waiting", {}))
                                 continue
                             return task, "equip", {"item_guid": tools[0]["guid"]}

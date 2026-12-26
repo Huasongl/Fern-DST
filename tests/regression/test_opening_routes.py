@@ -527,7 +527,7 @@ class Opening(unittest.TestCase):
             o["equipment"][0]["equipped"]=False
             self.assertFalse(field_night(row))
             o["world"].update(phase="dusk",day=4)
-            self.assertFalse(field_night(row))
+            self.assertTrue(field_night(row))
             o["world"]["day"]=2
             o["equipment"][0]["fuel_percent"]=.14
             self.assertFalse(field_night(row))

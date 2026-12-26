@@ -7,7 +7,51 @@ STAPLES = frozenset("log pinecone acorn twigs cutgrass cutreeds flint goldnugget
                     "silk spidergland berries berries_juicy carrot petals froglegs meat smallmeat monstermeat drumstick".split())
 
 
-def _public(row):
+PACKS = frozenset(("backpack","piggyback","krampus_sack","icepack"))
+
+
+def ground_pack(o):
+    """A freshly made pack may fall at the builder's feet when body armour is worn."""
+    if (o.get("perception") or {}).get("hazards") or o.get("escape") or o.get("guarding"):
+        return
+    claimed = set(o.get("_team_claimed_guids") or ())
+    candidates = [item for item in o.get("nearby") or ()
+                  if item.get("kind") == "pickup" and item.get("prefab") == item.get("product") == "backpack"
+                  and type(item.get("guid")) is int and item["guid"] > 0 and item["guid"] not in claimed
+                  and not any(item.get(k) for k in ("private","reserved","owner","owner_guid","container_guid"))
+                  and isinstance(item.get("distance"),(int,float)) and 0 <= item["distance"] <= 6
+                  and number(item.get("x")) and number(item.get("z"))]
+    return min(candidates, key=lambda item:(not item.get("can_take"),item["distance"]), default=None)
+
+
+def autumn_night_mobile(o):
+    """Allow short hands-free errands only with measured light through dawn."""
+    w, b = o.get("world") or {}, o.get("buddy") or {}
+    left = w.get("seconds_until_next_phase")
+    if (w.get("season") != "autumn" or w.get("phase") != "night"
+            or w.get("israining") or w.get("issnowing") or w.get("iscave") or w.get("is_cave")
+            or not number(left) or left < 5 or not o.get("bound") or o.get("is_self")
+            or o.get("escape") or o.get("guarding") or b.get("dead") or b.get("freezing") or b.get("overheating")
+            or any(e.get("targeting_buddy") or e.get("hostile") for e in o.get("enemies") or ())
+            or any(h.get("prefab") != "abigail" for h in (o.get("perception") or {}).get("hazards") or ())):
+        return False
+    for stat, minimum in (("health", .45), ("sanity", .35), ("hunger", .4)):
+        value, cap = b.get(stat), b.get(stat + "_max")
+        if not number(value) or not number(cap) or cap <= 0 or value < minimum * cap:
+            return False
+    if w.get("isfullmoon") is True and b.get("in_light") is True:
+        return True
+    # Do not count a spare in the backpack as active light. A new torch lasts 75s.
+    for item in o.get("equipment") or ():
+        fuel = item.get("fuel_percent")
+        duration = {"torch": 75, "lantern": 468, "minerhat": 468}.get(item.get("prefab"))
+        if (duration and item.get("usable") and item.get("equipped") and number(fuel)
+                and 0 < fuel <= 1 and duration * fuel >= max(15, left + 5)):
+            return True
+    return False
+
+
+def public_node(row):
     return (row.get("kind") in ("pick","pickup") and row.get("can_take") is True
             and row.get("product") in STAPLES and type(row.get("guid")) is int and row["guid"]>0
             and not any(row.get(k) for k in ("container_guid","private","owner","owner_guid","reserved"))
@@ -24,7 +68,7 @@ def valid_batch(nearby,args):
             or len(set(ids))!=len(ids) or type(args.get("goal_count")) is not int
             or not 1<=args["goal_count"]<=1000):
         return False
-    nodes={r["guid"]:r for r in nearby if _public(r)}
+    nodes={r["guid"]:r for r in nearby if public_node(r)}
     first=nodes.get(args["target_guid"])
     return bool(first and first["product"]==args.get("main_product")
                 and all(g in nodes and _close(first,nodes[g]) for g in ids))
@@ -37,7 +81,7 @@ def batch(o,args,blocked,*,target=None,sweep=None):
             or (o.get("world") or {}).get("phase")=="night" or (b.get("health") or 0)<25
             or (b.get("hunger") or 0)<25 or type(slots) is not int or slots<=1):
         return args
-    nodes={r["guid"]:r for r in o.get("nearby") or () if _public(r) and r["guid"] not in blocked}
+    nodes={r["guid"]:r for r in o.get("nearby") or () if public_node(r) and r["guid"] not in blocked}
     first=nodes.get(args["target_guid"])
     if not first:
         return args

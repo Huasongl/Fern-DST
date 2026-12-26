@@ -82,7 +82,99 @@ function M.new(G,E)
         for i=0,steps do if not land(ax+(x-ax)*i/steps,az+(z-az)*i/steps) then return false end end
         return G.TheWorld.Pathfinder:IsClear(ax,0,az,x,0,z,a.components.locomotor.pathcaps)==true
     end
-    function P.observe(a,entities)
+    -- Sample only local plants. A countdown is a revisit hint, never a pick target.
+    local renewable={berrybush=true,berrybush2=true,berrybush_juicy=true,grass=true,sapling=true}
+    local function plants(entities,px,pz)
+        local rows={}
+        local day=G.TUNING and G.TUNING.TOTAL_DAY_TIME
+        for _,e in ipairs(entities) do
+            local p=renewable[e.prefab] and e:IsValid() and e.components and e.components.pickable
+            if p then
+                local x,z=E.position(e)
+                local d=(x-px)^2+(z-pz)^2
+                if d<=math.min(15,E.scan_radius or 20)^2 then
+                    local status,left="unknown",nil
+                    local w=e.components.witherable
+                    if e:HasTag("burnt") or (e.components.burnable and e.components.burnable:IsBurning()) then
+                        status="burnt"
+                    elseif w and w:IsWithered() then status="withered"
+                    elseif p:IsBarren() then status="barren"
+                    elseif p:CanBePicked() and p.caninteractwith and not p:IsStuck() then status="ripe"
+                    elseif p.paused then status="paused"
+                    elseif p.useexternaltimer then
+                        if p.getregentimertime then left=p.getregentimertime(e) end
+                    elseif p.targettime then left=p.targettime-E.now() end
+                    local entry={guid=e.GUID,prefab=e.prefab,x=math.floor(x*100+.5)/100,
+                        z=math.floor(z*100+.5)/100,cycles=p.cycles_left,d=d}
+                    if finite(left) and left>0 and day and day>0 then
+                        status="growing"
+                        entry.days=math.ceil(left/day*1000)/1000
+                    end
+                    entry.status=status
+                    rows[#rows+1]=entry
+                end
+            end
+        end
+        table.sort(rows,function(a,b) return a.d<b.d end)
+        local complete=#rows<=24
+        while #rows>24 do rows[#rows]=nil end
+        for _,r in ipairs(rows) do r.d=nil end
+        return rows,complete and math.min(15,E.scan_radius or 20) or nil
+    end
+
+    -- Host's native explored mask includes shared reveals when available.
+    -- Extra terrain cannot authorize an action or reveal unseen entities.
+    local function map_edge(player,gx,gz)
+        if not (player and player.CanSeePointOnMiniMap and player.player_classified
+                and player.player_classified.MapExplorer) then return end
+        local rows={}
+        for i=-5,5 do
+            for j=-5,5 do
+                if math.max(math.abs(i),math.abs(j))==5 then
+                    local x,z=(gx+i)*CELL,(gz+j)*CELL
+                    if player:CanSeePointOnMiniMap(x,0,z) then
+                        rows[#rows+1]={gx=gx+i,gz=gz+j,land=land(x,z)}
+                    end
+                end
+            end
+        end
+        return rows
+    end
+    -- Catching a fish does not reset an already-running replenish timer.
+    local function fish_window(e,row)
+        local f=e.components and e.components.fishable
+        if not f then return end
+        if finite(f.fishleft) then row.fish_left=math.max(0,f.fishleft) end
+        row.frozen=e.frozen==true or f.frozen==true
+        local task=f.respawntask
+        local due=task and task.NextTime and task:NextTime()
+        if type(due)=="number" and finite(due-E.now()) then
+            row.fish_seconds=math.max(0,math.ceil(due-E.now()))
+        end
+    end
+    -- Replenishing the pond and emerging onto land are separate timers.
+    local function frog_window(e,row)
+        local sp=e.components and e.components.childspawner
+        if not sp or sp.childname~="frog" then return end
+        row.frozen=e.frozen==true
+        row.frogs_out=sp.numchildrenoutside or 0
+        row.frogs_in=sp.childreninside or 0
+        row.spawning=sp.spawning==true and not row.frozen
+        local function remaining(name,local_time)
+            if not sp.useexternaltimer then return local_time end
+            local timers=e.components.worldsettingstimer
+            if timers and timers.GetTimeLeft then return timers:GetTimeLeft(name) end
+        end
+        if row.spawning and row.frogs_in>0 then
+            local t=remaining("ChildSpawner_SpawnPeriod",sp.timetonextspawn)
+            if finite(t) and t>=0 then row.spawn_seconds=math.ceil(t) end
+        end
+        if sp.regening and not row.frozen then
+            local t=remaining("ChildSpawner_RegenPeriod",sp.timetonextregen)
+            if finite(t) and t>=0 then row.regen_seconds=math.ceil(t) end
+        end
+    end
+    function P.observe(a,entities,player)
         if not supported() then return end
         local px,pz=E.position(a);local gx,gz=grid(px),grid(pz);local now=E.now()
         local cache=a._jev_companion_terrain
@@ -106,6 +198,7 @@ function M.new(G,E)
                     cache.cells[#cache.cells+1]=row
                 end
             end end
+            cache.map_edge=map_edge(player,gx,gz)
             local ids={}
             for _,radius in ipairs({16,8,4}) do for n=0,7 do
                 local x,z=grid(gx*CELL+math.cos(n*math.pi/4)*radius)*CELL,grid(gz*CELL+math.sin(n*math.pi/4)*radius)*CELL
@@ -135,12 +228,18 @@ function M.new(G,E)
                         seen_poi[dedup]=true
                         pois[#pois+1]={guid=e.GUID,prefab=e.prefab,kind=kind,
                             x=math.floor(ex*100+.5)/100,z=math.floor(ez*100+.5)/100}
+                        if e.prefab=="pond" then
+                            frog_window(e,pois[#pois])
+                            fish_window(e,pois[#pois])
+                        end
                         if #pois>=12 then break end
                     end
                 end
             end
         end
+        local growth,complete_radius=plants(entities,px,pz)
         return {cell_size=CELL,tile_ids=tile_ids,radius=20,resource_radius=15,observed_at=now,cells=cache.cells,points=points,
+            growth=growth,growth_radius=complete_radius,map_edge=cache.map_edge,
             hazards=dangers,walkable_points=walkable,pois=pois}
     end
     function P.escape_point(a,threats,entities)

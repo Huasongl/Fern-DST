@@ -28,6 +28,9 @@ def pond_sites(graph, observed, limit=8):
     ponds = (p for p in graph.pois.values() if p.get("prefab") == "pond"
              and number(p.get("x")) and number(p.get("z")) and distance(p) <= 140)
     hints = []
+    world_state = observed.get("world") or {}
+    day, fraction = world_state.get("day"), world_state.get("time")
+    now = day + fraction if number(day) and number(fraction) and 0 <= fraction <= 1 else None
     for p in sorted(ponds, key=distance):
         gx, gz = cell_at(p["x"], p["z"])
         shore = []
@@ -38,8 +41,11 @@ def pond_sites(graph, observed, limit=8):
                 if 3 <= math.hypot(x*CELL - p["x"], z*CELL - p["z"]) <= 6:
                     shore.append({"x": x*CELL, "z": z*CELL})
         if shore:
-            hints.append(dict(prefab="pond", world_id=world, id=p["id"], x=p["x"], z=p["z"],
-                              approach=min(shore, key=distance)))
-            if len(hints) >= limit:
-                break
-    return hints
+            hint = dict(prefab="pond", world_id=world, id=p["id"], x=p["x"], z=p["z"],
+                        approach=min(shore, key=distance))
+            if now is not None and p.get("fish_seen", math.inf) <= now + .001 and now < p.get("fish_due", 0):
+                hint.update(fish_left=p["fish_left"], fish_recheck_days=round(p["fish_due"]-now, 6))
+            hints.append(hint)
+    # Keep nearby empty ponds usable for water and include alternative fishing sites.
+    near = hints[:limit]
+    return near + [p for p in hints[limit:] if p.get("fish_left") != 0][:sum(p.get("fish_left")==0 for p in near)]

@@ -1,4 +1,4 @@
-"""Compatibility entry point for team_capabilities.runtime.controller."""
+"""Launch the Fern-DST Team Capabilities controller."""
 from team_capabilities.runtime.controller import main
 
 if __name__ == "__main__":

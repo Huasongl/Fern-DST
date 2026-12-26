@@ -547,6 +547,16 @@ class ResourceSearch:
             if prefab_filter is not None and row.get("prefab") not in prefab_filter:
                 continue
             matches.append(row)
+        # An elapsed timer permits a scouting leg only. There is no pickup GUID
+        # until the local server actually offers the mature plant.
+        if not matches and self.world_id and self.world_id == self.graph.world_id:
+            for r in self.graph.regrowth.candidates(product, self.position):
+                point = r["x"], r["z"]
+                if (prefab_filter is not None and r["prefab"] not in prefab_filter
+                        or not self.cells.get(cell_at(*point), {}).get("land")
+                        or any(math.dist(point, loc) <= 2*CELL for loc in avoided)):
+                    continue
+                matches.append(dict(r, node_id=self.graph.node_at(*point), recheck=True))
         self._candidate_supply = matches
         if not self.actor or not self.world_id or self.world_id != self.graph.world_id:
             return matches
@@ -855,6 +865,13 @@ class ResourceSearch:
             filtered = sources.intersection(source_prefabs)
             if filtered:
                 sources = filtered
+        # Prefer woodland only as a route hint. A live tree is never counted
+        # as available charcoal and ignition still requires a separate action.
+        if (product == "charcoal" and not source_prefabs and "CHOP" in tools
+                and observed.get("host_manager") and (observed.get("world") or {}).get("season") == "autumn"
+                and "ignite_tree" in (observed.get("capabilities") or ())
+                and any(e.get("prefab")=="torch" and e.get("usable") for e in observed.get("equipment") or ())):
+            sources.update(("evergreen","evergreen_sparse","deciduoustree"))
         memory = ([] if mode == "frontier_only"
                   else self._matching_memory(product, observed, source_prefabs=source_prefabs))
         points = perception.get("points", [])
@@ -1571,6 +1588,7 @@ class ResourceSearch:
         marks.extend(list(groups.values())[:8-len(marks)])
         return {
             "observed_cells": len(self.cells),
+            "plant_revisits": self.graph.regrowth.summary(self.position),
             "area_reservations": [
                 dict(actor=r.actor, product=r.product, x=r.x, z=r.z, quantity=r.quantity,
                      expires_in=round(r.until-now, 1)) for r in self.graph.area_reservations.active()

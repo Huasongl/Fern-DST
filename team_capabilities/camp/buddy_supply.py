@@ -209,7 +209,8 @@ def opening_safe(row,slot,*,until=4,confirmed_dead=(),solo_host=False):
     if solo_host:
         from team_capabilities.runtime.buddy_config import is_wendy_host
         if not is_wendy_host(row,slot):return False
-    return (slot in LANES and set(hh.get("members") or {})==({slot} if solo_host else set(LANES))
+    expected = {slot, "buddy2"} if solo_host and row.get("_duo_kitchen") else {slot} if solo_host else set(LANES)
+    return (slot in LANES and set(hh.get("members") or {})==expected
             and (hh.get("complete") or (confirmed_dead and all(
                 m.get("verified") or k in confirmed_dead for k,m in hh["members"].items())))
             and member.get("verified") and not member.get("jobs")
@@ -229,12 +230,11 @@ def opening_safe(row,slot,*,until=4,confirmed_dead=(),solo_host=False):
 def field_night(row):
     """Permission to skip routine recall. Never overrides survival or an existing order."""
     from team_capabilities.survival.buddy_evening import spectator
-    from team_capabilities.execution.buddy_forage import lit_here
     from team_capabilities.camp.buddy_foundation import survival_goal,site_threat
     o=row.get("observation") or {}
     b=o.get("buddy") or {}
     w=o.get("world") or {}
-    if (w.get("season")!="autumn" or not 1<=_qty(w.get("day"))<=3
+    if (w.get("season")!="autumn" or _qty(w.get("day"))<1
             or w.get("phase") not in ("day","dusk","night") or w.get("israining") or w.get("issnowing")
             or not spectator(row) or not survival_goal(row) or not o.get("bound") or row.get("paused")
             or (row.get("interaction") or {}).get("instruction") or row.get("review_reason") in ("return_at_risk","return_deadline_missed")
@@ -244,7 +244,9 @@ def field_night(row):
     for stat,limit in (("health",.45),("sanity",.35),("hunger",.4)):
         val,cap=b.get(stat),b.get(stat+"_max")
         if not _valid(val) or not _valid(cap) or cap<=0 or val<limit*cap:return False
-    if w.get("phase")=="night" and not lit_here(o):return False
+    if w.get("phase")=="night":
+        from common.gather_chain import autumn_night_mobile
+        return autumn_night_mobile(o)
     torches=[e for e in o.get("equipment") or [] if e.get("usable") and e.get("prefab")=="torch"]
     stock=_counts(b.get("inventory"))
     from team_capabilities.survival.buddy_evening import torch_reserve
@@ -630,7 +632,7 @@ def opening_exchange(rows):
         # only verified surplus from a nearby partner, one observed step at a time.
         gear_request = (dst=="buddy4" and db.get("prefab")=="wathgrithr"
                         and p in {"twigs","flint","goldnugget","rocks"}
-                        and (rows[dst]["household"].get("opening_bill") or {}).get("米妮随身仍缺",{}).get(p)
+                        and (rows[dst]["household"].get("opening_bill") or {}).get("小妮随身仍缺",{}).get(p)
                         and not rows[dst]["household"].get("transfers"))
         if d["world"].get("phase")=="day" and not (first_handoff or daytime_meal or gear_request or p in ROAST_ONLY_MEATS or p=="silk"):continue
         if p not in di and max(len(di),len(db.get("items") or []))>=12:continue
@@ -763,7 +765,7 @@ def _plan(row, need, slot, *, reserve=False, complete=False):
     left = world.get("seconds_until_next_phase")
     if world.get("phase") != "day" or not _valid(left) or left < 45:
         if field_night(row):
-            return {"提示":"可在安全处过夜，保持照明，天亮继续采料。无需为备货折返"}
+            return {"提示":"秋季照明足够时沿已知安全路线续程，就近徒手采草、树枝或拾取掉落，不因天黑折返"}
         return {"提示": "先返家备光，白天再采料"}
     perception = o.get("perception") or {}
     from team_capabilities.camp.buddy_foundation import site_threat
@@ -782,7 +784,7 @@ def _plan(row, need, slot, *, reserve=False, complete=False):
             return {}
         if left < 90:
             if field_night(row):
-                return {"提示":"天色渐晚，先核对火把与口粮，可就近露宿，天亮继续采料"}
+                return {"提示":"天色渐晚，核对火把与口粮，可就近露宿，秋夜安全有光时续程并就近徒手采料"}
             return {"提示": "白天余量不多，先返家备光"}
         hunger, maximum = b.get("hunger"), b.get("hunger_max")
         if not (_valid(hunger) and _valid(maximum) and maximum > 0 and hunger >= .6 * maximum):

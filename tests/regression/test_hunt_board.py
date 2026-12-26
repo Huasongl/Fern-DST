@@ -79,6 +79,34 @@ class HuntTests(unittest.TestCase):
         self.update()
         self.assertEqual(actor.patch(self.rows["buddy4"],220)["tasks"][0]["target"]["type"],"return_home")
 
+    def test_moderately_hungry_wendy_closes_to_sister_range(self):
+        b=self.w["buddy"]
+        pos=b["position"]
+        b["hunger"]=.4*b["hunger_max"]
+        self.w["enemies"]=[dict(prefab="frog",x=pos["x"]+15,z=pos["z"],health=100,distance=15)]
+        self.update()
+        self.assertEqual(self.task("buddy1")["x"],pos["x"]+7)
+        b["hunger"]=.2*b["hunger_max"]
+        self.assertFalse(route(self.rows["buddy1"],"buddy1",()))
+        b["hunger"]=.4*b["hunger_max"]
+        self.w["sister_ready"]=False
+        self.assertFalse(route(self.rows["buddy1"],"buddy1",()))
+
+    def test_pond_regen_is_a_revisit_hint_not_a_spawn(self):
+        from team_capabilities.combat.buddy_hunts import HuntBoard
+        board=HuntBoard()
+        o=self.w
+        o["world"].update(day=2,time=.1)
+        p=dict(prefab="pond",x=70,z=20,spawning=True,frogs_in=0,frogs_out=0,regen_seconds=60)
+        o["perception"]["pois"]=[p]
+        def mark():
+            return next(m for m in board.update(o["world"]["world_id"],self.rows,10) if m["kind"]=="pond")
+        self.assertGreater(mark()["frog_recheck_days"],0)
+        p.update(frogs_in=1,spawn_seconds=15)
+        self.assertLess(mark()["frog_recheck_days"],.1)
+        p["frogs_out"]=1
+        self.assertNotIn("frog_recheck_days",mark())
+
     def test_sister_approaches_just_out_of_range(self):
         pos=self.w["buddy"]["position"]
         self.w["enemies"]=[dict(prefab="frog",x=pos["x"]+15,z=pos["z"],health=100,distance=15)]

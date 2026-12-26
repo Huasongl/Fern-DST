@@ -220,7 +220,13 @@ class TaskService:
                     "review_reason": "buddy_dead" if dead else reason,
                     "supported_capabilities": capabilities(observed),
                 }
-                sites = pond_sites(getattr(self.host, "world_graph", None), observed)
+                graph = getattr(self.host, "world_graph", None)
+                world = observed.get("world") or {}
+                if (identity=="buddy2" and world.get("world_id") and world["world_id"]==getattr(graph,"world_id",None)):
+                    statue = next((p for p in graph.pois.values() if p.get("prefab")=="statueglommer"),None)
+                    if statue:
+                        members[identity]["glommer_statue"] = {"x":statue["x"],"z":statue["z"]}
+                sites = pond_sites(graph, observed)
                 if sites:
                     members[identity]["pond_sites"] = sites
                 landmarks = hunting_sites(getattr(self.host, "world_graph", None), observed)

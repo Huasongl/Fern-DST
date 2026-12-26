@@ -59,6 +59,65 @@ function M.work(G,E,a,q,r,tool,first)
     first:AddFailAction(function() q.native_failure="native_action_failed" end)
 end
 
+-- Juicy bushes drop their harvest on the ground instead of giving it to
+-- the picker. This applies to the first bush and to a later batch target.
+function M.start_collect(E,a,q,t)
+    q.berry=nil
+    if t.kind~="pick" or t.prefab~="berrybush_juicy" or t.product~="berries_juicy" then
+        return E.collect(a,t)
+    end
+    local b={x=t.x,z=t.z,tried={},started=E.now()}
+    q.berry=b
+    return E.collect(a,t,function() b.picked_at=E.now() end,function() b.failed=true end)
+end
+
+local function harvest(E,a,r,q,now)
+    local b=q.berry
+    local gained=E.count(a,q.product)-q.before
+    if gained>=3 then return "completed" end
+    if not b.picked_at then
+        if b.failed then return "failed","berry_pick_failed" end
+        if now-b.started>=8 then return "failed","berry_pick_timeout" end
+        return
+    end
+    if not allowed(E,a,r,q) then return "failed","berry_pickup_unsafe" end
+    if now-b.picked_at>=6 then return "failed","berry_pickup_timeout" end
+    if b.pending then
+        if gained>b.pending.before then
+            b.pending=nil
+        elseif b.pending.failed then
+            b.pending=nil
+        elseif now-b.pending.at>=2.5 then
+            return "failed","berry_pickup_timeout"
+        else
+            return
+        end
+    end
+    if now-b.picked_at<.35 or a:GetBufferedAction() or a.sg:HasStateTag("busy")
+        or (b.next_scan and now<b.next_scan) then return end
+    b.next_scan=now+.2
+    local reason="berry_drop_missing"
+    for _,t in ipairs(E.juicy_drops(a,b.x,b.z)) do
+        if not t.can_take then
+            reason="berry_inventory_full"
+        elseif b.tried[t.guid] then
+            reason="berry_pickup_failed"
+        elseif t.distance<=6 and E.valid_point(a,t.x,t.z,6) and E.clear_collect_path(a,t) then
+            local attempt={at=now,before=gained}
+            b.tried[t.guid]=true
+            if E.collect(a,t,nil,function() attempt.failed=true end)~=false then
+                b.pending=attempt
+                return
+            end
+            reason="berry_pickup_failed"
+        else
+            reason="berry_path_blocked"
+        end
+    end
+    -- Allow time for the fruit to fall, bounce and merge into a stack.
+    if now-b.picked_at>=1.5 then return "failed",reason end
+end
+
 function M.collect(E,a,r,q,now)
     local args=q.args or {}
     local ids=args.follow_guids
@@ -82,7 +141,7 @@ function M.collect(E,a,r,q,now)
             and (t.product~=args.main_product or E.count(a,t.product)<args.goal_count)
             and E.clear_collect_path(a,t) then
             local before=E.count(a,t.product)
-            if E.collect(a,t)~=false then
+            if M.start_collect(E,a,q,t)~=false then
                 q.current_guid=id
                 q.product=t.product
                 q.before=before
@@ -90,6 +149,28 @@ function M.collect(E,a,r,q,now)
                 return true
             end
         end
+    end
+end
+-- Preserve the original deadline and receipts for ordinary collection.
+function M.progress_collect(E,a,r,q,now)
+    local gained=E.count(a,q.product)>q.before
+    if q.berry then
+        local status,reason=harvest(E,a,r,q,now)
+        if not status then return end
+        q.berry=nil
+        if status=="failed" and not gained then
+            if q.picked then return "completed","inventory_increased",{picked=q.picked} end
+            return "failed",reason
+        end
+    end
+    if gained then
+        if not M.collect(E,a,r,q,now) then
+            return "completed","inventory_increased",q.picked and {picked=q.picked} or nil
+        end
+    elseif q.picked and now-q.started>=7.5 then
+        return "completed","inventory_increased",{picked=q.picked}
+    elseif now-q.started>=8 then
+        return "failed","action_timeout"
     end
 end
 return M

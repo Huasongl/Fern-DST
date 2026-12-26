@@ -32,7 +32,7 @@ CAMP_WORK_SAFE_MEALS: frozenset[str] = frozenset(
         "honeynuggets",
         "taffy",
         "trailmix",
-        "dragonpie",
+        "dragonpie", "talleggs", "frogglebunwich", "vegstinger",
     }
 )
 
@@ -266,6 +266,18 @@ RECIPES: dict[str, dict[str, Any]] = {
         "safe": False,
         "food_type": "meat",
         "label_zh": "怪物千层饼",
+    },
+    "frogglebunwich": {
+        "hunger": 37.5, "health": 20.0, "sanity": 5.0, "temp_delta": 0.0,
+        "priority": 1, "safe": True, "food_type": "meat", "label_zh": "蛙腿三明治",
+    },
+    "talleggs": {
+        "hunger": 150.0, "health": 60.0, "sanity": 5.0, "temp_delta": 0.0,
+        "priority": 10, "safe": True, "food_type": "meat", "label_zh": "苏格兰高鸟蛋",
+    },
+    "vegstinger": {
+        "hunger": 25.0, "health": 3.0, "sanity": 33.0, "temp_delta": 0.0,
+        "priority": 15, "safe": True, "food_type": "veggie", "label_zh": "蔬菜鸡尾酒",
     },
     "fishsticks": {
         "hunger": 37.5,
@@ -566,7 +578,7 @@ def _normalize_character(character: Any) -> str | None:
     return None
 
 
-def _character_can_eat(character: str | None, dish: str) -> bool:
+def character_can_eat(character: str | None, dish: str) -> bool:
     if not character:
         return True
     food_type = RECIPES[dish]["food_type"]
@@ -613,6 +625,9 @@ def _compute_tags_and_counts(items: tuple[str, ...]) -> tuple[dict[str, float], 
         "acorn_cooked": acorn_cooked_n,
         "honey": honey_n,
         "twigs": twigs_n,
+        "froglegs": sum(i in ("froglegs", "froglegs_cooked") for i in items),
+        "tallbirdegg": items.count("tallbirdegg"),
+        "stinger_veg": sum(i in ("tomato", "tomato_cooked", "asparagus", "asparagus_cooked") for i in items),
     }
     return tags, counts
 
@@ -631,6 +646,12 @@ def _matching_dishes(tags: dict[str, float], counts: dict[str, int]) -> list[str
 
     matches: list[str] = []
 
+    if counts["stinger_veg"] and veggie > 2 and ice and not (meat or inedible or egg):
+        matches.append("vegstinger")
+    if counts["tallbirdegg"] and veggie >= 1:
+        matches.append("talleggs")
+    if counts["froglegs"] and veggie >= .5:
+        matches.append("frogglebunwich")
     # Priority 10 dishes (monsterlasagna checked first for deterministic trap prevention).
     if monster >= 2.0 and inedible == 0.0:
         matches.append("monsterlasagna")
@@ -644,10 +665,9 @@ def _matching_dishes(tags: dict[str, float], counts: dict[str, int]) -> list[str
         and veggie == 0.0
         and egg == 0.0
         and dairy == 0.0
-        and inedible == 0.0
     ):
         matches.append("trailmix")
-    if sweetener >= 3.0 and meat == 0.0 and inedible == 0.0:
+    if sweetener >= 3.0 and meat == 0.0:
         matches.append("taffy")
     if (
         dairy >= 1.0
@@ -902,7 +922,7 @@ def choose_best_meal(
             return None
         if only_camp_work_safe and target_dish not in CAMP_WORK_SAFE_MEALS:
             return None
-        if not _character_can_eat(norm_char, target_dish):
+        if not character_can_eat(norm_char, target_dish):
             return None
 
     prefab_list = sorted(pruned.keys())
@@ -936,7 +956,7 @@ def choose_best_meal(
             continue
         if only_camp_work_safe and dish not in CAMP_WORK_SAFE_MEALS:
             continue
-        if not _character_can_eat(norm_char, dish):
+        if not character_can_eat(norm_char, dish):
             continue
 
         scores = _goal_scores(dish, norm_goal, allow_fallback=(target_dish is not None))

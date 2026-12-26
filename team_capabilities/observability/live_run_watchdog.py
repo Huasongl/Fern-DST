@@ -24,7 +24,7 @@ from urllib.parse import quote
 HERE = PROJECT_ROOT
 DEFAULT_RUNTIME_DIR = Path(
     os.environ.get("DST_BUDDY_HOME")
-    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "DST-Xiaobai")
+    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team")
 )
 DEFAULT_DB_PATH = DEFAULT_RUNTIME_DIR / "decision_history" / "decisions.sqlite3"
 
@@ -32,7 +32,7 @@ DEFAULT_SLOT_NAMES: dict[str, str] = {
     "buddy1": "肥鱼",
     "buddy2": "小克",
     "buddy3": "阿吉",
-    "buddy4": "米妮",
+    "buddy4": "小妮",
 }
 
 PERMANENT_STRUCTURES: tuple[str, ...] = (
@@ -1914,7 +1914,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--db",
         type=Path,
         default=None,
-        help="Path to decisions.sqlite3 (default: %%LOCALAPPDATA%%\\DST-Xiaobai\\decision_history\\decisions.sqlite3)",
+        help="Path to decisions.sqlite3 (default: %%LOCALAPPDATA%%\\Fern-DST-Team\\decision_history\\decisions.sqlite3)",
     )
     p.add_argument(
         "--model-log",

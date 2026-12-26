@@ -6,6 +6,36 @@ DONE = {"done","expired","failed","cancelled"}
 FOOD = ("berries_juicy","berries","carrot")
 MEAT = ("smallmeat","meat","froglegs","drumstick")
 
+def rabbit_trap(row, caps):
+    """Use a carried grass trap only at a nearby open hole observed this tick."""
+    from team_capabilities.camp.buddy_foundation import _distance
+    from team_capabilities.perception.safety import danger
+    o = row["observation"]
+    b, w = o["buddy"], o["world"]
+    if (not {"move","deploy_structure_item"} <= caps or not (b.get("inventory") or {}).get("trap")
+            or w.get("season") == "spring" or w.get("phase") not in ("day","dusk")
+            or (w.get("seconds_until_next_phase") or 0) < 15
+            or not b.get("hunger_max") or b.get("hunger",0) < .30*b["hunger_max"]
+            or b.get("health",0) <= .35*b.get("health_max",1)
+            or b.get("sanity",0) <= .25*b.get("sanity_max",1)
+            or b.get("freezing") or b.get("overheating") or o.get("escape") or o.get("guarding")
+            or (row.get("current_task_board") or {}).get("residence_constraint")
+            or danger(o) or (o.get("perception") or {}).get("hazards")
+            or row.get("active_task_id") or (o.get("action") or {}).get("status")=="running"
+            or (row.get("interaction") or {}).get("messages") or (row.get("interaction") or {}).get("instruction")):
+        return
+    pos = b.get("position")
+    holes = (o.get("camp_work") or {}).get("rabbit_holes") or ()
+    for hole in sorted(holes,key=lambda h:_distance(pos,h)):
+        if (hole.get("guid") in (o.get("_team_claimed_guids") or ())
+                or _distance(pos,hole)>15 or hole.get("occupied") or hole.get("collapsed")):
+            continue
+        target = dict(type="deploy_structure_item",prefab="trap",x=hole["x"],z=hole["z"])
+        if not any(t.get("target")==target and t.get("status") in ("failed","blocked","expired")
+                   for t in (row.get("current_task_board") or {}).get("tasks") or ()):
+            return target
+
+
 def next_job(row,slot,restricted,turn):
     from team_capabilities.perception.safety import danger,safe_pick
     from team_capabilities.survival.buddy_evening import spectator,light
@@ -38,6 +68,8 @@ def next_job(row,slot,restricted,turn):
     miner=slot=="buddy3" and not hungry and lit and first_gold_shift(row)
     if hungry and any(bag[x] for x in food):return
     caps=set(o.get("capabilities") or ())-set(restricted)
+    trap=rabbit_trap(row,caps)
+    if trap:return "常驻布陷阱",trap
     skip=set(row.get("unsafe_products") or ())|set(o.get("_team_claimed_products") or ())
     busy=set(o.get("_team_claimed_guids") or ())
     def safe(item):

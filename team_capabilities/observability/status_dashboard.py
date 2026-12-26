@@ -46,7 +46,7 @@ except ImportError:  # pragma: no cover - safe fallback if module absent
 HERE = PROJECT_ROOT
 DEFAULT_RUNTIME = Path(
     os.environ.get("DST_BUDDY_HOME")
-    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "DST-Xiaobai")
+    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team")
 )
 DEFAULT_PORT = 8768
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -130,7 +130,7 @@ def resolve_runtime_dir(runtime_dir: Path | str | None = None) -> Path:
     env_home = os.environ.get("DST_BUDDY_HOME")
     if env_home:
         return Path(env_home)
-    return Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "DST-Xiaobai"
+    return Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team"
 
 
 def _utc_now_iso() -> str:
@@ -2394,7 +2394,7 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="DST-Buddy read-only live status inspector & HTTP dashboard")
-    parser.add_argument("--runtime", type=Path, default=None, help="Runtime directory (default: DST_BUDDY_HOME or LOCALAPPDATA/DST-Xiaobai)")
+    parser.add_argument("--runtime", type=Path, default=None, help="Runtime directory (default: DST_BUDDY_HOME or LOCALAPPDATA/Fern-DST-Team)")
     parser.add_argument("--world", default=None, help="Filter by world_id (default: latest non-unassigned world)")
     parser.add_argument("--limit", type=int, default=12, help="Max recent receipts/blockers to include")
     parser.add_argument("--json", action="store_true", help="Print JSON status snapshot and exit")

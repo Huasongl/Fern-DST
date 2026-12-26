@@ -10,12 +10,16 @@ from executor.companion_tasks import FERTILIZER_ORDER
 from team_capabilities.camp.production_rules import WINTER_FUEL_PER_BUDDY, is_winter_prep
 
 
+def _early_farmer(row):
+    return row.get("_independent_cook") and row["observation"]["buddy"].get("prefab") == "wickerbottom"
+
+
 def _can_work(row, slot, world):
     if not _idle(row, slot, world) or row.get("is_self"):
         return False
     o = row["observation"]
     b, w = o["buddy"], o["world"]
-    if (o.get("is_self") or _qty(w.get("day")) < 4 or w.get("phase") != "day"
+    if (o.get("is_self") or (_qty(w.get("day")) < 4 and not _early_farmer(row)) or w.get("phase") != "day"
             or w.get("season") not in SEASONS or (w.get("seconds_until_next_phase") or 0) < 45
             or _distance(b["position"], _home(row)) > 12
             or not _valid(b.get("hunger_max")) or b["hunger_max"] <= 0
@@ -34,25 +38,28 @@ def _start_plot(row, opt, fixtures):
     o, hh = row["observation"], row["household"]
     b, w, f = o["buddy"], o["world"], o["farm"]
     left = w.get("remaining_days_in_season")
-    if (w["day"] < 7 or w["season"] not in ("spring","autumn") or not _valid(left)
+    if ((w["day"] < 7 and not _early_farmer(row)) or w["season"] not in ("spring","autumn") or not _valid(left)
             or left <= 3 or is_winter_prep(w) or hh.get("alerts")
             or not 4 <= _distance(_home(row),opt) <= 10
             or f.get("fields") != 0 or f.get("has_field") or f.get("plants")
             or f.get("site_blocked") or f.get("plowing") is not False):
         return False
     buildings = {p.get("prefab") for p in fixtures if _distance(p,_home(row)) <= 14}
-    if not {"firepit","cookpot"} <= buildings:
+    if not _early_farmer(row) and not {"firepit","cookpot"} <= buildings:
         return False
     member = hh["members"][MANAGER]
     bag = _counts(b.get("inventory")) - _counts(member.get("reserved"))
     if not bag["farm_plow_item"] or not member.get("available",{}).get("farm_plow_item"):
         return False
     if sum(bag[seed] for seed, crop in SEEDS.items()
-           if seed=="seeds" or SEASONS[w["season"]] in CROPS[crop][0]) < 4:
+           if seed=="seeds" or SEASONS[w["season"]] in CROPS[crop][0]) < (1 if _early_farmer(row) else 4):
         return False
     for food in o.get("foods") or ():
         if _is_food_stale_or_spoiled(food):
             bag.pop(food.get("prefab"),None)
+    if _early_farmer(row):
+        for seed in SEEDS:
+            bag.pop(seed,None)
     food_points = sum(bag[k]*v for k,v in _edible(o,bag).items())
     if food_points < 25 or b.get("hunger",0) < .75*b["hunger_max"]:
         return False
@@ -74,6 +81,8 @@ def _field(row, bank_busy, fixtures):
     world = o["world"]
     left = world.get("remaining_days_in_season")
     last_days = world["season"] == "autumn" and _valid(left) and left <= 2
+    if target.get("type") == "equip" and _early_farmer(row) and world.get("phase")=="day":
+        return target
     if target.get("type") == "farm_plot":
         opt = next((v for v in farm.get("options") or () if v.get("id") == target["plot_id"]), {})
         action = opt.get("action")
@@ -83,6 +92,11 @@ def _field(row, bank_busy, fixtures):
                       "farm_weed", "farm_tend", "farm_water", "farm_fill"):
             return target
         if not last_days and action in ("farm_sow", "farm_till") and farm.get("fields", 0):
+            return target
+    if _early_farmer(row) and not last_days and plan.get("种子交接",{}).get("type")!="withdraw":
+        from team_capabilities.food.seed_breeding import prepare
+        target = prepare(row, fixtures, _home(row))
+        if target:
             return target
     # A verified actor-owned seed bin is the only permitted source/sink.
     # The plan checks that contents are complete and contain seeds exclusively.
@@ -198,11 +212,20 @@ def agriculture_orders(rows, restricted, busy=()):
         row = rows[slot]
         if slot in blocked or not _can_work(row, slot, world):
             continue
-        if not any(p.get("prefab") in ("researchlab","researchlab2")
+        if not _early_farmer(row) and not any(p.get("prefab") in ("researchlab","researchlab2")
                    and _distance(p,_home(row)) <= 14 for p in fixtures):
             continue
         if slot == MANAGER:
             target = _field(row, bank_busy, fixtures)
+            if not target and _early_farmer(row):
+                from team_capabilities.food.buddy_fields import SOURCES
+                tile = ((row["observation"].get("farm") or {}).get("tile") or {})
+                needs = {}
+                for sources,have,need in zip(SOURCES,tile.get("nutrients") or (),tile.get("demand") or ()):
+                    if have<need:
+                        needs.update({item:1 for item in sources})
+                needs.update(potato_seeds=8,tomato_seeds=8,seeds=12,cutreeds=16,glommerfuel=3)
+                target = _site_gather(row, needs)
         elif row["observation"]["buddy"].get("prefab") == "winona":
             target = _reserves(row) or _nursery(row, fixtures)
         else:

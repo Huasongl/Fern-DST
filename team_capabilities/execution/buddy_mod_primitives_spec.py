@@ -156,6 +156,7 @@ SAFE_DEPLOY_ITEMS: frozenset[str] = frozenset({
     "wall_stone_item",
     "wall_wood_item",
     "wall_hay_item",
+    "trap",
     "trap_teeth",
     "dug_grass",
     "dug_sapling",
@@ -453,7 +454,7 @@ PRIMITIVE_SPECS: dict[str, dict[str, Any]] = {
         "optional_fields": {},
         "whitelist": tuple(sorted(SAFE_DEPLOY_ITEMS)),
         "safety_invariants": [
-            "prefab 必须属于 SAFE_DEPLOY_ITEMS 白名单（石/木/草墙、犬牙陷阱、移植草/树苗/浆果丛、树种）。",
+            "prefab 必须属于 SAFE_DEPLOY_ITEMS 白名单（石/木/草墙、兔洞草陷阱、犬牙陷阱、移植草/树苗/浆果丛、树种）。",
             "必须提供有限数值坐标 (x, z)（拦截缺失/NaN/Inf/非数值）。",
             "trap_teeth 严禁部署在距 camp_anchor < 18.0 格内（防炎猎犬死亡火焰烧毁营地）。",
             "禁止在活跃 hazard_zones 半径内部署建筑/陷阱。",
@@ -1435,6 +1436,12 @@ def _validate_deploy_structure_item(
                 f"背包中未持有可部署物 '{prefab}'",
             )
 
+    if prefab == "trap":
+        holes = _as_dict(obs_map.get("camp_work")).get("rabbit_holes") or ()
+        if not any(isinstance(h, dict) and not h.get("occupied") and not h.get("collapsed")
+                   and _parse_point(h) == pt for h in holes):
+            return _reject(primitive, cleaned, "rabbit_hole_unavailable",
+                           "草陷阱需要当前观测中未占用的兔洞坐标")
     if prefab == "trap_teeth":
         anchor_pt = _resolve_camp_anchor(camp_anchor, obs_map)
         if anchor_pt is not None:

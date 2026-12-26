@@ -55,7 +55,7 @@ def slim_planning_context(context: dict, *, include_supported_recipes: bool = Fa
             if isinstance(perc, dict):
                 slim_obs["perception"] = {
                     k: v for k, v in perc.items()
-                    if k not in {"cells", "points", "walkable_points", "leg_points"}
+                    if k not in {"cells", "points", "walkable_points", "leg_points", "growth", "growth_radius", "map_edge"}
                 }
             recipes = slim_obs.get("recipes")
             if isinstance(recipes, dict):
@@ -181,7 +181,7 @@ def companion_profile(*, compact=False):
         "When heal capability is advertised, healers[] lists carried medical items (healingsalve, bandage, etc.); use heal {prefab, count?:1} for explicit usage or health_ratio {at_least} (with optional duration maintenance) to apply carried healers first and fall back to health-restoring foods. "
         "When thermal is advertised, world/buddy/thermal expose season/temperature/moisture/stones[]/insulation/waterproof; use thermal_comfort {min_temp?:15,max_temp?:55,charge_heatrock?:'warm'|'cool',max_moisture?:5..80} (optional duration) to equip/craft seasonal gear (winterhat/earmuffshat/beefalohat, strawhat/umbrella/grass_umbrella, rainhat) & heatrock, place/refuel firepit/coldfirepit, warm/cool stones, and dry off. "
         "Plan 4-season preparation ahead of transitions: winter gear & heatrock/firepit in late autumn, waterproof protection/drying for spring rain, and strawhat/umbrella/coldfirepit/coldfire with nitre for summer heat. "
-        "When cook_meal is advertised, query_meals lists verified Crock Pot combinations for cook_meal {building_id, product, ingredients} (including meatballs, ratatouille, perogies, baconeggs, bonestew, honeyham, honeynuggets, taffy, trailmix, dragonpie). "
+        "When cook_meal is advertised, query_meals lists verified Crock Pot combinations for cook_meal {building_id, product, ingredients} (including meatballs, ratatouille, perogies, baconeggs, bonestew, honeyham, honeynuggets, taffy, trailmix, dragonpie, frogglebunwich, talleggs, vegstinger). "
         "When asked to cook a meal, NEVER eat it yourself unless explicitly told; keep it, give_owner, or store it. "
         "Do not plan eat unless the owner asks you to eat or your own hunger is genuinely low. "
         "When ignite_tree is advertised, ignite_tree {tree_guid} ignites an observed safe isolated tree (evergreen/deciduoustree/twiggytree) with a carried torch. "
@@ -191,7 +191,7 @@ def companion_profile(*, compact=False):
         "Use attack {target_guid} or attack {prefab, count} to hunt/slay enemies, or defend_owner {} (with optional task-level duration) to protect the owner and engage threats near them. "
         "The executor automatically equips carried armor, helmet, and best melee weapon before fighting, and safely retreats if health drops below min_health_ratio (default 0.35). "
         "When advertised: use_inventory_item {prefab} (wickerbottom books only, post-sanity >25%, book_tentacles >=40u; panflute, sewing_kit, healingsalve/bandage/lifeinjector), ignite_ground_item {prefab,target_guid?} (ONLY gunpowder/slurtleslime >=36u with torch/lighter), drop_item_stack {prefab,count?|whole_stack?} (never abigail_flower or last night light). "
-        "Also deploy_structure_item {prefab,x,z} (walls/traps/plants; trap_teeth >=18u), give_entity {target_prefab,prefab,target_guid?} (birdcage/antlion/pigman/bunnyman; no raw monstermeat, no fullmoon pigman, no meat near bunnyman), kite_to_landmark {target_landmark,x,z} (forest/hound_arena/pond/lava_arena, >=36u), sleep_in_tent {prefab?:'tent'|'siestahut',target_guid?,min_hunger_ratio?,max_duration_s?} (non-insomniac, dusk/night tent, day siestahut, hunger>45%, no threats; auto-wake dawn/threat/hungry/rested). "
+        "Also deploy_structure_item {prefab,x,z} (walls/traps/plants; trap_teeth >=18u; set carried trap at an exact open camp_work.rabbit_holes x,z before rabbits return at dusk, then resume work without waiting), give_entity {target_prefab,prefab,target_guid?} (birdcage/antlion/pigman/bunnyman; no raw monstermeat, no fullmoon pigman, no meat near bunnyman), kite_to_landmark {target_landmark,x,z} (forest/hound_arena/pond/lava_arena, >=36u), sleep_in_tent {prefab?:'tent'|'siestahut',target_guid?,min_hunger_ratio?,max_duration_s?} (non-insomniac, dusk/night tent, day siestahut, hunger>45%, no threats; auto-wake dawn/threat/hungry/rested). "
         "places contains bounded memory of buildings actually seen by the buddy; query_places can filter it. "
         "An unconfirmed distant building is REMEMBERED, not missing. Use visit_building with its ID to return over long distances. "
         "Never use move_to for a distant remembered building: move_to still has a 20-unit limit and its center may be occupied. "
@@ -202,6 +202,8 @@ def companion_profile(*, compact=False):
         "For pure exploration or scouting without fabricating a gather task, use explore {cells?, direction?, stop_on_products?, stop_on_pois?}; it naturally follows observed roads, uses biome priors (e.g. Savanna for beefalo, PigKingdom for pigking), and escapes dead-end regions via the world graph. "
         "world_map (when present) summarizes discovered regions, hop counts, observed products, natural landmarks (pois[] such as pigking/wormhole/beefalo/walrus_camp/pond), and remaining frontiers; move_to can navigate across discovered land and regions even beyond 20 units (still rejecting unseen coordinates). "
         "Do not report blocked merely because nearby[] is empty. Set allow_search:false for requests explicitly limited to the current area. "
+        "plant_revisits are shared observations in game days. Only recheck ripe_seen/recheck at the site. "
+        "Do not wait for growing plants. Barren needs fertilizer. Paused plants have no countdown. "
         "perception contains sampled local cells, hazards and server-validated short-leg points; it is not a world map or region graph. "
         "search_memory describes historical observations, never proof of current availability. "
         "Keep task IDs, search_budget_seconds and search_budget_distance stable so reviews do not reset spent search budgets. "

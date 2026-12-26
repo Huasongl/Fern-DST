@@ -195,7 +195,7 @@ def install_runtime(base,game):
     core=game/CORE
     if not BUNDLE.exists():
         verify_core(base,game,source)
-    elif not old.get("portable") and ((base/"xiaobai.py").exists() or core.exists()):
+    elif not old.get("portable") and ((base/"main.py").exists() or core.exists()):
         raise RuntimeError("发现独立安装的主模组或控制器，已保留原文件。请使用与该版本配套的升级包。")
     py=bootstrap(base)
     if BUNDLE.exists():
@@ -207,14 +207,17 @@ def install_runtime(base,game):
                 put(base/rel,p.read_bytes())
                 if p.is_relative_to(BUNDLE/"Fern-DST"/CORE):
                     put(core/p.relative_to(BUNDLE/"Fern-DST"/CORE),p.read_bytes())
-        put(base/"Play.cmd",'@echo off\r\ncd /d "%~dp0"\r\nset PYTHONUTF8=1\r\n"venv\\Scripts\\python.exe" "xiaobai.py"\r\npause\r\n')
+        put(base/"Play.cmd",'@echo off\r\ncd /d "%~dp0"\r\nset PYTHONUTF8=1\r\n"venv\\Scripts\\python.exe" "main.py"\r\npause\r\n')
         put(base/"Stop-Session.cmd",'@echo off\r\n> "%~dp0end-session.flag" echo stop\r\n')
     cfg=base/"team_config.json"
     if not cfg.exists():
         use="codex" if shutil.which("codex") or not shutil.which("agy") else "agy"
         backend=dict(type=use,model=None,effort="high")
-        put(cfg,json.dumps(dict(port=8766,buddies={k:dict(name=n,backend=backend) for k,n in
-                              (("buddy1","肥鱼"),("buddy2","小克"))}),ensure_ascii=False,indent=2))
+        initial=json.loads((base/"team_config.example.json").read_text(encoding="utf-8-sig"))
+        initial["default_backend"].update(backend)
+        for actor in initial["buddies"].values():
+            actor["backend"]=dict(backend)
+        put(cfg,json.dumps(initial,ensure_ascii=False,indent=2))
         print("首次安装的规划后端为",use,"，请自行完成 CLI 登录。")
     port=int(json.loads(cfg.read_text(encoding="utf-8-sig")).get("port") or 8766)
     if not 1<=port<=65535 or port==18766:
@@ -235,7 +238,7 @@ def install_runtime(base,game):
             raise RuntimeError("现有配对与本机后台不一致，未重置。")
     else:
         put(local,'return {enabled=true,url="'+url+'",token="'+token+'"}\n')
-    subprocess.run([str(py),"-X","utf8",str(base/"xiaobai.py"),"--check"],cwd=base,check=True,timeout=45)
+    subprocess.run([str(py),"-X","utf8",str(base/"main.py"),"--check"],cwd=base,check=True,timeout=45)
     subprocess.run([str(py),"-X","utf8","-c","import sys; sys.path.insert(0,'Fern-DST/python'); from team_capabilities.execution import buddy_forage; from team_capabilities.voice import fish_game_voice, speech"],cwd=base,check=True,timeout=45)
     copy_core(base,game,source)
     return py
@@ -300,7 +303,7 @@ def main():
     parser.add_argument("--remove",action="store_true")
     args=parser.parse_args()
     if os.name!="nt":raise RuntimeError("本包支持 Windows 版饥荒联机版。")
-    base=Path(os.environ["LOCALAPPDATA"])/"DST-Xiaobai"
+    base=Path(os.environ["LOCALAPPDATA"])/"Fern-DST-Team"
     if args.remove:remove(base)
     else:setup(base,find_game(args.game))
 

@@ -7,8 +7,8 @@ $Base = $PSScriptRoot
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Fail($m) { Write-Host "失败：$m" -ForegroundColor Red; exit 1 }
 
-# 0. location: install.py / Uninstall.cmd assume %LOCALAPPDATA%\DST-Xiaobai
-$Expected = Join-Path $env:LOCALAPPDATA 'DST-Xiaobai'
+# 0. location: install.py / Uninstall.cmd assume %LOCALAPPDATA%\Fern-DST-Team
+$Expected = Join-Path $env:LOCALAPPDATA 'Fern-DST-Team'
 if ((Resolve-Path $Base).Path.TrimEnd('\') -ne $Expected) {
     Fail "请把仓库 clone 到 $Expected`n  git clone --recursive <仓库地址> `"$Expected`""
 }
@@ -36,7 +36,7 @@ if ($newCfg -or $Brain) {
     elseif ($LASTEXITCODE) { Fail '大脑配置未完成' }
 }
 # pick up API keys just written to the user environment, so the restarted helper inherits them
-foreach ($n in 'DEEPSEEK_API_KEY','DASHSCOPE_API_KEY','XIAOBAI_API_KEY') {
+foreach ($n in 'DEEPSEEK_API_KEY','DASHSCOPE_API_KEY','FERN_DST_API_KEY') {
     $v = [Environment]::GetEnvironmentVariable($n, 'User'); if ($v) { Set-Item "env:$n" $v }
 }
 $brainType = & $py -X utf8 -c "import json;print((json.load(open(r'$Base\team_config.json',encoding='utf-8-sig')).get('default_backend') or {}).get('type','codex'))"
@@ -99,7 +99,7 @@ if ((Test-Path -LiteralPath $oldMod) -and !(Test-Path -LiteralPath $dst)) {
     Rename-Item -LiteralPath $old.FullName -NewName 'team_capabilities' -ErrorAction Stop
 }
 # Keep pairing files and any user additions on upgrade.
-robocopy $src $dst /E /XF jev_companion_config.lua jev_buddy_wake_key.lua .xiaobai-version /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy $src $dst /E /XF jev_companion_config.lua jev_buddy_wake_key.lua .fern-dst-version /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { Fail "复制模组失败（robocopy $LASTEXITCODE）" }
 
 # 6. pairing + autostart helper (existing installer)

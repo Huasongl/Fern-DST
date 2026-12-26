@@ -164,9 +164,10 @@ function M.new(env)
         if command.revision~=self.control.revision or command.token~=self.token or (not binding and not self:ready()) then
             save_result(command.id,"interrupted","client_intent_changed",command.revision);return
         end
-        if not ({summon=true,bind=true,move=true,collect=true,follow=true,stay=true,stop=true,
+        if not ({check_rabbit_trap=true,summon=true,bind=true,move=true,collect=true,follow=true,stay=true,stop=true,
             recipes=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,search=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,visit_building=true,
-            refuel=true,set_home=true,cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,sleep_in_tent=true})[command.op] then
+            refuel=true,set_home=true,cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,sleep_in_tent=true})[command.op]
+            and not (command.op=="deploy_structure_item" and type(command.args)=="table" and command.args.prefab=="trap") then
             save_result(command.id,"failed","unsupported_action",command.revision);return
         end
         self:send(command.op,command.args,nil,command.id)
@@ -245,7 +246,7 @@ local TEAM_ACTIVITY={
     collect="采集",search="探索",equip="装备工具",unequip="收起工具",work="工作",CHOP="砍树",MINE="挖矿",
     craft="制作",place="建造",visit_building="前往建筑",move="移动",give_owner="交付物品",give_buddy="交给队友",
     eat="进食",heal="治疗",drop_item="放下物品",deposit="存放物品",withdraw="取出物品",
-    sleep_in_tent="帐篷休息",refuel="添燃料",set_home="设置家",cook_load="放食材",start_meal="开始烹饪",harvest_meal="收获料理",ignite_tree="点火烧炭",attack="战斗",farm_plot="照料农田",pond_fish="池塘钓鱼",deploy="种植",fertilize="施肥",dry_meat="晾肉",harvest_rack="收肉干",
+    deploy_structure_item="布置陷阱",check_rabbit_trap="检查兔笼",sleep_in_tent="帐篷休息",refuel="添燃料",set_home="设置家",cook_load="放食材",start_meal="开始烹饪",harvest_meal="收获料理",ignite_tree="点火烧炭",attack="战斗",farm_plot="照料农田",pond_fish="池塘钓鱼",deploy="种植",fertilize="施肥",dry_meat="晾肉",harvest_rack="收肉干",
 }
 
 function M.new_team(env)
@@ -643,13 +644,13 @@ function M.new_team(env)
         local s=c and c.snapshot or {}
         local a=s.buddy or {}
         -- Ordinary player takeover is never eligible. The explicitly
-        -- configured Wilson manager remains a buddy2 only while verified.
+        -- configured host must match the verified slot and character.
         if row.id=="self" or row.is_self or s.is_self or not row.bound or not owner or not a.guid
             or type(world)~="string" or world=="" or not s.bound or not c.token or s.token~=c.token
             or s.buddy_id~=row.id or s.buddy_name~=row.name or row.guid~=a.guid
             or (s.owner or {}).guid~=owner or snapshot_world(s)~=world
             or (a.guid==owner)~=(s.host_manager==true)
-            or (s.host_manager and not ((row.id=="buddy2" and a.prefab=="wilson")
+            or (s.host_manager and not ((row.id=="buddy2" and a.prefab=="wickerbottom")
                 or (row.id=="buddy1" and a.prefab=="wendy"))) then return false end
         return true
     end

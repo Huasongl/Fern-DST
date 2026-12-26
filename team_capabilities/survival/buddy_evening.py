@@ -260,7 +260,7 @@ def teamwork(rows):
         hints[slot]=data
         from team_capabilities.camp.buddy_supply import field_night,dusk_window
         camping=field_night(row) and not at_camp(row)
-        if camping:data["野外过夜"]="前三天有火把和充足状态，可在安全位置过夜。未完成采集别定时返家。夜里举火把就地等天亮，持续查燃料。"
+        if camping:data["野外过夜"]="秋季全程可在外过夜。照明和状态充足时沿已知安全路线续程，持火把就近徒手采料，持续查燃料。"
         if world.get("phase")=="dusk":
             left=world.get("seconds_until_next_phase")
             local=at_camp(row)
@@ -277,7 +277,7 @@ def teamwork(rows):
             elif dusk_window(row):
                 data["黄昏"]="黄昏不会刷查理，余光充足可继续就近采集/砍树/挖矿/建家；一般无需提前点燃火坑或stay_home枯坐，临夜前约20秒再添柴即可"
             elif camping:
-                data["黄昏"]="黄昏不会刷查理，一般无需提前点火或stay_home过夜；安全时继续顺收近物，留足照明，入夜再停远行"
+                data["黄昏"]="黄昏不会刷查理，一般无需提前点火或stay_home过夜；安全时继续顺收近物，留足照明，夜里仅沿已知安全路线走"
             elif local:
                 data["黄昏"]="黄昏不会刷查理，一般无需提前点燃火坑或stay_home枯坐；可继续就近砍树/采集/做饭/收菜/补种/建家，临夜前约20秒再添柴（取暖/烤食按需决定）"
             else:

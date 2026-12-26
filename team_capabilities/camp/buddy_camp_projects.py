@@ -156,8 +156,15 @@ def _nearby(row, product):
     o = row["observation"]
     if product in (row.get("unsafe_products") or ()) or product in (o.get("_team_claimed_products") or ()):
         return
+    rejected = set()
+    if product == "charcoal":
+        # Do not hide viable drops behind the first failed pickup on the current board.
+        rejected = {(t.get("target") or {}).get("pickup_guid")
+                    for t in (row.get("current_task_board") or {}).get("tasks") or ()
+                    if t.get("status") in ("failed","expired","blocked")}
     for v in o.get("nearby") or ():
         if (v.get("kind") == "pickup" and v.get("prefab") == v.get("product") == product
+                and v.get("guid") not in rejected
                 and v.get("can_take") and v.get("distance",99) <= 10 and _qty(v.get("guid"))
                 and v["guid"] not in (o.get("_team_claimed_guids") or ()) and safe_pick(o,v)):
             return dict(type="inventory",prefab=product,allow_search=False,pickup_guid=v["guid"],

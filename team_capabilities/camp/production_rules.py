@@ -7,8 +7,8 @@ budgets, explicit block reasons, resume conditions, and safe alternatives.
 
 Design guarantees:
 - Never hardcodes recipe ingredient costs (always reads live observation.recipes).
-- Never recommends burning trees for charcoal; defers cookpot when charcoal is
-  missing and promotes safe alternatives (shovel, farming, transplants, meatrack).
+- Only the local safety controller authorizes ignition. A solo Wendy with a
+  science station can keep gathering charcoal for her first pot.
 - Never recommends crafting a hoe or tilling empty soil when no sowable seeds are
   available or seed reserves would be exhausted.
 - Reports exact safe fertilizer sources when soil nutrients are deficient.
@@ -650,6 +650,7 @@ def _evaluate_recipe_node(
     manager_inv: dict[str, int],
     peer_allocatable: dict[str, int],
     node_status: dict[str, str],
+    solo_pot: bool = False,
 ) -> dict[str, Any]:
     rid = spec["recipe_id"]
     equipped = _equipped_prefabs(obs)
@@ -694,6 +695,12 @@ def _evaluate_recipe_node(
     non_blocking = set(spec.get("non_blocking_materials") or ()) | RARE_DEFER_MATERIALS
     rare_missing = sorted(set(still_missing) & non_blocking)
     tech_locked = r.get("reason") == "technology_or_unlock_required"
+
+    if solo_pot and rid == "cookpot" and not unmet and rare_missing == ["charcoal"]:
+        return _node(spec, "needs_materials", missing_materials=dict(needed),
+                     handoff_from_peer=handoff, still_to_gather=still_missing,
+                     resume_condition="按实际库存补木炭，回营核实科技与配方后建锅",
+                     alternatives=spec.get("alternatives", ()))
 
     if rare_missing:
         if "charcoal" in rare_missing:
@@ -831,6 +838,8 @@ def evaluate_production(
     peer = peer_obs or {}
     hh = household if isinstance(household, dict) else {}
     hh_members = hh.get("members") if isinstance(hh.get("members"), dict) else {}
+    from team_capabilities.camp.buddy_camp import solo_pot_priority
+    solo_pot = manager_slot == "buddy1" and not peer and solo_pot_priority(obs,hh)
     world = obs.get("world") or {}
     places = obs.get("places") or {}
     home = places.get("home") or None
@@ -1077,6 +1086,7 @@ def evaluate_production(
                 manager_inv=manager_inv,
                 peer_allocatable=peer_alloc,
                 node_status=node_status,
+                solo_pot=solo_pot,
             )
 
         nodes.append(row)
@@ -1087,7 +1097,10 @@ def evaluate_production(
         n for n in nodes
         if n["owner"] in ("camp_manager", "shared")
         and n["status"] in ("ready", "needs_materials")
-    ][:3]
+    ]
+    if solo_pot:
+        manager_next.sort(key=lambda n: n["id"] not in ("researchlab", "home_anchor", "firepit", "cookpot"))
+    manager_next = manager_next[:3]
     hh_blocked = hh.get("blocked") if isinstance(hh.get("blocked"), dict) else {}
     peer_empty_search = set(hh_blocked.get(peer_slot) or ())
     forager_next = []

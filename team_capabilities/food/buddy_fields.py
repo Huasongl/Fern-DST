@@ -14,9 +14,9 @@ CROPS = {
 SEASONS={'autumn':'a','winter':'w','spring':'s','summer':'u'}
 NEXT={'a':'w','w':'s','s':'u','u':'a'}
 SEEDS={'seeds':'random', **{k+'_seeds':k for k in CROPS}}
-SOURCES=(('spoiled_fish','spoiled_fish_small','glommerfuel'),
+SOURCES=(('spoiled_fish_small','spoiled_fish','soil_amender','soil_amender_fermented','glommerfuel'),
          ('spoiled_food','compost','rottenegg','glommerfuel'),
-         ('poop','guano','glommerfuel'))
+         ('poop','guano','fertilizer','glommerfuel'))
 
 def stock(o,field):
     bag=Counter({k:n for k,n in (o['buddy'].get('inventory') or {}).items() if k in SEEDS and n>0})
@@ -87,7 +87,17 @@ def field_plan(o,peer):
         plan['田况']={'待照料':f.get('untended',0),'缺水株数':f.get('dry',0),
                     '杂草或腐败待查':tile.get('weeds_or_rot',0),'同类邻株':dict(family)}
         if tile.get('giants'):plan['巨大作物待处理']=tile['giants']
+        plan['田况']['养分现有和本轮需求']={k:[nutrients[i],demand[i]] for i,k in enumerate(('催长','堆肥','粪肥'))}
         if missing:plan['补肥来源']={('催长','堆肥','粪肥')[i]:SOURCES[i] for i in missing}
+    pair = ('tomato','potato')
+    on_tile = tile.get('plants',0)
+    breeding = o['buddy'].get('prefab') == 'wickerbottom'
+    paired = (n and season in ('a','s') and not soon and on_tile == sum(count[c] for c in pair)
+              and all(count[c] <= 4 and count[c]+bag[c+'_seeds']+bank[c+'_seeds'] >= 4 for c in pair))
+    if paired:
+        plan['策略']='同块田番茄和土豆各四株，留一空位，靠水肥照料，禁用园艺书催熟'
+    elif breeding:
+        plan['策略']='优先适季番茄和土豆，缺种先播普通种子筛选。冬留番茄种，夏留土豆种。'
     def rank(seed):
         crop=SEEDS[seed]
         if seed=='seeds':return (1,0,0,0,0,0,0,seed)
@@ -116,22 +126,35 @@ def field_plan(o,peer):
                     plan['下一步']=dict(type='equip',prefab=name)
                     break
     sow=[v for v in opts if v.get('action')=='farm_sow' and v.get('seed') in SEEDS and bag[v['seed']]>0 and usable(v['seed'])]
+    def priority(seed):
+        crop=SEEDS[seed]
+        return (0 if crop in pair else 1 if seed=='seeds' else 2,
+                count[crop],rank(seed)) if breeding or paired else rank(seed)
+    if paired:
+        sow=[r for r in sow if SEEDS[r['seed']] in pair and count[SEEDS[r['seed']]]<4]
     # Establish a first group before reserving stock. Keep four per planted
     # tile, including verified bank stock. A new field can spend its first four.
     bank_viable=sum(v for k,v in bank.items() if usable(k))
     spare_to_sow=plants<4*n or viable+bank_viable>4*n
+    if paired:
+        spare_to_sow=on_tile<8
+    elif breeding and (bag['seeds'] or bank['seeds']) and on_tile < 8:
+        spare_to_sow=True
     if not spare_to_sow:plan['留种']='保留下茬，不为填满最后几个位置用光种子'
     if not pick and sow and spare_to_sow and tile.get('plants',0)<9:
-        pick=min(sow,key=lambda row:rank(row['seed']))
+        pick=min(sow,key=lambda row:priority(row['seed']))
         plan['优先播种']=pick['seed']
     if not pick and n<target and not f.get('plowing'):pick=get('farm_plow')
-    if not pick and viable and spare_to_sow and tile.get('plants',0)<9:pick=get('farm_till')
+    if not pick and viable and spare_to_sow and on_tile<9:pick=get('farm_till')
+    if breeding and not pick and n and spare_to_sow and viable and not f.get('empty_mounds') and not f.get('hoe_equipped') and not f.get('plowing'):
+        if any(t.get('prefab')=='farm_hoe' and t.get('usable',True) for t in o.get('equipment') or ()):
+            plan.setdefault('下一步',dict(type='equip',prefab='farm_hoe'))
     if not pick and opts and all('action' not in item for item in opts):pick=opts[0]
     if pick and '下一步' not in plan:plan['下一步']={'type':'farm_plot','plot_id':pick['id']}
     if chest and 'storage' in (o.get('capabilities') or []):
-        withdraw=[k for k in bank if usable(k)]
-        if viable==0 and withdraw and n and plants<8*n and spare_to_sow and not f.get('plowing') and (f.get('empty_mounds') or f.get('hoe_equipped')):
-            k=min(withdraw,key=rank)
+        withdraw=[k for k in bank if usable(k) and (not paired or SEEDS[k] in pair and count[SEEDS[k]]<4)]
+        if (viable==0 or paired and not sow) and withdraw and n and plants<8*n and spare_to_sow and not f.get('plowing') and (breeding or f.get('empty_mounds') or f.get('hoe_equipped')):
+            k=min(withdraw,key=priority)
             plan['种子交接']=dict(type='withdraw',prefab=k,count=min(4,bank[k]),container_guid=chest['guid'])
         elif not pick and chest.get('free_slots',0)>0:
             for k,v in sorted(bag.items()):

@@ -1,5 +1,8 @@
 local M = {ops={farm_tend=true,farm_water=true,farm_feed=true,farm_plow=true,farm_till=true, farm_sow=true, farm_pick=true}}
+local Breed=require("jev_seed_breeding")
 local Care=require("jev_farm_care")
+local Space=require("jev_layout/space")
+local Plots=require("jev_layout/planting/plots")
 local BinSave=require("jev_bin_save")
 for name in pairs(Care.ops) do M.ops[name]=true end
 local crops = {}
@@ -67,6 +70,29 @@ function M.new(G,E,push)
         local x,z=E.position(e)
         return (x-home.x)^2+(z-home.z)^2<=limit*limit
     end
+    local function visible_bin(a,e)
+        return safe(e) and E.distance(a,e)<=radius and e.GUID or nil
+    end
+    -- Resolve only the Wilson companion belonging to this managed Wendy.
+    -- A random chest, another owner's camp or a human player must never qualify.
+    local function duo_manager(a)
+        local s=a._jev_companion_slot
+        if not farmer(a,s) or s.host_manager or not s.camp_manager or a.prefab~="wilson" then return end
+        local host=s.camp_manager()
+        if host and host~=a and host.userid==a._jev_companion_owner
+            and solo(host,host._jev_companion_slot) then return host end
+    end
+    local function duo_supplies(a,entities)
+        local host=duo_manager(a)
+        local home=host and host._jev_companion_places and host._jev_companion_places.home
+        if not home or not at_home(a,home,8) then return end
+        local best
+        for _,e in ipairs(entities or {}) do
+            if e._jev_solo_owner==host.userid and valid_bin(e) and at_home(e,home,10)
+               and visible_bin(a,e) and (not best or e.GUID<best) then best=e.GUID end
+        end
+        return best
+    end
     function F.can_mark_bin(a)
         return farmer(a,a._jev_companion_slot) or solo(a,a._jev_companion_slot)
     end
@@ -83,6 +109,12 @@ function M.new(G,E,push)
                 a._jev_solo_bins[item.GUID]=item
             end
             return
+        end
+        local host=duo_manager(a)
+        local h=host and host._jev_companion_places and host._jev_companion_places.home
+        if new_build and h and at_home(item,h,10) and not item._jev_solo_owner and not item._jev_bin_owner then
+            F.mark_bin(host,item,true)
+            if item._jev_solo_owner==host.userid then return end
         end
         if item==seed or item==supplies then return end
         -- A replacement fills only the vacant role. Never relabel the survivor.
@@ -104,9 +136,6 @@ function M.new(G,E,push)
         return BinSave.load(G,E,a,owner_userid,data,newents)
     end
     if type(E)=="table" then E._home_farm=F end
-    local function visible_bin(a,e)
-        return safe(e) and E.distance(a,e)<=radius and e.GUID or nil
-    end
     -- Only publish the manager's actual tagged supplies bin, never a nearby lookalike.
     function F.shared_storage(a,entities)
         local slot=a._jev_companion_slot
@@ -140,6 +169,11 @@ function M.new(G,E,push)
                     has_seed_bin=false,has_supplies_bin=count>0,supplies_bin=ids[1],
                     supplies_bins=ids,solo_bin_count=count}
         end
+        if slot and slot.id=="buddy2" and not E.dead(a) then
+            local shared=duo_supplies(a,entities)
+            if shared then return {team_storage=true,shared_supplies=true,has_supplies_bin=true,
+                supplies_bin=shared,near_home=true} end
+        end
         if not slot or not slot.camp_manager or slot.id=="buddy2" or not owner or owner=="" then return end
         local manager=slot.camp_manager()
         if not manager or manager._jev_companion_owner~=owner or not farmer(manager,manager._jev_companion_slot)
@@ -159,7 +193,8 @@ function M.new(G,E,push)
             if safe(e) and e.prefab==prefab and (prefab~="farm_soil" or (e:HasTag("soil") and not e:HasTag("NOCLICK") and not e:HasTag("NOBLOCK"))) then return e.GUID end
         end
     end
-    local fertilizers={spoiled_food=true,poop=true,guano=true,compost=true,glommerfuel=true,spoiled_fish=true,spoiled_fish_small=true,rottenegg=true}
+    local fertilizers={spoiled_food=true,poop=true,guano=true,compost=true,glommerfuel=true,spoiled_fish=true,
+        spoiled_fish_small=true,rottenegg=true,fertilizer=true,soil_amender=true,soil_amender_fermented=true}
     local function can(a,empty)
         local inv=a.components.inventory
         local function ok(i)
@@ -180,9 +215,12 @@ function M.new(G,E,push)
         if not farmer(a,slot) or E.dead(a) then return false,"farmer_only" end
         local b=q.args or {}
         local inv=a.components.inventory
+        if q.op:match("^farm_bird") then return Breed.start(G,E,push,a,q) end
         if q.op=="farm_plow" then
             local item=inv:FindItems(function(i) return i:IsValid() and i.prefab=="farm_plow_item" and i.components.deployable end)[1]
             if not item or not E.valid_point(a,b.x,b.z,radius) then return false,"no_plow_or_site" end
+            local h=(a._jev_companion_places or {}).home
+            if not h or not Space.fit(Space.read(G,E,h),b.x,b.z,"field") then return false,"plow_site_changed" end
             local pt=G.Vector3(b.x,0,b.z)
             if not item.components.deployable:CanDeploy(pt,nil,a) then return false,"plow_site_changed" end
             q.fx,q.fz=b.x,b.z
@@ -258,6 +296,10 @@ function M.new(G,E,push)
     function F.progress(a,q)
         if q.native_failure then return "failed",q.native_failure end
         if not q.native_succeeded then return end
+        if q.op:match("^farm_bird") then
+            if q.op=="farm_birdloot" and E.count(a,q.args.material)<=q.before then return "failed","bird_loot_missing" end
+            return "completed",q.op
+        end
         if Care.ops[q.op] then return care.progress(a,q) end
         if q.op=="farm_tend" then
             local e=G.Ents[q.args.target_guid]
@@ -329,21 +371,28 @@ function M.new(G,E,push)
         local has_field,plowing=false,false
         local fields=0
         local tx,_,tz=m:GetTileCenterPoint(home.x,0,home.z)
+        local field_centres={}
         local candidate,best
         local plow=inv:FindItems(function(i) return i:IsValid() and i.prefab=="farm_plow_item" and i.components.deployable end)[1]
         local near=(home.x-ax)^2+(home.z-az)^2<=64
+        local layout=near and plow and Space.read(G,E,home,entities)
         if number(tx) and number(tz) then
             for x=tx-12,tx+12,4 do for z=tz-12,tz+12,4 do
                 local d=(x-home.x)^2+(z-home.z)^2
                 if d<=100 then
                     local tile=m:GetTileAtPoint(x,0,z)
-                    if tile==G.WORLD_TILES.FARMING_SOIL then has_field=true;fields=fields+1
-                    elseif near and plow and d>=16 and d<=100 and (not best or d<best)
+                    if tile==G.WORLD_TILES.FARMING_SOIL then
+                        has_field=true;fields=fields+1
+                        field_centres[#field_centres+1]={x=x,z=z}
+                    elseif layout and d>=16 and d<=100
                        and (tile==G.WORLD_TILES.GRASS or tile==G.WORLD_TILES.SAVANNA or tile==G.WORLD_TILES.FOREST or tile==G.WORLD_TILES.DECIDUOUS)
-                       and E.valid_point(a,x,z,radius)
-                       and plow.components.deployable:CanDeploy(G.Vector3(x,0,z),nil,a) then
-                        candidate={id="plow_"..math.floor(x).."_"..math.floor(z),action="farm_plow",x=x,z=z}
-                        best=d
+                       and E.valid_point(a,x,z,radius) then
+                        local score=Plots.score(layout,x,z,m)
+                        if score and (not best or score>best)
+                            and plow.components.deployable:CanDeploy(G.Vector3(x,0,z),nil,a) then
+                            candidate={id="plow_"..math.floor(x).."_"..math.floor(z),action="farm_plow",x=x,z=z}
+                            best=score
+                        end
                     end
                 end
             end end
@@ -408,6 +457,12 @@ function M.new(G,E,push)
                       team_storage=a._jev_companion_slot.camp_manager~=nil,
                       has_seed_bin=seed~=nil,has_supplies_bin=supplies~=nil,
                       has_field=has_field,near_home=near,plowing=plowing,hoe_equipped=can_till or false,options=opts}
+        local shared=duo_supplies(a,entities)
+        if shared then
+            report.supplies_bin=shared
+            report.has_supplies_bin=true
+            report.shared_supplies=true
+        end
         care.scan(a,home,plants,report,entities,dry_plant)
         local ref=nil
         -- Prefer tile needing care. Otherwise fill one block before expanding.
@@ -462,8 +517,14 @@ function M.new(G,E,push)
                 if not wet and tile.water_ready then opts[#opts+1]={id="water_"..uid,action="farm_water",target_guid=uid} end
                 local best,score=nil,0
                 for _,f in ipairs(inv:FindItems(function(i) return fertilizers[i.prefab] and i.components.fertilizer and i.components.deployable end)) do
-                    local benefit=0
-                    for i,v in ipairs(f.components.fertilizer.nutrients) do benefit=benefit+math.min(v,math.max(0,demand[i]-n[i])) end
+                    -- Prefer closing real deficits, then avoid wasting a mixed or oversized dose.
+                    local benefit,waste=0,0
+                    for i,v in ipairs(f.components.fertilizer.nutrients) do
+                        local useful=math.min(v,math.max(0,demand[i]-n[i]))
+                        benefit=benefit+useful
+                        waste=waste+v-useful
+                    end
+                    benefit=benefit*100-waste
                     if benefit>score then best,score=f.prefab,benefit end
                 end
                 if best then opts[#opts+1]={id="feed_"..uid.."_"..best,action="farm_feed",target_guid=uid,material=best} end
@@ -484,20 +545,33 @@ function M.new(G,E,push)
                 opts[#opts+1]={id="sow_"..chosen.GUID.."_"..seed,action="farm_sow",seed=seed,target_guid=chosen.GUID}
             end
         elseif not chosen and can_till and #choices>0 and not plowing then
-            local x0,z0=math.floor(ax),math.floor(az)
-            local best,dist
-            for x=x0-8,x0+8 do
-                for z=z0-8,z0+8 do
-                    local d=(x-ax)^2+(z-az)^2
-                    local ix,iz=m:GetTileCoordsAtPoint(x,0,z)
-                    local b=bins[ix.."_"..iz]
-                    if (not b or b.count<9) and (not dist or d<dist) and inside(x,z) and G.TheWorld.Map:CanTillSoilAtPoint(x,0,z,false) and not find(x,z,"farm_soil") then
-                        best,dist={id="till_"..x.."_"..z,action="farm_till",x=x,z=z},d
-                    end
+            -- Native spacing is 1.25. Prefer the outer eight positions
+            -- on a single tile, then fill gaps around pre-existing mounds.
+            local best,score
+            local function candidate_at(x,z,penalty)
+                local ix,iz=m:GetTileCoordsAtPoint(x,0,z)
+                local b=bins[ix.."_"..iz]
+                if b and b.count>=9 then return end
+                local cost=penalty+(x-ax)^2+(z-az)^2-(b and b.count or 0)*200
+                if (not score or cost<score) and inside(x,z) and m:CanTillSoilAtPoint(x,0,z,false)
+                        and not find(x,z,"farm_soil") then
+                    local id="till_"..math.floor(10*x+.5).."_"..math.floor(10*z+.5)
+                    best,score={id=id,action="farm_till",x=x,z=z},cost
+                end
+            end
+            for _,c in ipairs(field_centres) do
+                for i=-1,1 do for j=-1,1 do
+                    candidate_at(c.x+1.3*i,c.z+1.3*j,(i==0 and j==0) and 100 or 0)
+                end end
+            end
+            if not best then
+                for _,c in ipairs(field_centres) do
+                    for i=-3,3 do for j=-3,3 do candidate_at(c.x+.5*i,c.z+.5*j,0) end end
                 end
             end
             if best then opts[#opts+1]=best end
         end
+        Breed.scan(G,E,a,home,report,safe)
         return report
     end
     F.scan=scan

@@ -108,7 +108,7 @@ class OpeningTests(unittest.TestCase):
         f=self.f
         f.run_trip()
         bill=opening_bill(f.rows)
-        self.assertEqual(bill["米妮战具用料"],dict(goldnugget=4,flint=2,twigs=2,rocks=2))
+        self.assertEqual(bill["小妮战具用料"],dict(goldnugget=4,flint=2,twigs=2,rocks=2))
         self.assertEqual(bill["首锅肉丸待补"],{"肉":1,"浆果":3})
         guard=f.rows["buddy4"]["observation"]
         guard["equipment"]=[dict(prefab="spear_wathgrithr",usable=True)]
@@ -116,7 +116,7 @@ class OpeningTests(unittest.TestCase):
         f.bag.update(froglegs=2,berries=4)
         f.run_trip()
         bill=opening_bill(f.rows)
-        self.assertEqual(bill["米妮随身仍缺"],dict(goldnugget=2))
+        self.assertEqual(bill["小妮随身仍缺"],dict(goldnugget=2))
         self.assertEqual(bill["首锅肉丸待补"],{"肉":0,"浆果":0})
 
     def prelab(self):

@@ -7,6 +7,7 @@ M.CAPABILITIES = {
     "ignite_ground_item",
     "drop_item_stack",
     "deploy_structure_item",
+    "check_rabbit_trap",
     "give_entity",
     "kite_to_landmark",
     "sleep_in_tent",
@@ -17,6 +18,7 @@ M.OPS = {
     ignite_ground_item = true,
     drop_item_stack = true,
     deploy_structure_item = true,
+    check_rabbit_trap = true,
     give_entity = true,
     kite_to_landmark = true,
     sleep_in_tent = true,
@@ -100,6 +102,7 @@ local SAFE_DEPLOY_ITEMS = {
     wall_stone_item = true,
     wall_wood_item = true,
     wall_hay_item = true,
+    trap = true,
     trap_teeth = true,
     dug_grass = true,
     dug_sapling = true,
@@ -757,6 +760,136 @@ function M.new(G, E, Storage)
         return true
     end
 
+    -- Grass traps are set by the vanilla ondropped event, not Deployable.
+    local function open_hole(e)
+        if e.prefab~="rabbithole" or not e:IsValid() then return false end
+        -- The native spawner starts its world-adjusted timer on "ontrapped",
+        -- before the trap is collected. A live rabbit outside still belongs to its hole.
+        local sp=e.components and e.components.spawner
+        if sp and sp.IsSpawnPending and sp:IsSpawnPending() and not sp.child then return false end
+        return not e.springmode
+            and not (e.iscollapsed and e.iscollapsed:value()) and not e:HasTag("fire")
+            and not G.TheWorld.state.isspring
+    end
+
+    local function occupied(x,z)
+        for _,item in ipairs(G.TheSim:FindEntities(x,0,z,2,nil,{"INLIMBO","FX","DECOR"})) do
+            if item.prefab=="trap" or item.prefab=="trap_teeth" or item:HasTag("fire") then return true end
+        end
+        return false
+    end
+
+    function P.rabbit_holes(a,entities)
+        local holes={}
+        for _,e in ipairs(entities) do
+            if open_hole(e) then
+                local x,z=E.position(e)
+                if E.valid_point(a,x,z,15) and not occupied(x,z) and E.clear_collect_path(a,{x=x,z=z}) then
+                    holes[#holes+1]={guid=e.GUID,x=round2(x),z=round2(z),distance=round2(E.distance(a,e))}
+                end
+                if #holes>=8 then break end
+            end
+        end
+        return holes
+    end
+
+    local function trap_entry(a)
+        return find_carried_entries(a,function(item)
+            return item.prefab=="trap" and item.components.trap and item_usable(item)
+        end)[1]
+    end
+
+    local function start_rabbit_trap(a,q,r)
+        local x,z=q.args.x,q.args.z
+        if not E.valid_point(a,x,z,15) or not trap_entry(a) then return false,"trap_not_ready" end
+        local around=G.TheSim:FindEntities(x,0,z,.4,nil,{"INLIMBO","FX","DECOR"})
+        local hole=P.rabbit_holes(a,around)[1]
+        if hole then
+            q.rabbit_hole=hole
+            return true
+        end
+        return false,"rabbit_hole_unavailable"
+    end
+
+    local function step_rabbit_trap(a,q,r)
+        local hole=q.rabbit_hole
+        local e=G.Ents[hole.guid]
+        if not e or not open_hole(e) or occupied(hole.x,hole.z) or r.escape or #E.threats(a,r)>0
+                or not E.valid_point(a,hole.x,hole.z,15) or not E.clear_collect_path(a,hole) then
+            return "failed","rabbit_hole_unavailable"
+        end
+        if is_busy(a) then return end
+        if E.distance(a,e)>1.4 then
+            if E.now()>=(q.ng_next_move or 0) then
+                q.ng_next_move=E.now()+.8
+                E.move(a,hole.x,hole.z)
+            end
+            return
+        end
+        local entry=trap_entry(a)
+        if not entry then return "failed","trap_not_carried" end
+        E.stop(a)
+        local item=a.components.inventory:DropItem(entry.item,false,false,G.Vector3(hole.x,0,hole.z),true)
+        if not item or not item:IsValid() or not item.components.trap or not item.components.trap.isset
+                or E.distance(item,e)>1.5 then return "failed","trap_not_set" end
+        -- Remember only this actor's own placements for this world session.
+        item._jev_trapper=a.GUID
+        item._jev_trap_time=E.now()
+        return "completed","rabbit_trap_set",{prefab="trap",x=hole.x,z=hole.z,guid=item.GUID}
+    end
+
+    local function own_trap(a,item)
+        if not item or item.prefab~="trap" or not a.GUID or item._jev_trapper~=a.GUID
+                or not item:IsValid() or item:HasTag("INLIMBO") or item:HasTag("fire") then return end
+        local trap=item.components.trap
+        if trap and (trap.isset or trap:IsSprung()) then return trap end
+    end
+
+    function P.rabbit_traps(a,entities)
+        local traps={}
+        for _,item in ipairs(entities) do
+            local trap=own_trap(a,item)
+            if trap and E.distance(a,item)<=15 then
+                local x,z=E.position(item)
+                traps[#traps+1]={guid=item.GUID,x=round2(x),z=round2(z),
+                    ready=trap:IsSprung() and trap:HasLoot(),since=item._jev_trap_time}
+            end
+        end
+        return traps
+    end
+
+    local function step_check_trap(a,q,r)
+        if q.checked then return "completed","rabbit_trap_checked" end
+        if q.check_failed then return "failed","trap_check_failed" end
+        if q.check_sent then return end
+        local item=G.Ents[q.args.target_guid]
+        local trap=own_trap(a,item)
+        if not trap or not trap:IsSprung() or not trap:HasLoot() or r.escape
+                or G.TheWorld.state.isnight or #E.threats(a,r)>0 then
+            return "failed","trap_unavailable"
+        end
+        local x,z=E.position(item)
+        if not E.valid_point(a,x,z,15) or not E.clear_collect_path(a,{x=x,z=z})
+                or a.components.inventory:IsFull() then return "failed","trap_not_reachable" end
+        if is_busy(a) then return end
+        if E.distance(a,item)>1.4 then
+            if E.now()>=(q.ng_next_move or 0) then
+                q.ng_next_move=E.now()+.8
+                E.move(a,x,z)
+            end
+            return
+        end
+        E.stop(a)
+        local act=G.BufferedAction(a,item,G.ACTIONS.CHECKTRAP)
+        act:AddSuccessAction(function()
+            q.checked=true
+            if item:IsValid() then item._jev_trap_time=E.now() end
+        end)
+        act:AddFailAction(function() q.check_failed=true end)
+        q.check_sent=true
+        a.components.locomotor:PushAction(act,true)
+    end
+
     local function start_deploy_structure_item(a, q, r)
         local args = q.args or {}
         local prefab = args.prefab
@@ -764,6 +897,7 @@ function M.new(G, E, Storage)
         if not SAFE_DEPLOY_ITEMS[prefab] then return false, "unsafe_deploy_item" end
         if not finite(args.x) or not finite(args.z) then return false, "invalid_coordinates" end
 
+        if prefab == "trap" then return start_rabbit_trap(a,q,r) end
         if prefab == "trap_teeth" then
             local cx, cz = resolve_camp_anchor(a, q, r)
             if cx and cz and dist2d(args.x, args.z, cx, cz) < 18.0 then
@@ -1074,6 +1208,10 @@ function M.new(G, E, Storage)
             local sanity_before = san and san.current or nil
             local uses_before = item.components.finiteuses and item.components.finiteuses.GetUses
                 and item.components.finiteuses:GetUses() or nil
+            local gardening = prefab=="book_horticulture" or prefab=="book_horticulture_upgraded"
+            if gardening and a._jev_companion_slot and not require("jev_seed_breeding").trials(G,E,a) then
+                return "failed", "local_trial_crop_required", { prefab = prefab }
+            end
             local call_ok, read_ok, read_reason
             if a.components and a.components.reader and a.components.reader.Read then
                 call_ok, read_ok, read_reason = pcall(function()
@@ -1102,6 +1240,7 @@ function M.new(G, E, Storage)
             end
             local uses_left = (item:IsValid() and item.components.finiteuses and item.components.finiteuses.GetUses)
                 and item.components.finiteuses:GetUses() or 0
+            if gardening and a._jev_companion_slot then a._jev_trial_ready=E.now()+30 end
             return "completed", "book_read", {
                 prefab = prefab,
                 uses_left = uses_left,
@@ -1333,6 +1472,7 @@ function M.new(G, E, Storage)
     end
 
     local function step_deploy_structure_item(a, q, r)
+        if q.rabbit_hole then return step_rabbit_trap(a,q,r) end
         local prefab = q.ng_deploy_prefab
         local tx, tz = q.ng_deploy_x, q.ng_deploy_z
 
@@ -1619,6 +1759,9 @@ function M.new(G, E, Storage)
         if op == "use_inventory_item" then return start_use_inventory_item(a, q, r)
         elseif op == "ignite_ground_item" then return start_ignite_ground_item(a, q, r)
         elseif op == "drop_item_stack" then return start_drop_item_stack(a, q, r)
+        elseif op == "check_rabbit_trap" then
+            if not own_trap(a,G.Ents[q.args.target_guid]) then return false,"trap_unavailable" end
+            return true
         elseif op == "deploy_structure_item" then return start_deploy_structure_item(a, q, r)
         elseif op == "give_entity" then return start_give_entity(a, q, r)
         elseif op == "kite_to_landmark" then return start_kite_to_landmark(a, q, r)
@@ -1632,6 +1775,7 @@ function M.new(G, E, Storage)
         if op == "use_inventory_item" then return step_use_inventory_item(a, q, r)
         elseif op == "ignite_ground_item" then return step_ignite_ground_item(a, q, r)
         elseif op == "drop_item_stack" then return step_drop_item_stack(a, q, r)
+        elseif op == "check_rabbit_trap" then return step_check_trap(a,q,r)
         elseif op == "deploy_structure_item" then return step_deploy_structure_item(a, q, r)
         elseif op == "give_entity" then return step_give_entity(a, q, r)
         elseif op == "kite_to_landmark" then return step_kite_to_landmark(a, q, r)

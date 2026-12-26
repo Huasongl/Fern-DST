@@ -128,7 +128,7 @@ def _sites(row):
     for p in live_ponds(o):
         yield p, True
     for p in row.get("pond_sites") or ():
-        if (p.get("prefab")=="pond" and not (p.get("unsafe") or p.get("frozen"))
+        if (p.get("prefab")=="pond" and p.get("fish_left") != 0 and not (p.get("unsafe") or p.get("frozen"))
                 and p.get("world_id",world.get("world_id"))==world.get("world_id")
                 and 2.5<=dist(p,p.get("approach"))<=6.5 and dist(pos,p)>7):
             yield p, False
@@ -391,6 +391,10 @@ class PondDispatch:
         known = list(_sites(row))
         live = [p for p,current in known if current]
         sites = [trip.site] if trip else [p for p,_ in known]
+        if trip and keep_casting and not any(dist(p,trip.site)<=1 for p,_ in known):
+            if "home" in cap and home.get("id") and dist(pos,home)>8 and "return_home" not in denied:
+                return (0,),trip.site,BACK,dict(type="return_home",home_id=home["id"])
+            return
         for site in sorted(sites, key=lambda p: dist(pos, p)):
             if not self._open(slot, site) or self.rest.get(self._key(site), 0) > now:
                 continue
@@ -446,7 +450,12 @@ class PondDispatch:
             r = rows.get(t.slot, {})
             b = _obs(r).get("buddy") or {}
             last = next((a for a in _tasks(r) if a.get("id")==t.task), {})
-            if (not r or b.get("guid") != t.guid or now >= t.deadline
+            empty = any(site.get("fish_left")==0 and dist(site,t.site)<=1 and site.get("world_id",world)==world
+                        for site in r.get("pond_sites") or ())
+            if (empty and not any((b.get("inventory") or {}).get(p) for p in FISH)
+                    and not any(dist(p,t.site)<=1 for p in live_ponds(_obs(r)))):
+                self._release(now)
+            elif (not r or b.get("guid") != t.guid or now >= t.deadline
                     or last.get("status") in ("expired","failed","blocked","cancelled")
                     or last.get("status")=="done" and t.title==BACK or expedition_risk(_obs(r))):
                 self._release(now, 30)

@@ -1,6 +1,6 @@
 """Thread-safe, fault-isolated controller bridge connecting ExtendedAdvisorHub,
 buddy_action_validator, buddy_mod_primitives_spec, and buddy_decision_explainer
-into buddy_camp.py and xiaobai.py.
+into buddy_camp.py and controller.py.
 
 Design guarantees:
 - Singleton thread-safe ExtendedAdvisorHub with automatic world_id reset.
@@ -9,7 +9,7 @@ Design guarantees:
   never invent items, coordinates, or completed states.
 - Per-(world_id, slot) deduplicated, secret-sanitized spectator lines (<= 120 chars).
 - Hard safety plan firewall raising ValueError with concise Chinese feedback so
-  xiaobai.py's 2-attempt retry loop can immediately self-correct, while avoiding
+  controller.py's 2-attempt retry loop can immediately self-correct, while avoiding
   false positives on minimal mock observations in unit tests.
 """
 from __future__ import annotations
@@ -144,7 +144,7 @@ _DEFAULT_SLOT_DISPLAY_NAMES: dict[str, str] = {
     "buddy1": "肥鱼",
     "buddy2": "小克",
     "buddy3": "阿吉",
-    "buddy4": "米妮",
+    "buddy4": "小妮",
 }
 
 _UNVERIFIED_ANCHOR_STATUSES: frozenset[str] = frozenset(
@@ -1382,7 +1382,7 @@ def evaluate_context(context: dict[str, Any] | None) -> dict[str, dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
-# Controller Wiring Helpers (buddy_camp.py & xiaobai.py)
+# Controller Wiring Helpers (buddy_camp.py & controller.py)
 # ---------------------------------------------------------------------------
 
 
@@ -1618,7 +1618,7 @@ def validate_plan_firewall(
     """Validate every task in ``plan['tasks']`` against next-gen primitives and hard safety rules.
 
     Raises ``ValueError`` with concise Chinese rejection feedback on any hard safety
-    violation so ``xiaobai.py``'s 2-attempt retry loop can immediately self-correct.
+    violation so ``controller.py``'s 2-attempt retry loop can immediately self-correct.
     Returns a list of non-fatal warning dicts when the plan is allowed.
     """
     if not isinstance(plan, Mapping):

@@ -21,6 +21,7 @@ local function world_time(G)
     local world_id=session_id(G)
     local time={world_id=world_id,day=(state.cycles or 0)+1,phase=state.phase,time=state.time,
         season=state.season,remaining_days_in_season=state.remainingdaysinseason,
+        moonphase=state.moonphase,isfullmoon=state.isfullmoon==true,
         world_temperature=type(state.temperature)=="number" and round(state.temperature) or nil,
         israining=state.israining==true,issnowing=state.issnowing==true}
     local clock=world.net and world.net.components and world.net.components.clock
@@ -63,7 +64,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     local E={now=G.GetTime,reply=reply,validate_text=validate_text,encoded_size=encoded_size,trace=trace,
         scan_radius=scan_radius,action_delay_ms=action_delay_ms}
     function E.is_host_manager(player)
-        if not player or not player.userid or not ((options.host_manager and player.prefab=="wilson")
+        if not player or not player.userid or not ((options.host_wicker and player.prefab=="wickerbottom")
             or (options.host_wendy and player.prefab=="wendy")) then return false end
         if G.ThePlayer==player and G.TheNet:GetIsHosting() then return true end
         return G.TheNet.GetIsServerOwner and G.TheNet:GetIsServerOwner(player.userid)==true or false
@@ -529,8 +530,12 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         local c=e.components or {}
         if c.burnable and c.burnable:IsBurning() then return end
         local kind,product
+        -- A set trap is working, not loose loot to sweep up on the way out.
+        if (e.prefab=="trap" or e.prefab=="birdtrap") and c.trap and (c.trap.isset or c.trap:IsSprung()) then return end
         if c.inventoryitem and c.inventoryitem.canbepickedup and not c.inventoryitem:IsHeld() then kind,product="pickup",e.prefab
-        elseif (SAFE_PICK[e.prefab] or (e.prefab=="tallbirdnest" and c.pickable
+        elseif (SAFE_PICK[e.prefab] or (e.prefab=="statueglommer" and G.TheWorld.state.isfullmoon
+                and c.pickable and c.pickable.product=="glommerflower")
+                or (e.prefab=="tallbirdnest" and c.pickable
                 and c.pickable.product=="tallbirdegg" and E.clear_bird_nest(a,e))
                 or (e.prefab=="flower" and e.animname and e.animname~="rose"
                 and c.pickable and c.pickable.product=="petals"))
@@ -547,9 +552,25 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         local pf=G.TheWorld.Pathfinder
         return pf and pf:IsClear(x,0,z,t.x,0,t.z,a.components.locomotor.pathcaps)
     end
-    function E.collect(a,row)
+    function E.juicy_drops(a,x,z)
+        local rows={}
+        for _,e in ipairs(G.TheSim:FindEntities(x,0,z,4,nil,{"INLIMBO","FX","DECOR"})) do
+            if e.prefab=="berries_juicy" and e:IsValid() then
+                local _,height=e.Transform:GetWorldPosition()
+                local item=height<=.15 and target(a,e)
+                if item and item.kind=="pickup" then rows[#rows+1]=item end
+            end
+        end
+        table.sort(rows,function(u,v) return u.distance<v.distance end)
+        return rows
+    end
+    function E.collect(a,row,success,failure)
         local action=row.kind=="pickup" and G.ACTIONS.PICKUP or G.ACTIONS.PICK
-        a.components.locomotor:PushAction(G.BufferedAction(a,G.Ents[row.guid],action),true);return true
+        local act=G.BufferedAction(a,G.Ents[row.guid],action)
+        if success then act:AddSuccessAction(success) end
+        if failure then act:AddFailAction(failure) end
+        a.components.locomotor:PushAction(act,true)
+        return true
     end
     E.clear_duel=Duel.clear
     function E.single_bird(a,t,now)
@@ -1134,7 +1155,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         state.escape=r.escape and {status=r.escape.status,threat_prefab=r.escape.threat_prefab} or nil
         state.action=r.active and {id=r.active.id,op=r.active.op,status="running",
             work=r.active.op=="work" and r.active.args.work or nil} or nil
-        state.perception=perception.observe(a,entities)
+        state.perception=perception.observe(a,entities,player)
         if state.perception then state.capabilities[#state.capabilities+1]="search" end
         state.map_tracking=a._jev_companion_mapicon~=nil and a._jev_companion_mapicon:IsValid() or false
         state.map_sharing=state.map_tracking and a._jev_companion_mapicon.components.maprevealer~=nil
@@ -1157,6 +1178,12 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         state.refueling=native.refueling(a,entities)
         state.camp_work=native.camp_work(a,entities)
+        if state.camp_work and not is_self then
+            state.camp_work.rabbit_traps=nextgen.rabbit_traps(a,entities)
+        end
+        if state.camp_work and (counts.trap or 0)>0 then
+            state.camp_work.rabbit_holes=nextgen.rabbit_holes(a,entities)
+        end
         state.enemies=native.enemies(a,player,entities)
         state.guarding=r.guard_enemy~=nil
         if a.prefab=="wendy" and not is_self then

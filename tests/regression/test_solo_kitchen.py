@@ -57,6 +57,90 @@ class SoloKitchen(unittest.TestCase):
         self.o["camp_work"] = dict(available=True,charcoal_scan_radius=8,trees=[
             dict(x=81,z=0,distance=6,status="ignitable",prefab="evergreen",guid=150)])
 
+    def test_ratio_meals_roast_raw_meat_one_receipt_per_serving(self):
+        self.o["capabilities"] += ["eat","hunger","heal"]
+        self.o["foods"] = [dict(prefab="froglegs", hunger_delta=12.5, health_delta=1, sanity_delta=-10)]
+        self.b.update(hunger=55,health=50)
+        self.bag.update(froglegs=2)
+        for metric in ("hunger_ratio","health_ratio"):
+            c=CompanionTasks()
+            plan=dict(goal="自主生存",tasks=[dict(id="dusk11_meal",priority=1,title="吃饭",
+                       target=dict(type=metric,at_least=.75))])
+            c.adopt(validate_plan(plan,self.f.row),self.o)
+            task,op,args=c.next_action(self.o)
+            self.assertEqual((op,args["prefab"],args["roast_nearby"],args["total_count"]),("eat","froglegs",True,1))
+            self.assertEqual(c.next_action(self.o)[2],args)
+            c.note_action(task,op,args)
+            c.on_result(task["id"],dict(status="completed",reason="food_eaten",
+                        data=dict(task_key=args["task_key"],count=1)),self.o)
+            self.assertNotEqual(c.next_action(self.o)[2]["task_key"],args["task_key"])
+
+    def test_duo_local_meals_reserve_each_pot_and_expand_on_backlog(self):
+        from copy import deepcopy
+        from team_capabilities.runtime.buddy_config import restricted_actions_for
+        self.b["position"]=dict(x=0,z=0)
+        self.bag.update(berries=6,monstermeat=2)
+        self.o["camp_work"]=dict(available=True,fixtures=[],
+            meals=[dict(product="meatballs",ingredients=["berries"]*3+["monstermeat"])])
+        def add_pot(o,n):
+            bid=f"building:{n}"
+            o["places"]["buildings"].append(dict(id=bid,status="observed",prefab="cookpot",x=2,z=n-93,arrived=True))
+            o["camp_work"]["fixtures"].append(dict(building_id=bid,prefab="cookpot",phase="closed",items=[],contents_known=True))
+        add_pot(self.o,93)
+        peer=deepcopy(self.f.row)
+        p=peer["observation"]
+        p.update(buddy_id="buddy2",host_manager=False)
+        p["buddy"].update(prefab="wilson",guid=999)
+        self.f.rows["buddy2"]=peer
+        self.cfg=for_roster(DEFAULT_CONFIG,self.f.rows)
+        self.assertFalse({"deposit","withdraw","attack"} & restricted_actions_for("buddy1",self.cfg))
+        self.plan()
+        self.assertEqual(self.camp.orders["buddy2"][1]["building_id"],"building:93")
+        self.assertNotEqual(self.camp.orders.get("buddy1",(None,{}))[1].get("type"),"cook_meal")
+        self.o["recipes"]["cookpot"].update(ready=True,reason="")
+        self.bag.update(charcoal=6,cutstone=3)
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"cookpot")
+        self.bag.update(charcoal=10,cutstone=5)
+        self.o["structures"]=[dict(prefab="cookpot",x=2,z=0)]
+        expansion=self.plan()
+        self.assertEqual(expansion["prefab"],"cookpot")
+        self.assertGreater((expansion["x"]-2)**2+expansion["z"]**2,expansion["radius"]**2)
+        self.assertEqual(self.action()[0],"place")
+        add_pot(self.o,94)
+        add_pot(p,94)
+        self.assertEqual(self.plan()["building_id"],"building:94")
+        self.assertEqual(self.camp.orders["buddy2"][1]["building_id"],"building:93")
+        self.assertEqual(self.action()[0],"cook_load")
+        self.bag.update(monstermeat=0)
+        self.assertNotEqual((self.plan() or {}).get("type"),"cook_meal")
+
+    def test_duo_retains_host_charcoal_and_first_pot(self):
+        from copy import deepcopy
+        peer = deepcopy(self.f.row)
+        p = peer["observation"]
+        p.update(buddy_id="buddy2",host_manager=False)
+        p["buddy"].update(prefab="wilson",guid=999,position=dict(x=0,z=0),
+                          inventory=dict(twigs=40,cutgrass=34,torch=1))
+        self.f.rows["buddy2"] = peer
+        self.cfg = for_roster(DEFAULT_CONFIG,self.f.rows)
+        self.tree()
+        self.bag.update(twigs=2,cutstone=3,charcoal=1)
+        self.assertEqual(self.plan()["type"],"ignite_tree")
+        self.assertEqual(self.action(),("ignite_tree",dict(tree_guid=150)))
+        self.b.update(position=dict(x=0,z=0))
+        p["capabilities"] += ["give_buddy"]
+        p["buddy"].update(position=dict(x=1,z=1))
+        self.assertIsNone(self.plan(now=110))
+        self.assertEqual(self.camp.board("buddy2",peer)["tasks"][0]["target"],
+                         dict(type="give_buddy",target_buddy_id="buddy1",prefab="twigs",count=6))
+        self.bag.update(charcoal=6,twigs=8)
+        self.o["recipes"]["cookpot"]["ready"]=True
+        self.assertEqual(self.plan(now=150)["recipe_id"],"cookpot")
+        self.assertEqual(self.action()[0],"place")
+        peer["current_task_board"]=dict(tasks=[dict(id="peer_pot",status="ready",
+            target=dict(type="structure",prefab="cookpot"))])
+        self.assertIsNone(self.plan(now=160))
+
     def test_tool_break_with_twelve_stacks_then_stone_while_model_pending(self):
         self.bag.update(axe=1,nitre=4,monstermeat=1,trap=1,goldnugget=1,abigail_flower=1,shovel=1)
         self.assertEqual(len(self.bag),12)
@@ -142,6 +226,489 @@ class SoloKitchen(unittest.TestCase):
         self.assertFalse(actor.hungry)
         self.b.update(hunger=60)
         self.assertTrue(actor.patch(self.f.row,240,manager=True))
+
+    def torch_trip(self, day=1):
+        self.tree()
+        self.o["places"]["buildings"] = []
+        self.o["world"].update(day=day, phase="night", seconds_until_next_phase=45)
+        self.o["equipment"][0].update(usable=True, equipped=True, fuel_percent=1)
+        self.b.update(health=120, health_max=150, hunger=110, hunger_max=150, sanity=110, sanity_max=150)
+
+    def test_torch_trip_before_lab_and_next_day_return(self):
+        self.torch_trip()
+        self.assertEqual(self.plan(), dict(type="ignite_tree", tree_guid=150))
+        self.assertEqual(self.action(), ("ignite_tree", {"tree_guid":150}))
+        self.camp.accepted("buddy1", self.f.row, self.board["tasks"][0], 100)
+        self.o["camp_work"]["trees"][0]["status"] = "burning"
+        self.assertIsNone(self.plan(busy={"buddy1"}, now=101))
+        self.b["position"]["x"] = 125
+        self.o["camp_work"]["trees"] = []
+        self.o["world"].update(day=2, phase="day", seconds_until_next_phase=235)
+        self.assertEqual(self.plan(now=260), dict(type="move_to", x=75, z=0, arrival_radius=3))
+        self.b["position"]["x"] = 75
+        self.o["camp_work"]["trees"] = [dict(guid=150,status="burnt",x=81,z=0,distance=6,prefab="evergreen")]
+        self.o["work_targets"] = [dict(guid=150,work="CHOP",prefab="evergreen",products=["charcoal"],distance=6)]
+        self.assertEqual(self.plan(now=271)["source_prefabs"], ["evergreen"])
+        self.o["camp_work"]["trees"] = []
+        self.o["work_targets"] = []
+        self.bag["charcoal"] = 1
+        self.plan(now=280)
+        self.assertFalse(self.camp.projects.shift.overnight)
+
+    def test_even_late_autumn_torch_trip_without_axe(self):
+        self.torch_trip(13)
+        self.bag.pop("axe")
+        self.o["equipment"].pop()
+        self.assertEqual(self.plan()["tree_guid"], 150)
+        self.camp.accepted("buddy1", self.f.row, self.board["tasks"][0], 100)
+        self.o["camp_work"]["trees"][0]["status"] = "burnt"
+        self.o["world"].update(day=14, phase="day", seconds_until_next_phase=235)
+        self.assertEqual(self.plan(now=200)["recipe_id"], "axe")
+
+    def test_torch_trip_rechecks_and_respects_limits(self):
+        self.torch_trip(6)
+        torch = self.o["equipment"][0]
+        self.assertEqual(self.plan()["tree_guid"], 150)
+        torch.update(fuel_percent=.4)
+        self.assertIsNone(self.camp.board("buddy1", self.f.row))
+        self.assertIsNone(self.plan())
+        torch.update(fuel_percent=1, equipped=False)
+        self.assertIsNone(self.plan())
+        torch.update(equipped=True)
+        self.o["world"]["israining"] = True
+        self.assertIsNone(self.plan())
+        self.o["world"]["israining"] = False
+        self.o["camp_work"]["trees"][0]["status"] = "unsafe"
+        self.assertIsNone(self.plan())
+        self.o["camp_work"]["trees"][0]["status"] = "ignitable"
+        self.assertIsNone(self.plan(["ignite_tree"]))
+        self.cfg["controlled_charcoal"] = False
+        self.assertIsNone(self.plan())
+        self.cfg["controlled_charcoal"] = True
+        self.bag["charcoal"] = 6
+        self.assertIsNone(self.plan())
+        del self.bag["charcoal"]
+        self.o["places"]["buildings"].append(dict(id="building:12",prefab="cookpot",status="observed",x=1,z=2))
+        self.assertIsNone(self.plan())
+
+    def test_autumn_woodland_one_light_then_harvest_spread(self):
+        self.torch_trip(7)
+        trees = self.o["camp_work"]["trees"]
+        trees.append(dict(trees[0], guid=151, x=83, distance=8))
+        self.assertEqual(self.plan()["tree_guid"], 150)
+        self.assertEqual(self.action(), ("ignite_tree", {"tree_guid":150}))
+        self.camp.accepted("buddy1", self.f.row, self.board["tasks"][0], 100)
+        trees[0]["status"] = "burning"
+        self.assertIsNone(self.plan(now=145))
+        self.o["world"].update(day=8, phase="day", seconds_until_next_phase=230)
+        for tree in trees:
+            tree["status"] = "burnt"
+        self.o["work_targets"] = [dict(t, work="CHOP", products=["charcoal"]) for t in trees]
+        self.assertEqual(self.plan(now=200)["prefab"], "charcoal")
+        self.bag["charcoal"] = 1
+        trees.pop(0)
+        self.o["work_targets"].pop(0)
+        self.assertEqual(self.plan(now=210)["count"], 2)
+
+    def test_overnight_reserves_last_charcoal_and_forgets_world(self):
+        self.torch_trip(8)
+        self.bag["charcoal"] = 5
+        self.assertEqual(self.plan()["tree_guid"], 150)
+        task = self.board["tasks"][0]
+        self.camp.accepted("buddy1", self.f.row, task, 100)
+        self.f.row["current_task_board"] = dict(tasks=[dict(task, status="done")])
+        self.o["camp_work"]["trees"][0]["guid"] = 151
+        self.o["world"]["seconds_until_next_phase"] = 24
+        self.assertIsNone(self.plan(now=151))
+        shift = self.camp.projects.shift
+        self.assertTrue(shift.overnight[150]["confirmed"])
+        shift.observe("other-world", {}, 152)
+        self.assertFalse(shift.overnight)
+
+    def test_failed_charcoal_return_releases_route(self):
+        self.torch_trip(3)
+        self.assertEqual(self.plan()["tree_guid"], 150)
+        self.camp.accepted("buddy1", self.f.row, self.board["tasks"][0], 100)
+        self.o["camp_work"]["trees"][0]["status"] = "burning"
+        self.plan(now=102)
+        self.o["camp_work"]["trees"] = []
+        self.b["position"]["x"] = 120
+        self.o["world"].update(day=4, phase="day", seconds_until_next_phase=230)
+        self.assertEqual(self.plan(now=220)["type"], "move_to")
+        self.f.row["current_task_board"] = dict(tasks=[dict(self.board["tasks"][0], status="failed")])
+        self.assertNotEqual((self.plan(now=225) or {}).get("type"), "move_to")
+        self.assertFalse(self.camp.projects.shift.overnight)
+
+    def test_unconfirmed_torch_trip_does_not_send_host_back(self):
+        self.torch_trip()
+        self.assertEqual(self.plan()["tree_guid"], 150)
+        self.camp.accepted("buddy1", self.f.row, self.board["tasks"][0], 100)
+        self.b["position"]["x"] = 125
+        self.o["camp_work"]["trees"] = []
+        self.o["world"].update(day=2, phase="day", seconds_until_next_phase=235)
+        self.assertNotEqual((self.plan(now=190) or {}).get("type"), "move_to")
+        self.assertFalse(self.camp.projects.shift.overnight)
+
+    def test_night_batch_uses_own_receipts_not_spread(self):
+        self.torch_trip()
+        self.bag["charcoal"] = 4
+        trees = self.o["camp_work"]["trees"]
+        trees.append(dict(trees[0], guid=151, x=69))
+        self.assertEqual(self.plan()["tree_guid"], 150)
+        self.camp.accepted("buddy1", self.f.row, self.board["tasks"][0], 100)
+        self.assertIsNone(self.plan(now=101))  # no receipt yet
+        trees[0]["status"] = "burning"
+        trees.append(dict(trees[0], guid=152, status="burnt", x=84, distance=9))
+        self.o["work_targets"] = [dict(trees[-1],work="CHOP",products=["charcoal"])]
+        hazards = [dict(kind="fire", guid=150, x=81, z=0, radius=4)]
+        self.o["perception"] = dict(hazards=hazards)
+        self.assertEqual(self.plan(now=104)["tree_guid"], 151)
+        self.assertEqual(self.action(), ("ignite_tree", {"tree_guid":151}))
+        self.assertEqual(len(self.o["perception"]["hazards"]), 1)
+        self.camp.accepted("buddy1", self.f.row, self.board["tasks"][0], 104)
+        trees[0]["status"] = trees[1]["status"] = "burnt"
+        hazards.clear()
+        trees.append(dict(trees[0], guid=153, status="ignitable", x=75, z=7, distance=7))
+        self.assertIsNone(self.plan(now=109))
+        self.assertEqual(set(self.camp.projects.shift.overnight), {150,151})
+        self.assertEqual(self.bag["charcoal"], 4)
+
+    def test_ignite_batch_checks_retreat_route_and_enemy(self):
+        self.torch_trip()
+        trees = self.o["camp_work"]["trees"]
+        self.assertEqual(self.plan()["tree_guid"], 150)
+        self.camp.accepted("buddy1", self.f.row, self.board["tasks"][0], 100)
+        trees[0]["status"] = "burning"
+        trees.append(dict(trees[0], guid=151, status="ignitable", x=69))
+        self.b["position"]["x"] = 76
+        trees[1]["distance"] = 7
+        self.assertIsNone(self.plan(now=103))
+        self.b["position"]["x"] = 75
+        trees[1]["distance"] = 6
+        hazards = [dict(kind="fire",guid=150,x=81,z=0,radius=4)]
+        self.o["perception"] = dict(hazards=hazards)
+        self.assertEqual(self.plan(now=105)["tree_guid"], 151)
+        hazards.append(dict(kind="hostile",prefab="hound",x=73,z=0,radius=8))
+        self.assertIsNone(self.camp.board("buddy1", self.f.row))
+        self.assertIsNone(self.plan(now=106))
+        hazards.pop()
+        trees[1].update(x=79,z=8,distance=8.94)  # path skirts too close to the first fire
+        self.assertIsNone(self.plan(now=107))
+
+    def test_night_batch_six_targets_then_stop(self):
+        self.torch_trip()
+        trees = self.o["camp_work"]["trees"]
+        for i in range(6):
+            trees[0].update(guid=150+i, x=81+i*16)
+            self.b["position"]["x"] = 75+i*16
+            self.assertEqual(self.plan(now=100+i*5)["tree_guid"], 150+i)
+            task = self.board["tasks"][0]
+            self.camp.accepted("buddy1", self.f.row, task, 100+i*5)
+            self.f.row["current_task_board"] = dict(tasks=[dict(task,status="done")])
+        trees[0].update(guid=170, x=177)
+        self.b["position"]["x"] = 171
+        self.assertIsNone(self.plan(now=130))
+        self.assertEqual(len(self.camp.projects.shift.overnight), 6)
+        self.o["world"].update(day=2, phase="day", seconds_until_next_phase=220)
+        self.b["position"]["x"] = 181
+        trees.clear()
+        self.assertEqual(self.plan(now=200)["x"],155)
+        self.b["position"]["x"] = 157.4
+        trees.extend(dict(guid=g,x=x,z=0,status="burnt",prefab="evergreen",distance=abs(157.4-x))
+                     for g,x in ((155,161),(154,145)))
+        self.assertEqual(self.plan(now=201)["x"],139)
+        self.b["position"]["x"] = 159
+        self.assertEqual(self.plan(now=202)["x"],139)
+
+    def test_missing_ignition_receipt_does_not_lock_next_site(self):
+        self.torch_trip()
+        self.assertEqual(self.plan()["tree_guid"], 150)
+        self.camp.accepted("buddy1", self.f.row, self.board["tasks"][0], 100)
+        self.o["camp_work"]["trees"][0].update(guid=151, x=69)
+        self.assertIsNone(self.plan(now=102))
+        self.assertEqual(self.plan(now=111)["tree_guid"],151)
+        self.assertFalse(self.camp.projects.shift.overnight)
+
+    def test_day8_outdoor_dusk_trap_survives_model_gate_and_local_dispatch(self):
+        from team_capabilities.planning.buddy_advisor_bridge import validate_plan_firewall
+        self.b.update(hunger=48, health=150, sanity=200)
+        self.o["world"].update(day=8, phase="dusk", seconds_until_next_phase=55)
+        self.o["capabilities"].append("deploy_structure_item")
+        self.bag["trap"]=1
+        self.o["camp_work"]=dict(rabbit_holes=[dict(guid=51,x=85,z=0)])
+        target=self.plan()
+        self.assertEqual(target,dict(type="deploy_structure_item",prefab="trap",x=85,z=0))
+        validate_plan_firewall(self.board,self.f.row,slot="buddy1")
+        self.assertEqual(self.action()[0],"deploy_structure_item")
+        with self.assertRaises(ValueError):
+            validate_plan_firewall(dict(tasks=[dict(target=dict(target,x=83))]),self.f.row)
+        self.b.update(hunger=18)
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"trap")
+        self.b.update(hunger=48)
+        self.o["world"]["seconds_until_next_phase"]=7
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"trap")
+        self.o["world"].update(phase="day", seconds_until_next_phase=44)
+        self.assertEqual(self.plan(),target)
+
+    def test_existing_trap_picks_nearest_clear_hole_before_mining(self):
+        self.o["capabilities"].append("deploy_structure_item")
+        self.bag["trap"]=1
+        self.o["camp_work"]=dict(rabbit_holes=[dict(guid=51,x=81,z=0),dict(guid=52,x=78,z=0)])
+        self.assertEqual(self.plan(),dict(type="deploy_structure_item",prefab="trap",x=78,z=0))
+        op,args=self.action()
+        self.assertEqual((op,args["prefab"],args["x"]),("deploy_structure_item","trap",78))
+        self.o["camp_work"]["rabbit_holes"][1]["occupied"]=True
+        self.assertEqual(self.plan()["x"],81)
+        self.o["camp_work"]["rabbit_holes"][0]["collapsed"]=True
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"trap")
+
+    def test_no_trap_when_blocked_unsafe_or_out_of_season(self):
+        self.o["capabilities"].append("deploy_structure_item")
+        self.bag["trap"]=1
+        self.o["camp_work"]=dict(rabbit_holes=[dict(guid=51,x=81,z=0)])
+        self.assertNotEqual((self.plan(["deploy_structure_item"]) or {}).get("prefab"),"trap")
+        self.o["world"]["season"]="spring"
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"trap")
+        self.o["world"]["season"]="autumn"
+        self.o["perception"]=dict(hazards=[dict(kind="hostile",x=79,z=0)])
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"trap")
+
+    def test_stow_wood_armor_only_when_pack_can_use_slot(self):
+        self.o["capabilities"].append("unequip")
+        gear=dict(guid=101,prefab="armorwood",equipped=True,usable=True,slot="body",can_unequip=True)
+        self.o["equipment"].append(gear)
+        self.assertNotEqual((self.plan() or {}).get("type"),"unequip")
+        self.o["recipes"]["backpack"]=recipe("backpack",dict(cutgrass=4,twigs=4),ready=True)
+        self.assertEqual(self.plan(),dict(type="unequip",prefab="armorwood"))
+        self.assertEqual(self.action(),("unequip",dict(item_guid=101)))
+        gear["can_unequip"]=False
+        self.assertNotIn((self.plan() or {}).get("prefab"),("armorwood","backpack"))
+        gear["equipped"]=False
+        self.assertEqual(self.plan()["recipe_id"],"backpack")
+        self.assertEqual(self.action(),("craft",dict(recipe_id="backpack")))
+        self.o["equipment"].append(dict(guid=103,prefab="backpack",slot="body",equipped=True,usable=True))
+        self.assertNotIn((self.plan() or {}).get("prefab"),("armorwood","backpack"))
+
+    def test_helmet_available_alongside_pack(self):
+        self.o["equipment"].append(dict(guid=103,prefab="backpack",slot="body",equipped=True,usable=True))
+        self.bag.update(pigskin=1,rope=1)
+        self.o["recipes"]["footballhat"]=recipe("footballhat",dict(pigskin=1,rope=1),ready=True)
+        self.assertEqual(self.plan()["recipe_id"],"footballhat")
+        self.assertEqual(self.action(),("craft",dict(recipe_id="footballhat")))
+        self.o["equipment"].append(dict(guid=104,prefab="winterhat",slot="head",equipped=True,usable=True))
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"footballhat")
+
+    def test_day_eight_resume_charcoal_after_food_then_place_before_trap(self):
+        self.bag.update(twigs=8,cutstone=3)
+        self.b.update(hunger=61,free_slots=1)
+        self.o["world"]["day"]=8
+        coal=dict(guid=150,product="charcoal",prefab="charcoal",distance=1,x=76,z=0,kind="pickup",can_take=True)
+        self.o["nearby"]=[coal]
+        self.assertIsNone(self.plan(busy={"buddy1"}))
+        self.o["nearby"]=[]
+        self.b.update(position=dict(x=40,z=0),hunger=83)
+        route=self.plan(now=117)
+        self.assertEqual(route,dict(type="move_to",x=75,z=0,arrival_radius=3))
+        self.b["position"]["x"]=75
+        self.f.row["current_task_board"]=dict(tasks=[dict(id="return",status="done",target=route)])
+        self.o["nearby"]=[dict(coal,guid=151)]
+        self.o["world"]["seconds_until_next_phase"]=38
+        self.assertEqual(self.plan(now=133)["pickup_guid"],151)
+        self.assertEqual(self.action(),("collect",dict(target_guid=151)))
+        self.o["world"]["seconds_until_next_phase"]=140
+        self.o["nearby"]=[]
+        self.bag.update(charcoal=6,trap=1)
+        self.o["capabilities"].append("deploy_structure_item")
+        self.o["camp_work"]=dict(rabbit_holes=[dict(guid=51,x=78,z=0)])
+        self.assertEqual(self.plan(now=145)["x"],0)
+        self.b["position"]["x"]=0
+        self.o["recipes"]["cookpot"].update(ready=True,reason="")
+        self.assertEqual(self.plan(now=167)["prefab"],"cookpot")
+        self.assertEqual(self.action()[0],"place")
+
+    def test_charcoal_return_does_not_loop(self):
+        self.o["nearby"]=[dict(guid=34,product="charcoal",prefab="charcoal",distance=1,
+                               x=76,z=0,kind="pickup",can_take=True)]
+        self.plan(busy={"buddy1"})
+        shift=self.camp.projects.shift
+        self.assertIsNotNone(shift.charcoal_site)
+        self.o["nearby"]=[]
+        self.b["position"]["x"]=40
+        route=self.plan(now=110)
+        self.assertEqual(route["x"],75)
+        self.f.row["current_task_board"]=dict(tasks=[dict(id="return",status="failed",target=route)])
+        self.assertNotEqual(self.plan(now=120),route)
+        self.assertIsNone(shift.charcoal_site)
+        self.assertNotEqual(self.plan(now=130),route)
+
+    def test_discard_failed_pickup_only_and_use_fresh_target(self):
+        drop=dict(guid=20,product="charcoal",prefab="charcoal",distance=1,x=76,z=0,kind="pickup",can_take=True)
+        self.o["nearby"]=[drop,dict(drop,guid=21,distance=2,x=77)]
+        self.assertEqual(self.plan()["pickup_guid"],20)
+        self.f.row["current_task_board"]=dict(tasks=[dict(self.board["tasks"][0],status="failed")])
+        self.assertEqual(self.plan(now=104)["pickup_guid"],21)
+        self.assertEqual(self.action(),("collect",{"target_guid":21}))
+        shift=self.camp.projects.shift
+        self.assertIsNotNone(shift.charcoal_site)
+        shift.observe("new",{},105)
+        self.assertIsNone(shift.charcoal_site)
+
+    def test_charcoal_search_hands_off_to_local_ignition_only(self):
+        self.day_eight()
+        self.o["nearby"]=[]
+        self.assertEqual(self.plan()["prefab"],"charcoal")
+        job=dict(self.board["tasks"][0],status="blocked",blocked_reason="ignitable_tree_found")
+        self.camp.accepted("buddy1",self.f.row,job,100)
+        self.f.row["current_task_board"]=dict(tasks=[job])
+        self.b["position"]["x"]=75
+        self.o["camp_work"]["trees"]=[dict(guid=300,x=81,z=0,distance=6,prefab="evergreen",status="ignitable")]
+        self.assertEqual(self.plan(now=131),dict(type="ignite_tree",tree_guid=300))
+        self.assertEqual(self.board["cancel_task_ids"],[job["id"]])
+        self.assertEqual(self.action(),("ignite_tree",{"tree_guid":300}))
+        self.f.row["interaction"]["instruction"]="stay"
+        self.assertIsNone(self.plan(now=132))
+        self.f.row["interaction"].pop("instruction")
+        job["id"]="manual"
+        self.assertIsNone(self.plan(now=133))
+
+    def test_recipe_scan_gap_keeps_goal_but_cannot_place(self):
+        from team_capabilities.camp.solo_kitchen import pot_reminder, stage
+        self.o["recipes"].pop("cookpot")
+        self.b["position"]["x"]=0
+        self.bag.update(charcoal=6,cutstone=3)
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"cookpot")
+        self.assertEqual(stage(self.f.row),"build")
+        self.assertIn("建议",pot_reminder(self.f.row))
+        self.o["places"]["buildings"].append(dict(id="building:23",status="observed",prefab="cookpot",x=1,z=1))
+        self.assertEqual(stage(self.f.row),"meals")
+        self.assertIsNone(pot_reminder(self.f.row))
+
+    def day_eight(self):
+        self.tree()
+        self.bag.clear()
+        self.bag.update(log=4,twigs=8,axe=1,abigail_flower=1,shovel=1,spear=1,armorwood=1,
+                        trap=1,torch=2,flint=2,cutgrass=5,seeds=1,cutstone=3,rocks=2,goldnugget=1)
+        self.b.update(hunger=95,free_slots=1,position=dict(x=0,z=0))
+        self.o["world"].update(day=8,remaining_days_in_season=13)
+        self.o["capabilities"] += ["drop_item","unequip"]
+        self.o["camp_work"]["trees"]=[]
+        self.o["nearby"]=[dict(guid=540,x=1,z=1,distance=1.4,kind="pickup",
+                               product="backpack",prefab="backpack",can_take=True)]
+        self.o["perception"].update(cell_size=4,tile_ids={"ROCKY":301,"FOREST":307},
+            cells=[dict(gx=i,gz=0,land=True,room_type="BGForest" if i>0 else "START",
+                        tile=307 if i>0 else 301) for i in (-1,0,1)],
+            points=[dict(id=str(i),x=i*4,z=0) for i in (-1,1)])
+
+    def test_recover_ground_pack_then_depart_for_charcoal_with_last_gold(self):
+        self.day_eight()
+        self.assertEqual(self.plan()["pickup_guid"],540)
+        self.assertEqual(self.action(),("collect",dict(target_guid=540)))
+        self.o["nearby"]=[]
+        self.bag["backpack"]=1
+        pack=dict(guid=540,prefab="backpack",slot="body",usable=True,equipped=False)
+        self.o["equipment"].append(pack)
+        self.assertEqual(self.plan(now=101),dict(type="equip",prefab="backpack"))
+        self.assertEqual(self.action(),("equip",dict(item_guid=540)))
+        pack["equipped"]=True
+        self.assertEqual(self.plan(now=102)["prefab"],"charcoal")
+        op,args=self.action()
+        self.assertEqual((op,args["products"],args["x"]),("search",["charcoal"],4))
+        self.o["camp_work"]["trees"]=[dict(guid=42,x=6,z=0,distance=6,prefab="evergreen",status="ignitable")]
+        self.assertEqual(self.plan(now=103)["type"],"explore")
+        self.assertEqual(self.action()[1]["products"],[])
+
+    def test_backpack_craft_rechecks_armor_before_spending_materials(self):
+        self.day_eight()
+        self.o["nearby"] = []
+        self.bag.update(twigs=15, cutgrass=20, cutstone=1)
+        self.o["recipes"]["backpack"] = recipe("backpack", dict(cutgrass=4, twigs=4), ready=True)
+        self.assertEqual(self.plan()["recipe_id"], "backpack")
+        armor = dict(guid=101, prefab="armorwood", equipped=True, usable=True, slot="body", can_unequip=True)
+        self.o["equipment"].append(armor)
+        for host in (True, False):
+            self.o["host_manager"] = host
+            armor["equipped"] = True
+            c = CompanionTasks()
+            c.adopt(validate_plan(self.board, self.f.row), self.o)
+            task, op, args = c.next_action(self.o)
+            self.assertEqual((op, args), ("unequip", dict(item_guid=101)))
+            c.note_action(task, op, args)
+            self.assertNotEqual(c.next_action(self.o)[1], "craft")
+            armor["equipped"] = False
+            self.assertEqual(c.next_action(self.o)[1:], ("craft", dict(recipe_id="backpack")))
+
+    def test_backpack_craft_does_not_strip_armor_in_danger_or_when_full(self):
+        self.day_eight()
+        self.o["nearby"] = []
+        self.bag.update(twigs=15, cutgrass=20, cutstone=1)
+        self.o["recipes"]["backpack"] = recipe("backpack", dict(cutgrass=4, twigs=4), ready=True)
+        self.assertEqual(self.plan()["recipe_id"], "backpack")
+        armor = dict(guid=101, prefab="armorwood", equipped=True, usable=True, slot="body", can_unequip=False)
+        self.o["equipment"].append(armor)
+        for can_stow in (False, True):
+            armor["can_unequip"] = can_stow
+            self.o["enemies"] = [dict(prefab="hound", distance=2)] if can_stow else []
+            c = CompanionTasks()
+            c.adopt(validate_plan(self.board, self.f.row), self.o)
+            self.assertEqual(c.next_action(self.o)[1:], ("needs_replan", dict(reason="body_slot_occupied")))
+
+    def test_backpack_craft_timeout_recovers_without_second_craft(self):
+        self.day_eight()
+        drop=self.o["nearby"].pop()
+        self.bag.update(twigs=15,cutgrass=20,cutstone=1)
+        self.o["recipes"]["backpack"]=recipe("backpack",dict(cutgrass=4,twigs=4),ready=True)
+        self.assertEqual(self.plan()["recipe_id"],"backpack")
+        c=CompanionTasks()
+        c.adopt(validate_plan(self.board,self.f.row),self.o)
+        task,op,args=c.next_action(self.o)
+        self.assertEqual(op,"craft")
+        c.note_action(task,op,args)
+        armor=dict(guid=101,prefab="armorwood",equipped=True,usable=True,slot="body",can_unequip=True)
+        self.o["equipment"].append(armor)
+        self.o["nearby"]=[drop]
+        self.assertTrue(c.on_result(task["id"],dict(status="failed",reason="action_timeout"),self.o))
+        self.assertEqual(c.next_action(self.o)[1:],("unequip",dict(item_guid=101)))
+        c.note_action(task,"unequip",dict(item_guid=101))
+        armor["equipped"]=False
+        self.assertEqual(c.next_action(self.o)[1:],("collect",dict(target_guid=540)))
+        self.bag["backpack"]=1
+        self.assertEqual(c.next_action(self.o)[1],"completed")
+
+    def test_charcoal_not_deferred_for_solo_and_no_duplicate_pack_advice(self):
+        from team_capabilities.camp.buddy_camp import _production,base_plan
+        self.day_eight()
+        self.plan()
+        row=self.f.row
+        hh=row["household"]
+        self.o["recipes"]["backpack"]=recipe("backpack",dict(cutgrass=4,twigs=4),ready=True)
+        advice,skip=_production(row,{},"buddy1",None,hh,[])
+        self.assertNotIn("cookpot",skip)
+        self.assertEqual(advice["可选一步"][0]["id"],"cookpot")
+        self.assertEqual(advice["可选一步"][0]["本人缺料"],{"charcoal":6})
+        home=base_plan(self.o,{},[],household=hh,skip=skip)
+        self.assertEqual(home["按序推进"][0]["项目"],"cookpot")
+        self.assertNotIn("backpack",[item["项目"] for item in home["按序推进"]])
+        self.o["host_manager"]=False
+        self.assertIn("cookpot",_production(row,{},"buddy1",None,hh,[])[1])
+
+    def test_no_gold_or_pack_drop_and_no_unsafe_recovery(self):
+        self.day_eight()
+        self.b.update(free_slots=0)
+        self.o["nearby"][0]["private"]=True
+        self.bag["backpack"]=1
+        step=self.plan() or {}
+        self.assertNotIn(step.get("prefab"),("goldnugget","backpack"))
+        self.bag.pop("backpack")
+        self.assertNotEqual((self.plan() or {}).get("pickup_guid"),540)
+        self.o["nearby"][0].update(private=False,can_take=False)
+        self.assertNotEqual((self.plan() or {}).get("pickup_guid"),540)
+        self.b.update(free_slots=1)
+        self.o["nearby"]=[]
+        self.cfg["controlled_charcoal"]=False
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"charcoal")
+        self.cfg["controlled_charcoal"]=True
+        self.b["hunger"]=30
+        self.assertNotEqual((self.plan() or {}).get("prefab"),"charcoal")
 
     def test_tool_then_isolated_tree_and_revalidate_before_lighting(self):
         self.bag["rocks"] = 9

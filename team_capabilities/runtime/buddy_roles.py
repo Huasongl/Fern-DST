@@ -21,7 +21,7 @@ from team_capabilities.runtime.buddy_config import (
 )
 
 HERE = PROJECT_ROOT
-STORE = Path(os.environ.get("DST_BUDDY_STATE") or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "DST-Xiaobai" / "role_state"))
+STORE = Path(os.environ.get("DST_BUDDY_STATE") or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team" / "role_state"))
 
 
 def read(path):

@@ -35,14 +35,14 @@ class Duty(unittest.TestCase):
         self.assertFalse(forage.local_work_in_progress(r,actor,6))
 
     def test_team_routing(self):
-        from team_capabilities.planning import model_backend as xiaobai
+        from team_capabilities.planning import model_backend
         from mcp_agent import external_backends as api
         original=api.ExternalAgentBackend
         self.addCleanup(setattr,api,'ExternalAgentBackend',original)
-        xiaobai.install_backend(api)
+        model_backend.install_backend(api)
         c=cfg.load_config(Path(__file__).resolve().parents[2]/'team_config.example.json')
         c['shared_codex_planner']=True
-        with tempfile.TemporaryDirectory() as td,patch.object(xiaobai,'load_config',return_value=c),patch('team_capabilities.runtime.buddy_roles.lease',return_value=None),patch.object(xiaobai,'line_of'):
+        with tempfile.TemporaryDirectory() as td,patch.object(model_backend,'load_config',return_value=c),patch('team_capabilities.runtime.buddy_roles.lease',return_value=None),patch.object(model_backend,'line_of'):
             backend=api.ExternalAgentBackend('codex',memory_root=Path(td))
             calls=[]
             def plan(ctx,spec,cancel,*,world_id,slot_role):
@@ -53,12 +53,25 @@ class Duty(unittest.TestCase):
             with patch.object(backend,'_plan_group',side_effect=plan):
                 run(list(self.rows))
                 run(['buddy2'])
-                self.assertEqual(len(calls),2)
-                self.assertEqual(calls[0][0],calls[1][0])
-                self.assertEqual(calls[0][1],tuple(self.rows))
+                self.assertEqual(len(calls),5)
+                self.assertCountEqual(calls[:4],[(f"companion_{k}",(k,)) for k in self.rows])
+                self.assertEqual(calls[-1],("companion_buddy2",("buddy2",)))
+                calls.clear()
                 c['shared_codex_planner']=False
                 run(['buddy1','buddy3'])
-                self.assertEqual({n for n,_ in calls[2:]},{'companion_buddy1','companion_buddy3'})
+                self.assertEqual({n for n,_ in calls},{'companion_buddy1','companion_buddy3'})
+                c["shared_codex_planner"]=True
+                self.rows={key:copy.deepcopy(self.rows[key]) for key in ("buddy1","buddy2")}
+                for key,prefab,guid in (("buddy1","wendy",51),("buddy2","wilson",52)):
+                    obs=self.rows[key]["observation"]
+                    obs.update(host_manager=key=="buddy1", owner=dict(guid=51))
+                    obs["buddy"].update(prefab=prefab,guid=guid)
+                calls.clear()
+                run(["buddy1","buddy2"])
+                self.assertCountEqual(calls,[("companion_buddy1",("buddy1",)),("companion_buddy2",("buddy2",))])
+                run(["buddy2"])
+                self.assertEqual(calls[-1],("companion_buddy2",("buddy2",)))
+                self.assertTrue(c["shared_codex_planner"])
 
     def test_passive_scan_and_threat(self):
         r=self.rows['buddy3'];e=dict(prefab='rabbit',hostile=False)

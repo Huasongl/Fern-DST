@@ -39,7 +39,7 @@
   现放开温蒂+阿比盖尔清场落单高脚鸟拿2大肉+鸟蛋并清出金矿，第3天起降级远寻胡萝卜、
   优先拾肉与浆果入锅，同时将家内满包放地改为优先使用原生 drop_item。
 
-  Test: unittest discover -s tests (388/388 OK, skipped=1); xiaobai.py --check
+  Test: unittest discover -s tests (388/388 OK, skipped=1); main.py --check
   ```
 - 纯微调/单行文档修改可只写首行，例如：
   - `fix(camp): 在规划提示中明示已建科技站坐标与编号`
@@ -61,7 +61,7 @@
 
 ```powershell
 $python = ".\venv\Scripts\python.exe"
-& $python -B xiaobai.py --check
+& $python -B main.py --check
 & $python -B -m unittest discover -s tests -q
 git diff --check
 ```

@@ -65,9 +65,11 @@ end)
 local function install_server(world)
     if not world.ismastersim or world.components.jev_companion_persistence then return end
     world:AddComponent("jev_companion_persistence")
+    local team=GetModConfigData("buddy_team") or "host_wicker_squad"
+    local auto=(GetModConfigData("buddy_start") or "auto")=="auto"
     local opts={
-        host_manager=GetModConfigData("buddy_team")=="host_squad" and GetModConfigData("buddy_start")=="auto",
-        host_wendy=GetModConfigData("buddy_team")=="host_wendy" and GetModConfigData("buddy_start")=="auto",
+        host_wicker=team=="host_wicker_squad" and auto,
+        host_wendy=(team=="host_wendy" or team=="host_duo") and auto,
         scan_radius=mod_number("scan_radius",20,10,25),
         action_delay_ms=mod_number("action_delay_ms",0,0,1000),
     }

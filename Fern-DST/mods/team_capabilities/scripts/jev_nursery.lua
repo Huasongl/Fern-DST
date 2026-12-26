@@ -1,5 +1,7 @@
 -- Exact local counts are independent of the short work-target and barren lists.
 local M={}
+local Space=require("jev_layout/space")
+local Rows=require("jev_layout/planting/rows")
 local crops={grass="grass",sapling="sapling",berrybush="berrybush",berrybush2="berrybush",berrybush_juicy="berrybush"}
 local roots={"dug_berrybush","dug_berrybush2","dug_berrybush_juicy","dug_sapling","dug_grass"}
 local function dist2(x,z,p) return (x-p.x)^2+(z-p.z)^2 end
@@ -25,29 +27,35 @@ function M.reachable(G,E,a,x,z)
     return true
 end
 
-local function spaced(x,z,occupied)
-    for _,p in ipairs(occupied) do
-        if dist2(x,z,p)<p.space*p.space then return false end
-    end
-    return true
-end
-
-local function site(G,E,a,home,occupied,items)
+local function site(G,E,a,home,entities,items)
+    local area=Space.read(G,E,home,entities)
     for _,name in ipairs(roots) do
         local item=items[name]
         if item then
-            for _,rad in ipairs({7,9.5,11.8}) do
-                for i=0,23 do
-                    local x=home.x+math.cos(i*math.pi/12)*rad
-                    local z=home.z+math.sin(i*math.pi/12)*rad
-                    if spaced(x,z,occupied) and M.reachable(G,E,a,x,z)
-                        and item.components.deployable:CanDeploy(G.Vector3(x,0,z)) then
-                        return {prefab=name,x=x,z=z}
-                    end
+            for _,p in ipairs(Rows.sites(area,name)) do
+                if M.reachable(G,E,a,p.x,p.z)
+                    and item.components.deployable:CanDeploy(G.Vector3(p.x,0,p.z)) then
+                    return {prefab=name,x=p.x,z=p.z}
                 end
             end
         end
     end
+end
+
+function M.camp_sites(G,E,a,name,cx,cz,radius)
+    local h=(a._jev_companion_places or {}).home
+    if not h or not crops[name:match("^dug_(.+)$")] or dist2(cx,cz,h)>144 then return end
+    -- Model-directed planting can use a generic home target. Explicit remote
+    -- planting and tree seeds keep their original native deployment.
+    return Rows.sites(Space.read(G,E,h),name,cx,cz,radius)
+end
+
+-- Recheck the actual spot after walking or another buddy placing something.
+function M.valid_site(G,E,a,name,x,z)
+    local h=(a._jev_companion_places or {}).home
+    local k=crops[name:match("^dug_(.+)$")]
+    if not h or not k or dist2(x,z,h)>144 or dist2(x,z,h)<49 then return false end
+    return Space.fit(Space.read(G,E,h),x,z,Space.kind(k))~=nil and M.reachable(G,E,a,x,z)
 end
 
 function M.scan(G,E,a,state,entities)
@@ -62,7 +70,7 @@ function M.scan(G,E,a,state,entities)
     end
     local data={full=full,plants=stock.plants,barren=stock.barren}
     if not full then return data end
-    local plants,barren,occupied={},{},{}
+    local plants,barren={},{}
     local best,rank
     for _,e in ipairs(entities) do
         local is_hearth=e.prefab=="campfire" or e.prefab=="firepit" or e.prefab=="coldfire" or e.prefab=="coldfirepit"
@@ -70,8 +78,6 @@ function M.scan(G,E,a,state,entities)
             local k=crops[e.prefab]
             if k or e:HasTag("structure") or e:HasTag("fire") or e.prefab=="campfire" or e.prefab=="firepit" then
                 local x,z=E.position(e)
-                local fire=e.prefab=="campfire" or e.prefab=="firepit" or e:HasTag("fire")
-                occupied[#occupied+1]={x=x,z=z,space=fire and 6.5 or k and 2.1 or 3}
                 local p=k and e.components and e.components.pickable
                 if p and p.transplanted and dist2(x,z,home)<=144 then
                     plants[k]=(plants[k] or 0)+1
@@ -111,7 +117,7 @@ function M.scan(G,E,a,state,entities)
                     return i:IsValid() and i.components.deployable and i.prefab and crops[i.prefab:match("^dug_(.+)$")]
                 end)
                 for _,i in ipairs(held) do items[i.prefab]=i end
-                stock.site=site(G,E,a,home,occupied,items)
+                stock.site=site(G,E,a,home,entities,items)
                 break
             end
         end

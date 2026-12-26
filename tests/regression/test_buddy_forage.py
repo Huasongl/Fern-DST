@@ -301,6 +301,45 @@ class Tests(unittest.TestCase):
         self.assertNotIn("unsafe_products",self.r)
         self.assertNotIn(task["id"],self.f.owned)
 
+    def test_routine_berry_timeout_releases_after_three_seconds(self):
+        task=self.blocked_patch("berries_juicy")
+        task.update(title="常驻拾取",blocked_reason="action_failed:action_timeout")
+        task["target"]["count"]=1
+        self.o["buddy"].update(hunger=99,inventory={"torch":1,"log":10,"twigs":8,"cutgrass":7})
+        self.assertIsNone(self.f.stalled_batch(self.r,1))
+        self.assertIsNone(self.f.stalled_batch(self.r,3))
+        self.assertTrue(self.step(4))
+        self.client.rpc.assert_awaited_once_with("delete_task",task_id=task["id"],buddy_id="buddy1",version="abc")
+        self.assertNotIn(task["id"],self.f.owned)
+        self.assertEqual(self.f.missed_pickup,("berries_juicy",24))
+        self.assertEqual(self.f.missed_food,("berries_juicy",14))
+        self.assertNotIn("unsafe_products",self.r)
+
+    def test_routine_can_leave_unreachable_juicy_drops(self):
+        task=self.blocked_patch("berries_juicy")
+        task.update(title="常驻拾取",blocked_reason="action_failed:berry_path_blocked")
+        task["target"]["count"]=3
+        self.assertIsNone(self.f.stalled_batch(self.r,1))
+        self.assertIs(self.f.stalled_batch(self.r,4),task)
+        task["target"].update(prefab="twigs",count=1)
+        self.assertIsNone(self.f.stalled_batch(self.r,8))
+        self.assertIsNone(self.f.stalled_batch(self.r,13))
+
+    def test_routine_timeout_only_releases_owned_single_pick(self):
+        task=self.blocked_patch("log")
+        task.update(title="常驻拾取",blocked_reason="action_failed:action_timeout")
+        task["target"]["count"]=3
+        for obj,change in ((task,{"blocked_reason":"missing_tool"}),(task["target"],{"count":4}),
+                           (task["target"],{"pickup_guid":42}),(self.r["interaction"],{"messages":["hello"]}),
+                           (self.o,{"action":{"status":"running"}}),(task,{"depends_on":["other"]})):
+            with patch.dict(obj,change):
+                self.assertIsNone(self.f.stalled_batch(self.r,1))
+                self.assertIsNone(self.f.stalled_batch(self.r,5))
+        self.assertIsNone(self.f.stalled_batch(self.r,6))
+        self.assertIs(self.f.stalled_batch(self.r,9),task)
+        self.f.owned.clear()
+        self.assertIsNone(self.f.stalled_batch(self.r,15))
+
     def test_blocked_batch_version_conflict_does_not_claim_success(self):
         task=self.blocked_patch()
         self.f.stalled_batch(self.r,1)

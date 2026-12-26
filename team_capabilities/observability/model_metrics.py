@@ -21,7 +21,7 @@ from typing import Any
 HERE = PROJECT_ROOT
 DEFAULT_RUNTIME = Path(
     os.environ.get("DST_BUDDY_HOME")
-    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "DST-Xiaobai")
+    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team")
 )
 DEFAULT_LOG = DEFAULT_RUNTIME / "decision_history" / "model_calls.jsonl"
 USAGE_KEYS = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens")

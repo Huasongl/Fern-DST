@@ -100,7 +100,7 @@ def main():
         routing_summary = " / ".join(
             f"{buddy_name(s, cfg)}({s}):{backend_for(s, cfg)['type']}" for s in buddy_slots(cfg)
         )
-        print(f"\n  小白  /  饥荒联机版    ·    可配置多 Agent 模式\n  当前分工：{routing_summary}\n")
+        print(f"\n  Fern-DST Team Capabilities  /  饥荒联机版    ·    可配置多 Agent 模式\n  当前分工：{routing_summary}\n")
         print("  1  文字陪玩      2  文字 + 语音朗读")
         print("  3  修改偏好      4  查看冒险记录")
         print("  5  连接检查      6  运行上游离线测试")
@@ -159,8 +159,3 @@ def main():
                 except Exception as exc:print("Observer unavailable",type(exc).__name__)
             companion_agent.main(backend_factory=backend_class(api), client_factory=session_client)
             return
-if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("已退出。")

@@ -57,6 +57,105 @@ E.clear_collect_path=function(a,t) return t.guid~=3 end
 E.collect=function(a,t) assert(t.guid==4);return true end
 assert(M.collect(E,actor,r,q,1) and q.product=="silk" and q.before==0)
 assert(not M.collect(E,actor,r,q,2) and #q.picked==2 and q.picked[2]==4)
+-- Juicy berries need a second vanilla action. A bush hit alone is never loot.
+local bush={guid=200,prefab="berrybush_juicy",product="berries_juicy",kind="pick",x=3,z=1}
+local fruit=function(id)
+    return {guid=id,prefab="berries_juicy",product="berries_juicy",kind="pickup",x=3,z=1,can_take=true,distance=2}
+end
+local count,drops,issued,clock
+local function fresh()
+    count,drops,issued,clock=0,{}, {},0
+    E.now=function() return clock end
+    E.count=function() return count end
+    E.juicy_drops=function() return drops end
+    E.clear_collect_path=function(a,t) return t.guid~=301 end
+    E.collect=function(a,t,success,failure)
+        issued[#issued+1]={guid=t.guid,ok=success,fail=failure}
+        return true
+    end
+    q={started=0,product=bush.product,before=0,args={target_guid=bush.guid}}
+    r.active=q
+    assert(M.start_collect(E,actor,q,bush))
+end
+local function tick(time)
+    clock=time
+    return M.progress_collect(E,actor,r,q,time)
+end
+fresh()
+assert(not tick(3))
+issued[1].ok()
+drops={fruit(301),fruit(302),fruit(303)}
+assert(not tick(3.1) and #issued==1)
+assert(not tick(3.5) and issued[2].guid==302)
+assert(not tick(3.7) and #issued==2)
+issued[2].fail()
+assert(not tick(3.9) and issued[3].guid==303)
+count=3
+assert(tick(4.2)=="completed")
+fresh()
+issued[1].ok()
+drops={fruit(311),fruit(312),fruit(313)}
+for j=1,3 do
+    assert(not tick(.5*j) and issued[j+1].guid==310+j)
+    count=count+1
+end
+assert(tick(2)=="completed")
+fresh()
+issued[1].ok()
+drops={fruit(301)}
+assert(select(2,tick(1.6))=="berry_path_blocked" and #issued==1)
+fresh()
+issued[1].ok()
+assert(select(2,tick(1.6))=="berry_drop_missing")
+fresh()
+issued[1].fail()
+assert(select(2,tick(1))=="berry_pick_failed")
+fresh()
+assert(select(2,tick(8.1))=="berry_pick_timeout")
+fresh()
+issued[1].ok()
+drops={fruit(302)}
+drops[1].can_take=false
+assert(select(2,tick(1.6))=="berry_inventory_full")
+fresh()
+issued[1].ok()
+drops={fruit(302)}
+r.escape=true
+assert(select(2,tick(1))=="berry_pickup_unsafe" and #issued==1)
+r.escape=nil
+fresh()
+issued[1].ok()
+drops={fruit(302)}
+assert(not tick(.6))
+assert(select(2,tick(3.2))=="berry_pickup_timeout")
+fresh()
+issued[1].ok()
+drops={fruit(302)}
+assert(not tick(.6))
+count=1
+drops={}
+assert(tick(1.7)=="completed")
+fresh()
+q.berry=nil
+assert(M.start_collect(E,actor,q,fruit(400)) and not q.berry)
+assert(select(2,tick(8.1))=="action_timeout")
+count=1
+assert(tick(8.2)=="completed")
+-- A bush can also be the second target in an ordinary pickup chain.
+fresh()
+q.berry=nil
+q.args={target_guid=5,follow_guids={200},main_product="twigs",goal_count=3}
+q.product="twigs";q.origin_x=2;q.origin_z=2
+E.collect_target=function() return bush end
+bush.can_take=true;bush.distance=2
+E.count=function(a,p) return p=="twigs" and 1 or count end
+assert(not tick(.5) and q.berry and q.product=="berries_juicy")
+issued[2].ok()
+drops={fruit(305)}
+assert(not tick(1) and issued[3].guid==305)
+count=3
+local outcome,why,data=tick(1.5)
+assert(outcome=="completed" and #data.picked==2 and data.picked[2]==200)
 -- Run the actual work dispatcher and poller with a simulated managed host.
 G.Ents={[21]=node}
 node.GUID=21;node.prefab="evergreen"

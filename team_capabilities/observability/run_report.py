@@ -22,7 +22,7 @@ from team_capabilities.runtime.buddy_config import VALID_SLOTS, backend_for, bud
 HERE = PROJECT_ROOT
 DEFAULT_RUNTIME = Path(
     os.environ.get("DST_BUDDY_HOME")
-    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "DST-Xiaobai")
+    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team")
 )
 
 # Known permanent place recipes in jev_companion_actions.lua. A successful

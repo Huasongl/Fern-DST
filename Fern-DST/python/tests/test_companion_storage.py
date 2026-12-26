@@ -180,6 +180,20 @@ class StorageBridgeTests(unittest.TestCase):
         self.seq += 1
         return self.bridge.exchange({"token": TOKEN, "session_id": "local", "sequence": self.seq, "state": self.data, "results": results or []})
     def action(self, op, args): return self.bridge.action(op, self.bridge.observe()["observation_id"], args)
+    def test_only_a_visible_sprung_rabbit_trap_can_be_checked(self):
+        obs = self.data["companion"]
+        obs["capabilities"].append("check_rabbit_trap")
+        trap = dict(guid=85, ready=False)
+        obs["camp_work"] = dict(rabbit_traps=[trap])
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("check_rabbit_trap", dict(target_guid=85))
+        trap["ready"] = True
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("check_rabbit_trap", dict(target_guid=86))
+        self.action("check_rabbit_trap", dict(target_guid=85))
+
     def test_mutating_actions_require_current_capabilities_guid_and_valid_quantity(self):
         args = {"task_key": "a", "prefab": "cutgrass", "total_count": 3, "container_guid": 300001}
         for bad in ({**args, "total_count": True}, {**args, "total_count": 101}, {**args, "container_guid": 999}, {**args, "owner_guid": 8}):

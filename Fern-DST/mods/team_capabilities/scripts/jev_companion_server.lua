@@ -1,10 +1,10 @@
 -- One authoritative actor/executor per actual RPC sender.
 local M={}
-local OPS={summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
+local OPS={check_rabbit_trap=true,summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
     recipes=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,search=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,visit_building=true,refuel=true,set_home=true,
     cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,
     use_inventory_item=true,ignite_ground_item=true,drop_item_stack=true,deploy_structure_item=true,give_entity=true,kite_to_landmark=true,sleep_in_tent=true}
-local NATIVE={equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,refuel=true,set_home=true,
+local NATIVE={check_rabbit_trap=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,refuel=true,set_home=true,
     cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,
     use_inventory_item=true,ignite_ground_item=true,drop_item_stack=true,deploy_structure_item=true,give_entity=true,kite_to_landmark=true,sleep_in_tent=true}
 local function finite(v) return type(v)=="number" and v==v and math.abs(v)<1e7 end
@@ -288,7 +288,7 @@ function M.new(env)
                 req.product=target.product;req.before=env.count(rec.buddy,target.product)
                 if a_args.follow_guids and a_args.main_product~=target.product then return false,"invalid_collect_batch" end
                 req.origin_x,req.origin_z=target.x,target.z
-                if env.collect(rec.buddy,target)==false then return false,"collect_rejected" end
+                if Continuous.start_collect(env,rec.buddy,req,target)==false then return false,"collect_rejected" end
             elseif NATIVE[req.op] then
                 if req.op=="use_inventory_item" then
                     if not valid_prefab(a_args.prefab) then return false,"invalid_prefab" end
@@ -302,6 +302,8 @@ function M.new(env)
                         return false,"invalid_drop_count"
                     end
                     if a_args.whole_stack~=true and a_args.count==nil then return false,"invalid_drop_count" end
+                elseif req.op=="check_rabbit_trap" then
+                    if not valid_guid(a_args.target_guid) then return false,"invalid_target_guid" end
                 elseif req.op=="deploy_structure_item" then
                     if not valid_prefab(a_args.prefab) then return false,"invalid_prefab" end
                     if not finite(a_args.x) or not finite(a_args.z) then return false,"invalid_coordinates" end
@@ -420,12 +422,9 @@ function M.new(env)
                         local status,reason,data=env.visit_progress(r.buddy,q)
                         if status then finish(r,status,reason,data) end
                     elseif q.op=="move" and env.arrived(r.buddy,q.x,q.z) then finish(r,"completed","arrived")
-                    elseif q.op=="collect" and env.count(r.buddy,q.product)>q.before then
-                        if not Continuous.collect(env,r.buddy,r,q,now) then
-                            finish(r,"completed","inventory_increased",q.picked and {picked=q.picked} or nil)
-                        end
-                    elseif q.op=="collect" and q.picked and now-q.started>=7.5 then
-                        finish(r,"completed","inventory_increased",{picked=q.picked})
+                    elseif q.op=="collect" then
+                        local status,reason,data=Continuous.progress_collect(env,r.buddy,r,q,now)
+                        if status then finish(r,status,reason,data) end
                     elseif NATIVE[q.op] then
                         local status,reason,data=env.progress(r.buddy,q,r)
                         local limit=q.op=="pond_fish" and 55 or q.op=="work" and q.args.continuous and 14
@@ -521,7 +520,7 @@ function M.new_team(env)
         if id=="buddy1" and name=="肥鱼" then return "wendy" end
         if id=="buddy2" and name=="小克" then return "wilson" end
         if id=="buddy3" and name=="阿吉" then return "winona" end
-        if id=="buddy4" and name=="米妮" then return "wathgrithr" end
+        if id=="buddy4" and (name=="小妮" or name=="米妮") then return "wathgrithr" end
     end
     local function create(owner,id,name,skin,explicit_char,host_manager)
         local character=role(id,name,explicit_char)
@@ -832,11 +831,11 @@ function M.new_team(env)
             if not slot then
                 local explicit_char=type(q.args)=="table" and q.args.character or nil
                 local hosted=type(q.args)=="table" and q.args.host_manager==true
-                local match=(id=="buddy2" and name=="小克" and explicit_char=="wilson")
+                local match=(id=="buddy2" and name=="小克" and explicit_char=="wickerbottom")
                     or (id=="buddy1" and name=="肥鱼" and explicit_char=="wendy")
                 if hosted and (not match or explicit_char~=player.prefab or owner.slots["self"]
                     or not env.is_host_manager or not env.is_host_manager(player)) then
-                    fail(player,q,owner,"manager_requires_wilson_host");return
+                    fail(player,q,owner,"manager_requires_matching_host");return
                 end
                 slot=create(owner,id,name,nil,explicit_char,hosted)
                 if id=="self" then owner.roster_version=owner.roster_version+1 end

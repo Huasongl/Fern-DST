@@ -4,8 +4,9 @@ local roles={
     {id="buddy1",name="肥鱼",prefab="wendy"},
     {id="buddy2",name="小克",prefab="wilson"},
     {id="buddy3",name="阿吉",prefab="winona"},
-    {id="buddy4",name="米妮",prefab="wathgrithr"},
+    {id="buddy4",name="小妮",prefab="wathgrithr"},
 }
+local librarian={id="buddy2",name="小克",prefab="wickerbottom"}
 local delays={8,20,30}
 local function busy(control)
     return control.enabled or control.mode=="autonomous" or control.revision~=0
@@ -14,12 +15,17 @@ end
 
 function M.new(options)
     local mode,goal=options.mode,options.goal
-    local hosted=options.team=="host_squad"
+    local wicker=options.team=="host_wicker_squad"
     local solo=options.team=="host_wendy"
-    local host_id=solo and "buddy1" or hosted and "buddy2" or nil
-    local size=(hosted or options.team=="squad") and 4 or options.team=="duo" and 2 or (solo or options.team=="feiyu") and 1 or 0
+    local pair=options.team=="host_duo"
+    local host_id=(solo or pair) and "buddy1" or wicker and "buddy2" or nil
+    local size=(wicker or options.team=="squad") and 4 or (pair or options.team=="duo") and 2 or (solo or options.team=="feiyu") and 1 or 0
     local expected={}
-    for i=1,size do expected[roles[i].id]=roles[i] end
+    local roster=roles
+    if wicker then
+        roster={roles[1],librarian,roles[3],roles[4]}
+    end
+    for i=1,size do expected[roster[i].id]=roster[i] end
     local flow={done=false}
     local attempts,total,next_wake=0,0,-math.huge
     local synced,deadline,pending,client_ref
@@ -67,7 +73,7 @@ function M.new(options)
         local conflict="伙伴名册或角色与预设不符，已保留当前队伍，请在面板确认。"
         for _,row in ipairs(client.roster) do
             local role=expected[row.id]
-            if not role or rows[row.id] or row.is_self or row.name~=role.name
+            if not role or rows[row.id] or row.is_self or (row.name~=role.name and not (row.id=="buddy4" and row.name=="米妮"))
                 or (row.dead and not (host_id and mode=="auto" and row.guid)) then
                 return stop(conflict)
             end
@@ -75,7 +81,7 @@ function M.new(options)
         end
         for id,c in pairs(client.children) do
             local role=expected[id]
-            if not role or c.team_name~=role.name then return stop(conflict) end
+            if not role or (c.team_name~=role.name and not (id=="buddy4" and c.team_name=="米妮")) then return stop(conflict) end
             if busy(c.control) or c.after_intent or (c.snapshot or {}).action then return stop() end
             for _,request in pairs(c.requests) do
                 if request.request.op~="state" then return stop() end
@@ -83,14 +89,14 @@ function M.new(options)
         end
         local missing
         for i=1,size do
-            local role=roles[i]
+            local role=roster[i]
             local id=role.id
             local row,c=rows[id],client.children[id]
             if row and row.bound and c and c.token then
                 local s=c.snapshot
                 if not c:ready() then return end
                 local a=s.buddy
-                if s.is_self or s.buddy_id~=id or s.buddy_name~=role.name or not a
+                if s.is_self or s.buddy_id~=id or s.buddy_name~=row.name or not a
                     or (a.dead and not (host_id and mode=="auto"))
                     or a.prefab~=role.prefab or not a.guid or a.guid~=row.guid
                     or ((s.owner and s.owner.guid==a.guid or false)~=(id==host_id))
@@ -133,20 +139,35 @@ function M.host(G,get,notice)
     if not net or net:IsDedicated() or not net:GetIsHosting() then return end
     local mode=get("buddy_start") or "auto"
     if mode=="off" then return end
-    local team=get("buddy_team") or "duo"
-    local goal=goals[get("buddy_goal")] or goals.survive
-    if team=="host_squad" and (mode~="auto" or not G.ThePlayer or G.ThePlayer.prefab~="wilson") then
-        notice("房主小克需要选威尔逊和召唤并自主生存。未托管，未额外召唤。")
+    local team=get("buddy_team") or "host_wicker_squad"
+    local wicker=team=="host_wicker_squad"
+    local wendy=team=="host_wendy" or team=="host_duo"
+    if not (wendy or wicker or team=="squad" or team=="duo" or team=="feiyu") then
+        notice("该队伍选项已移除，请在模组设置中重新选择。四人托管请选房主小克（薇克巴顿）。")
         return
     end
-    if team=="host_wendy" then
+    local goal=goals[get("buddy_goal")] or goals.survive
+    local host=wendy and roles[1] or wicker and librarian
+    if wicker and (mode~="auto" or not G.ThePlayer or G.ThePlayer.prefab~=host.prefab) then
+        notice("房主小克需要选薇克巴顿和召唤并自主生存。未托管，未额外召唤。")
+        return
+    end
+    if wendy then
         if mode~="auto" or not G.ThePlayer or G.ThePlayer.prefab~="wendy" then
             notice("房主肥鱼需要选温蒂和召唤并自主生存。未托管，未额外召唤。")
             return
         end
-        goal="温蒂独立生存，依次采集、制作工具、建科学机器、烧炭、建锅做饭，储备过冬。独自完成，每次专注一项任务。"
+        if team=="host_duo" then
+            goal=goal.."肥鱼和小克双人协作，肥鱼优先采集狩猎，小克优先建家、种植和做饭。根据库存和距离互相补位，避免重复施工。"
+        elseif team=="host_wendy" then
+            goal="温蒂独立生存，依次采集、制作工具、建科学机器、烧炭、建锅做饭，储备过冬。独自完成，每次专注一项任务。"
+        end
     end
-    if team=="squad" or team=="host_squad" then goal=goal.."肥鱼觅食，小克建家，阿吉移栽，米妮护卫。" end
+    if wicker then
+        goal=goal.."肥鱼优先供肉起锅，小克并行建家育种，阿吉采集移栽，小妮护卫狩猎。共用营地，按需补位。"
+    elseif team=="squad" then
+        goal=goal.."肥鱼觅食，小克建家，阿吉移栽，小妮护卫。"
+    end
     if team=="duo" then goal=goal.."肥鱼外出，小克管农田和后勤。" end
     local ok,key=G.pcall(require,"jev_buddy_wake_key")
     if not ok or type(key)~="string" or #key~=64 or not key:match("^%x+$") then
@@ -155,6 +176,8 @@ function M.host(G,get,notice)
     end
     local flow=M.new({mode=mode,team=team,goal=goal})
     local world,warned=G.TheWorld,false
+    local rotation=tonumber(get("buddy_camera_seconds")) or 180
+    local auto_camera=wicker and rotation>0
     local function wake()
         G.TheSim:QueryServer("http://127.0.0.1:18766/v1/wake",function(_,success,code)
             if code~=204 and not warned and G.TheWorld==world then
@@ -166,8 +189,22 @@ function M.host(G,get,notice)
     return function(client,now,online)
         if G.TheWorld==world and net:GetIsHosting() then
             flow:tick(client,now,online,wake,notice)
-            if (team=="host_squad" or team=="host_wendy") and not world.ismastersim then
-                local role=roles[team=="host_wendy" and 1 or 2]
+            if auto_camera and flow.done and client and client.children then
+                local ready=true
+                for i=1,4 do
+                    local child=client.children[roles[i].id]
+                    if not child or not child.control.enabled or child.control.mode~="autonomous" then ready=false end
+                end
+                if ready then
+                    local cam=require("jev_buddy_camera").install(G)
+                    if cam and not cam.manual then
+                        cam.interval=rotation
+                        if cam.select("auto",true) then auto_camera=false end
+                    elseif cam and cam.manual then auto_camera=false end
+                end
+            end
+            if host and not world.ismastersim then
+                local role=host
                 local child=client and client.children and client.children[role.id]
                 local s=child and child.snapshot
                 local p=G.ThePlayer

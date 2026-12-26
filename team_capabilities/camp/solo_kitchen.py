@@ -1,12 +1,13 @@
 """First kitchen and home storage for the opted-in Wendy host, using native jobs."""
 from collections import Counter
 
+from common.gather_chain import PACKS, ground_pack
 from team_capabilities.camp.buddy_camp import materials
 from team_capabilities.camp.buddy_camp_projects import LABS, _builder, _burnt_tree, _nearby, _projects, _site
 from team_capabilities.camp.buddy_foundation import _distance, camp_anchor, site_threat
 from team_capabilities.camp.buddy_stockpile import SOLO_STORES, NURSERY_STORES, solo_chests
-from team_capabilities.camp.buddy_warehouse import BATCH
-from team_capabilities.camp.buddy_production_shift import isolated_tree
+from team_capabilities.camp.buddy_warehouse import BATCH, _stock
+from team_capabilities.camp.buddy_production_shift import CHARCOAL_ARRIVAL, OPENING, isolated_tree
 from team_capabilities.expedition.buddy_gold19 import idle, science_safe
 from team_capabilities.food.buddy_kitchen import idle_meal
 from team_capabilities.perception.buddy_household import KEEP, _counts, _valid
@@ -18,23 +19,47 @@ from team_capabilities.survival.buddy_evening import light
 SLOT = "buddy1"
 
 
+def _host_roster(row, h):
+    expected = {SLOT, "buddy2"} if row.get("_duo_kitchen") else {SLOT}
+    return is_wendy_host(row, SLOT) and set(h.get("members") or {}) == expected
+
+
 def stage(row):
     """Only this world's camp counts. Absence from a scan is not evidence of loss."""
     o = row["observation"]
     h = row.get("household") or {}
     home = camp_anchor(o, h, row.get("camp_portal"))
-    if (not home or not is_wendy_host(row,SLOT) or set(h.get("members") or {}) != {SLOT}
+    if (not home or not _host_roster(row, h)
             or not h.get("world_id") or h["world_id"] != (o.get("world") or {}).get("world_id")):
         return
     sites = list(_site(o,home,h))
     existing = {site.get("prefab") for site in sites}
     if "cookpot" in existing:
         return "meals"
-    if LABS & existing and any(name=="cookpot" for name,_ in _projects(o,existing,set())):
+    if LABS & existing:
+        # An absent recipe (e.g. between scans) doesn't finish the project.
+        # Only _projects and _builder can approve an actual placement.
         return "build"
     field = o.get("farm") or {}
     if field.get("solo_storage") and (LABS & existing or field.get("has_supplies_bin")):
         return "storage"
+
+
+def pot_reminder(row):
+    """Same-world, carried materials only. The local board rechecks camp storage."""
+    o = row["observation"]
+    b = o["buddy"]
+    world = o.get("world") or {}
+    if (world.get("phase") != "day" or b.get("dead") or not b.get("hunger_max")
+            or (b.get("hunger") or 0) <= .5 * b["hunger_max"] or stage(row) != "build"):
+        return
+    recipes = o.get("recipes") or {}
+    pot = next((r for name,r in _projects(o,set(),set()) if name=="cookpot"), None)
+    if not pot:
+        return {"建议": "首锅尚未确认，回营复查一本和锅配方，按实物续工。"}
+    free = _counts(row["household"]["members"][SLOT].get("available")) & _counts(b.get("inventory"))
+    gap = materials(pot, recipes, free)
+    return {"扣除随身预留后缺": dict(gap), "建议": "首锅落地前持续备料。先查箱子，砍焦树后重扫捡炭，按入包量补缺。自救后续工，齐料回营造锅，暂缓非紧急狩猎。"}
 
 
 def _tool(row, recipe_id, free, caps):
@@ -54,6 +79,51 @@ def _tool(row, recipe_id, free, caps):
             if gap[part] and part not in (row.get("unsafe_products") or ()):
                 amount = max(bag[part],KEEP.get(part,0))+gap[part]
                 return dict(type="inventory",prefab=part,count=amount,allow_search=True)
+
+
+def _travel_gear(row, bag, free, caps):
+    """Use spare materials and live recipes. Keep the body slot for a pack."""
+    o=row["observation"]
+    b=o["buddy"]
+    if (o["world"].get("phase")=="night" or o.get("escape") or o.get("enemies")
+            or (o.get("perception") or {}).get("hazards") or b.get("freezing") or b.get("overheating")
+            or not b.get("hunger_max") or b.get("hunger",0)<.45*b["hunger_max"]):
+        return
+    gear=o.get("equipment") or ()
+    worn={e.get("slot"):e for e in gear if e.get("equipped")}
+    body=worn.get("body") or {}
+    pack=next((e for e in gear if e.get("prefab") in PACKS and e.get("usable") is not False),None)
+    loose = pickup = make = None
+    if not pack and not any(bag[p] for p in PACKS):
+        loose = ground_pack(o)
+        if loose:
+            if (not {"collect","inventory","equip"} <= caps or "backpack" in (row.get("unsafe_products") or ())
+                    or "backpack" in (o.get("_team_claimed_products") or ())):
+                return
+            if loose.get("can_take") is True:
+                pickup = dict(type="inventory",prefab="backpack",count=1,allow_search=False,pickup_guid=loose["guid"])
+            elif not body:
+                return
+        else:
+            make=_tool(row,"backpack",free,caps)
+    if loose or make or (pack and not pack.get("equipped") and "equip" in caps):
+        if not body:
+            return pickup or make or dict(type="equip",prefab=pack["prefab"])
+        if (body.get("prefab") in ("armorwood","armorgrass") and body.get("can_unequip") is True
+                and "unequip" in caps and b.get("free_slots")!=0):
+            return dict(type="unequip",prefab=body["prefab"])
+    if "head" in worn:return
+    helmet=next((e for e in gear if e.get("prefab") in ("footballhat","wathgrithrhat")
+                 and e.get("usable") is not False),None)
+    if helmet and "equip" in caps and not helmet.get("equipped"):
+        return dict(type="equip",prefab=helmet["prefab"])
+    if helmet or bag["footballhat"] or bag["wathgrithrhat"] or not free["pigskin"]:
+        return
+    hat=(o.get("recipes") or {}).get("footballhat") or {}
+    if hat.get("ready") and free["rope"]:
+        return _tool(row,"footballhat",free,caps)
+    if (hat.get("supported") and (hat.get("known") or hat.get("can_prototype")) and not bag["rope"] and free["cutgrass"]>=3):
+        return _tool(row,"rope",free,caps)
 
 
 def _spear(row, lab, bag, free, caps, *, can_travel):
@@ -101,7 +171,7 @@ _GEAR_PREFABS = frozenset({
     "armorgrass", "armorwood", "footballhat", "spear", "hambat", "spear_wathgrithr",
     "wathgrithrhat", "axe", "pickaxe", "goldenaxe", "goldenpickaxe",
 }) | _LIGHT_PREFABS
-_CORE_BASICS = frozenset({"log", "cutgrass", "twigs", "flint", "rocks", "boards", "cutstone", "charcoal", "rope"})
+_CORE_BASICS = frozenset(PACK) | PACKS | {"boards", "cutstone", "charcoal", "rope"}
 
 
 def _stash_at_home(row, home, bag, free, caps, denied, needed=None):
@@ -117,7 +187,7 @@ def _stash_at_home(row, home, bag, free, caps, denied, needed=None):
     slots = b.get("free_slots")
     if slots is None:
         slots = max(0, 15 - max(len(bag), len(b.get("items") or ())))
-    if slots > 1:
+    if slots > 1 or (slots == 1 and (needed or {}).get("charcoal") and not bag["charcoal"]):
         return None
     me = (row.get("household") or {}).get("members", {}).get(SLOT) or {}
     reserved = _counts(me.get("reserved"))
@@ -354,8 +424,188 @@ def _snack(row,denied,home):
             return step
 
 
+def night_tree(row, shift):
+    """Only this proposal can walk away from a previous fire. Keep all other hazards."""
+    from team_capabilities.survival.buddy_ration20 import _idle
+    o = row["observation"]
+    w = o["world"]
+    bag = _counts(o["buddy"].get("inventory"))
+    if (w.get("phase") != "night" or shift.world != w.get("world_id") or stage(row) == "meals"
+            or ((o.get("recipes") or {}).get("cookpot") or {}).get("buffered")
+            or (not bag["charcoal"] and (o["buddy"].get("free_slots") == 0 or len(bag) >= 15))):
+        return
+    # Only confirmed targets of our own actions count toward tonight's batch.
+    # Wildfire spread is extra harvest, never a reason to stop early.
+    marks = {g:m for g,m in shift.overnight.items() if m["day"] == w.get("day")}
+    if any(not m["confirmed"] for m in marks.values()):
+        return
+    stock = bag["charcoal"] + sum(_stock(c)["charcoal"] for c in solo_chests(o))
+    if stock + len(marks) >= OPENING["cookpot"]["charcoal"]:
+        return
+    trees = (o.get("camp_work") or {}).get("trees") or ()
+    perception = o.get("perception") or {}
+    hazards = perception.get("hazards") or ()
+    fires = [h for h in hazards if h.get("kind") == "fire"]
+    fires.extend(t for t in trees if t.get("status") == "burning")
+    burnt = {t.get("guid") for t in trees if t.get("status") == "burnt"}
+    # A receipt can precede the next fire scan. Don't turn back through that tree.
+    fires.extend(m for g,m in marks.items() if g not in burnt)
+    other = [h for h in hazards if h.get("kind") != "fire"]
+    view = dict(o, perception=dict(perception, hazards=other))
+    local = dict(row, observation=view)
+    if not _idle(local, SLOT, w.get("world_id")):
+        return
+    failed = {t["target"].get("tree_guid") for t in (row.get("current_task_board") or {}).get("tasks") or ()
+              if t.get("status") in ("expired","failed") and (t.get("target") or {}).get("type") == "ignite_tree"}
+    return isolated_tree(local, solo=True, exclude=set(marks) | failed, fires=fires)
+
+
+def observe_charcoal(row, shift):
+    """Remember one walked approach across meals, even when another job owns the board."""
+    o = row["observation"]
+    b, w = o["buddy"], o["world"]
+    day, pos = w.get("day"), b.get("position") or {}
+    stock = _counts(b.get("inventory"))["charcoal"]
+    if (not _valid(day) or not all(_valid(pos.get(k)) for k in ("x","z"))
+            or b.get("dead") or not is_wendy_host(row,SLOT)
+            or w.get("world_id") != shift.world or stage(row) == "meals"
+            or ((o.get("recipes") or {}).get("cookpot") or {}).get("buffered")
+            or stock >= OPENING["cookpot"]["charcoal"]):
+        shift.charcoal_site = None
+        return
+    site = shift.charcoal_site
+    if site:
+        route = shift.return_to_tree(site)
+        finished = any(t.get("target") == route and t.get("status") in
+                       ("done","failed","blocked","expired","cancelled","interrupted")
+                       for t in (row.get("current_task_board") or {}).get("tasks") or ())
+        if _distance(pos, site["approach"]) > CHARCOAL_ARRIVAL:
+            site["away"] = True
+        elif site.get("away"):
+            finished = True
+        if (not site["day"] <= day <= site["day"] + 1 or finished
+                or site["actor"] != b.get("guid")
+                or stock > site["stock"]):
+            shift.charcoal_site = None
+    if (w.get("phase") == "day" and not o.get("escape") and not site_threat(o)
+            and _nearby(row, "charcoal")):
+        # Never replay an old pickup GUID. On arrival check the ground again.
+        shift.charcoal_site = dict(approach=dict(pos), day=day, actor=b.get("guid"), stock=stock)
+
+
+def _early_charcoal(row, shift, now, allow_fire, denied, can_travel, bag, free, caps):
+    """Prepare the first pot during an existing torch trip, even before science."""
+    o = row["observation"]
+    b, w = o["buddy"], o["world"]
+    if (w.get("season") != "autumn" or not _valid(w.get("day"))
+            or not {"work", "equip", "collect", "inventory"} <= caps
+            or "charcoal" in (row.get("unsafe_products") or ())
+            or "charcoal" in (o.get("_team_claimed_products") or ())
+            or ((o.get("recipes") or {}).get("cookpot") or {}).get("buffered")
+            or (not bag["charcoal"] and (b.get("free_slots") == 0
+                or b.get("free_slots") is None and len(bag) >= 15))):
+        return
+    if w.get("phase") == "night":
+        if (SLOT, "charcoal") in shift.avoid:
+            return
+        if allow_fire and "ignite_tree" in caps and now is not None:
+            return night_tree(row, shift)
+        return
+    marks = shift.overnight if shift.world == w.get("world_id") else {}
+    stock = bag["charcoal"] + sum(_stock(c)["charcoal"] for c in solo_chests(o))
+    if stock >= OPENING["cookpot"]["charcoal"]:
+        return
+    # A short pickup after a meal doesn't require the full expedition window.
+    pickup = _nearby(row, "charcoal")
+    if (pickup and w.get("phase") == "day" and not o.get("escape")
+            and (w.get("seconds_until_next_phase") or 0) >= 15 and not site_threat(o)
+            and b["hunger"] > .5*b["hunger_max"] and (b.get("health") or 0) >= 25
+            and idle(row,SLOT,solo_host=True)):
+        return pickup
+    if not can_travel or (SLOT, "charcoal") in shift.avoid or site_threat(o):
+        return
+    local = _burnt_tree(row, denied)
+    if local:
+        return local
+    site = shift.charcoal_site
+    if (site and shift.world == w.get("world_id") and {"move", "move_to"} <= caps
+            and CHARCOAL_ARRIVAL < _distance(b.get("position"), site["approach"])
+            < min(700, 3 * (w["seconds_until_next_phase"] - 30))):
+        return shift.return_to_tree(site)
+    ready = [m for guid, m in marks.items() if m["confirmed"] and w["day"] == m["day"] + 1
+             and guid not in (o.get("_team_claimed_guids") or ())]
+    if not ready:
+        return
+    if not any(t.get("usable") and "CHOP" in (t.get("tools") or ()) for t in o.get("equipment") or ()):
+        return _tool(row, "axe", free, caps)
+    if {"move", "move_to"} <= caps:
+        pos = b.get("position")
+        limit = min(700, 3 * (w["seconds_until_next_phase"] - 30))
+        reachable = [m for m in ready if not m.get("arrived")
+                     and CHARCOAL_ARRIVAL < _distance(pos, m["approach"]) < limit]
+        if reachable:
+            return shift.return_to_tree(min(reachable, key=lambda m: _distance(pos, m["approach"])))
+
+
+def _charcoal_trip(row, home, bag, free, caps, shift, now, allow_fire, gap):
+    """A dedicated trip for the first pot, after food, loose drops and camp supplies."""
+    o = row["observation"]
+    b,w = o["buddy"],o["world"]
+    camp = o.get("camp_work") or {}
+    slots = b.get("free_slots")
+    if slots is None:
+        slots = max(0,15-max(len(bag),len(b.get("items") or ())))
+    if (not allow_fire or now is None or now < shift.fire_until
+            or not {"work","equip","collect","inventory","ignite_tree"} <= caps
+            or "charcoal" in (row.get("unsafe_products") or ())
+            or "charcoal" in (o.get("_team_claimed_products") or ())
+            or shift.skip(SLOT,row,"charcoal") or site_threat(o) or o.get("escape")
+            or w.get("israining") or w.get("issnowing")
+            or not camp.get("available") or camp.get("charcoal_scan_radius") != 8
+            or not bag["charcoal"] and slots < 1
+            or any(_stock(box)["charcoal"] for box in solo_chests(o))):
+        return
+    if not any(e.get("usable") and "CHOP" in (e.get("tools") or ()) for e in o.get("equipment") or ()):
+        return _tool(row,"axe",free,caps)
+    tree = isolated_tree(row,solo=True)
+    if tree:
+        return tree
+    if (not {"search","move"} <= caps or b["hunger"] < .6*b["hunger_max"]
+            or w["seconds_until_next_phase"] < 90 + _distance(b["position"],home)/3
+            or not any(e.get("usable") and e.get("prefab")=="torch" and (e.get("fuel_percent") or 0)>=.35
+                       for e in o.get("equipment") or ())):
+        return
+    if any(t.get("status")=="ignitable" for t in camp.get("trees") or ()):
+        # An unburnable tree near camp also satisfies the native charcoal search.
+        # Walk a short exploration leg without that stop condition and rescan.
+        return dict(type="explore",cells=4)
+    return dict(type="inventory",prefab="charcoal",count=bag["charcoal"]+min(3,gap),allow_search=True)
+
+
+def _expansion_site(row, home, existing, job):
+    # A structure goal is immediately satisfied if its circle contains an old pot.
+    # Offer an adjacent, non-overlapping circle and let native placement check land.
+    old=[p for p in existing if p.get("prefab")=="cookpot" and _distance(p,home)<=14]
+    if not old:return
+    o=row["observation"]
+    prior=[t.get("target") or {} for t in (row.get("current_task_board") or {}).get("tasks",())
+           if t.get("status") in ("failed","expired")]
+    choices=[]
+    for dx in (-6,-3,0,3,6):
+        for dz in (-6,-3,0,3,6):
+            candidate=dict(job,x=home["x"]+dx,z=home["z"]+dz,radius=3.25)
+            if _distance(candidate,home)>7 or _distance(candidate,o["buddy"]["position"])>12:
+                continue
+            nearest=min(_distance(p,candidate) for p in old)
+            if nearest>3.5 and candidate not in prior:
+                choices.append((nearest,candidate))
+    return min(choices,key=lambda item:item[0])[1] if choices else None
+
+
 def reserves_turn(row, denied, shift, nursery=None):
     """Avoid sending a loaded host mining when a meal or storage job is ready."""
+    # This preview runs before mining, which otherwise takes the first dawn turn.
+    shift.observe_overnight(row)
     phase = stage(row)
     if phase=="build":
         return True
@@ -367,11 +617,21 @@ def propose(row, denied, quarry, shift, now, allow_fire, nursery=None):
     from team_capabilities.survival.buddy_ration20 import _idle
     o = row["observation"]
     h = row.get("household") or {}
-    if (not is_wendy_host(row,SLOT) or set(h.get("members") or {})!={SLOT}
-            or not h.get("complete") or row.get("_urgent_offers")
-            or not _idle(row,SLOT,(o.get("world") or {}).get("world_id"))):
+    if (not _host_roster(row, h)
+            or not h.get("complete") or row.get("_urgent_offers")):
+        return
+    if not _idle(row,SLOT,(o.get("world") or {}).get("world_id")):
+        if (allow_fire and (o.get("world") or {}).get("phase") == "night"
+                and any(hz.get("kind") == "fire" for hz in (o.get("perception") or {}).get("hazards") or ())
+                and camp_anchor(o,h,row.get("camp_portal"))):
+            caps = (set(o.get("capabilities") or ()) | {"inventory"}) - set(denied)
+            return _early_charcoal(row, shift, now, allow_fire, denied, False,
+                                   _counts(o["buddy"].get("inventory")), None, caps)
         return
     phase = stage(row)
+    if phase=="build" and row.get("_peer_building_pot"):
+        # The peer owns this blueprint. Keep eating, equipping and using storage.
+        phase = "support"
     home = camp_anchor(o, h, row.get("camp_portal"))
     if phase=="meals":
         meal = idle_meal(row,SLOT,denied)
@@ -385,22 +645,65 @@ def propose(row, denied, quarry, shift, now, allow_fire, nursery=None):
                   and o["world"]["seconds_until_next_phase"]>=60)
     local_work = _camp_window(o,home)
     night_work=(nursery is not None and o["world"].get("phase")=="night" and by_fire(o))
-    if not can_travel and not local_work and not night_work and not (nursery and light(o)):
-        return
     b = o["buddy"]
     bag = _counts(b.get("inventory"))
     me = h["members"][SLOT]
     free = _counts(me.get("available")) & bag
-    if local_work and (h.get("alerts") or {}).get(SLOT):
+    if local_work and not row.get("_duo_kitchen") and (h.get("alerts") or {}).get(SLOT):
         # Alerts freeze exports. Only the solo host may use uncommitted
         # stock for safe home chores. Never modify the shared ledger.
         keep = _counts(me.get("keep")) | Counter(KEEP)
         free = (bag & _counts(me.get("stock"))) - _counts(me.get("reserved")) - keep
     caps = (set(o.get("capabilities") or ()) | {"inventory","move_to","return_home"}) - set(denied)
+    gear = _travel_gear(row,bag,free,caps) if can_travel or local_work else None
+    if gear and (gear.get("pickup_guid") or gear["type"]=="unequip"
+                 or gear["type"]=="equip" and gear.get("prefab") in PACKS):
+        return gear
+    if phase not in ("meals","support") and o["world"].get("phase") in ("day", "night"):
+        charcoal = _early_charcoal(row, shift, now, allow_fire, denied, can_travel, bag, free, caps)
+        if charcoal:
+            return charcoal
     sites = list(_site(o,home,h))
     existing = {s.get("prefab") for s in sites}
     projects = [(name,r) for name,r in _projects(o,existing,set()) if name in ("firepit","cookpot")]
     lab = next((s for s in sites if s.get("prefab") in LABS and s.get("status")=="observed" and s.get("id")),None)
+    if phase=="meals" and row.get("_duo_kitchen") and local_work and not row.get("_peer_building_pot"):
+        from team_capabilities.food.buddy_kitchen import needs_extra_pot
+        recipe=(o.get("recipes") or {}).get("cookpot") or {}
+        if ({"craft","place"} <= caps and recipe.get("placement") and recipe.get("ready")
+                and lab and needs_extra_pot(row, free)):
+            job=_builder(row,home,lab,[("cookpot",recipe)],free,existing)
+            if job and job.get("type")=="structure":
+                expansion=_expansion_site(row,home,sites,job)
+                if expansion:return expansion
+    # Once the first pot is funded, don't spend the last sticks on optional gear.
+    pot = [(name,r) for name,r in projects if name=="cookpot"]
+    pot_gap = materials(pot[0][1],o.get("recipes") or {},free) if pot else None
+    if (phase == "build" and pot and (can_travel or local_work)
+            and not pot_gap
+            and {"craft","place"} <= caps):
+        if can_travel and _distance(b["position"],home)>7 and {"move","move_to"} <= caps:
+            return dict(type="move_to",x=home["x"],z=home["z"],arrival_radius=4)
+        if lab:
+            ready = _builder(row,home,lab,pot,free,existing)
+            if ready:return ready
+    charcoal_only = phase == "build" and pot_gap is not None and set(pot_gap)=={"charcoal"}
+    fuel_trip = charcoal_only or (row.get("_duo_kitchen") and phase == "build"
+                                   and pot_gap and "charcoal" in pot_gap and set(pot_gap) <= {"charcoal", "twigs"})
+    if (fuel_trip and can_travel
+            and (o.get("places") or {}).get("home") and "firepit" in existing):
+        trip = _charcoal_trip(row,home,bag,free,caps,shift,now,allow_fire,pot_gap["charcoal"])
+        if trip:return trip
+    # A few steps to a visible hole do not require a daytime expedition.
+    from team_capabilities.planning.buddy_routine import rabbit_trap
+    trap = rabbit_trap(row,caps)
+    if trap:return trap
+    if can_travel or local_work:
+        if gear and not (charcoal_only and gear.get("recipe_id")=="backpack"
+                         and free["twigs"] <= OPENING["cookpot"]["twigs"]):
+            return gear
+    if not can_travel and not local_work and not night_work and not (nursery and light(o)):
+        return
     any_lab = lab or next((s for s in sites if s.get("prefab") in LABS and s.get("status")=="unconfirmed" and s.get("id")),None)
     recipes = o.get("recipes") or {}
     if not (o.get("places") or {}).get("home") and any_lab and "home" in caps:
@@ -471,7 +774,7 @@ def propose(row, denied, quarry, shift, now, allow_fire, nursery=None):
     if not can_travel:
         return dig
     if (not {"collect","inventory"} <= caps or b.get("free_slots")==0
-            or max(len(bag),len(b.get("items") or ()))>=15):
+            or b.get("free_slots") is None and max(len(bag),len(b.get("items") or ()))>=15):
         return
     blocked = set(row.get("unsafe_products") or ()) | set(o.get("_team_claimed_products") or ())
     fire = (allow_fire and {"work","equip","ignite_tree"} <= caps and now>=shift.fire_until
@@ -494,27 +797,16 @@ def propose(row, denied, quarry, shift, now, allow_fire, nursery=None):
         mine = quarry.offer({SLOT:row},set(),{SLOT:denied},SLOT,stone_gap=missing["rocks"])
         if mine and not (dig and mine.get("allow_search")):return mine
     if dig:return dig
-    for product in ("twigs","log","charcoal"):
+    for product in ("twigs","log"):
         if not missing[product] or product in blocked or shift.skip(SLOT,row,product):
             continue
         take = _nearby(row,product)
         if take:return take
-        if product=="charcoal" and not fire:
-            return
-        if product in ("log","charcoal"):
+        if product=="log":
             if not {"work","equip"} <= caps:return
             if not any(t.get("usable") and "CHOP" in (t.get("tools") or ()) for t in o.get("equipment") or ()):
                 return _tool(row,"axe",free,caps)
         if "search" in caps and "move" in caps and b["hunger"]>=.6*b["hunger_max"]:
-            if product=="charcoal":
-                # A charcoal search ends immediately on *any* ignitable tree.
-                # Move a few cells first when a tree fails the safety checks.
-                camp = o.get("camp_work") or {}
-                if (not camp.get("available") or camp.get("charcoal_scan_radius")!=8
-                        or o["world"]["seconds_until_next_phase"]<90+_distance(b["position"],home)/3
-                        or not any(i.get("usable") and i.get("prefab")=="torch"
-                                   and (i.get("fuel_percent") or 0)>=.35 for i in o.get("equipment") or ())):
-                    return
-                if any(t.get("status")=="ignitable" for t in camp.get("trees") or ()):
-                    return dict(type="explore",cells=4,stop_on_products=["charcoal"])
             return dict(type="inventory",prefab=product,count=bag[product]+min(3,missing[product]),allow_search=True)
+    if missing["charcoal"]:
+        return _charcoal_trip(row,home,bag,free,caps,shift,now,allow_fire,missing["charcoal"])
