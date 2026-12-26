@@ -16,7 +16,7 @@ BRIEF = """为饥荒联机版四人定下一阶段的持续分工。长期目标
 historical_mines 是本局旧线索。缺护卫装备、石料且没有明确矿点时，派有镐且吃饱的队员 mine、area 留空，本地先复查陆地再判断能否开采。
 造锅缺木炭时优先让带斧和火把的阿吉做 charcoal，其他人补石料。只允许在远离营地的安全孤树制炭。队员挨饿先解决熟食。
 每人一项，jobs键恰好覆盖四位。job只能选""" + ','.join(JOBS) + """。area是当前areas中的id或null。
-同时写 dialogue 数组，每轮选一个有新情况的安全队员，用第一人称说句生动自然的中文，最好十八字内。
+同时写 dialogue 数组，可选一个有新情况的队员，遇险时可优先求救或提醒队友，用第一人称说句生动自然的中文，最好十八字内。
 每项含 speaker（与 jobs 同一套角色键）和 text（纯台词）。肥鱼细腻，小克爱接梗，阿吉务实，小妮爽快。
 根据刚发现的猎场、包里变化、困难或分工取舍说具体的事，别复述任务表、念坐标、套用开场白或把打算当成果。
 偶尔让另一个安全队员顺着第一句接梗或补充线索，最多两人两句。不为聊天派任务。没合适的事可留空。
@@ -168,9 +168,13 @@ class Director:
             else:
                 accepted=self.accept(rows,owners,jobs)
                 self.pending_dialogue=None
-                if lines and lines[0][0] in accepted and now-started<=30:
-                    turns=tuple((k,text,owners[k]) for k,text in lines if k in accepted)
-                    self.pending_dialogue=(now,turns)
+                # A valid warning does not require accepting a job during danger.
+                if lines and now-started<=30:
+                    turns=[]
+                    for k,text in lines:
+                        if k not in rows or not allowed(rows[k]) or identity(rows[k])!=owners[k]:break
+                        turns.append((k,text,owners[k]))
+                    if turns:self.pending_dialogue=(now,tuple(turns))
                 if night and all(k in accepted for k,_ in night):
                     self.fireside=(state['day'],tuple((k,text,owners[k]) for k,text in night))
                 self.prev,self.sid=state,sid

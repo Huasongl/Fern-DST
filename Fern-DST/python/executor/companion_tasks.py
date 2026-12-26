@@ -1223,7 +1223,7 @@ class CompanionTasks:
                 tkey = receipt.get("task_key")
                 if not isinstance(tkey, str) or type(receipt.get("count")) is not int:
                     continue
-                self._ack_roast(record, receipt)
+                CompanionTasks._ack_roast(record, receipt)
                 if kind == "hunger_ratio" and tkey == base_key:
                     record["hunger_eaten"] = max(record.get("hunger_eaten", 0), receipt["count"])
                 elif kind == "health_ratio" and tkey.startswith(f"{base_key}_h_"):

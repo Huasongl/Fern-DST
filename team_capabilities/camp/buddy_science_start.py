@@ -260,6 +260,29 @@ class ScienceStart:
         return out
 
     def orders(self, rows, now, restrictions, busy=()):
+        from team_capabilities.combat.buddy_hunts import science_deferral
+        self.declined = {}
+        # Rank everybody first. Ask the selected actors before committing a
+        # trip or material handoff. Each refusal shrinks just this round.
+        while True:
+            before = self.logger, self.until, self.carrier_since
+            proposed = self._propose(rows, now, restrictions, busy, self.declined)
+            participants = set(proposed) | {self.builder, self.waiting}
+            participants.update(t.get("target_buddy_id") for t in proposed.values())
+            refusals = {}
+            for slot in SLOTS:
+                row = rows.get(slot) or {}
+                if slot in participants and slot not in self.declined and row.get("_independent_cook"):
+                    reason = science_deferral(row)
+                    if reason:
+                        refusals[slot] = reason
+            if not refusals:
+                self.reasons.update(self.declined)
+                return proposed
+            self.logger, self.until, self.carrier_since = before
+            self.declined.update(refusals)
+
+    def _propose(self, rows, now, restrictions, busy, declined):
         self.waiting = None
         self.reasons = {}
         self.builder = None
@@ -291,6 +314,10 @@ class ScienceStart:
                            and t["target"].get("prefab") in (LAB,"researchlab2") for t in _board(local[k])):
                 self.reasons["team"] = "已有建造任务，等待建筑确认"
                 return {}
+        # A declined proposal cannot reserve the builder or any of its donors.
+        # Keep all actors' observations above for world and duplicate checks.
+        for k in declined:
+            local.pop(k, None)
         # Only a single verified placement gets the on-site window. Keep the
         # stricter expedition rules for gathering, travelling and deliveries.
         for k in SLOTS:
@@ -351,7 +378,7 @@ class ScienceStart:
             else:
                 team[k] = r
         for k in rows.keys() - local.keys():
-            self.reasons[k] = "阵亡或缺少观测"
+            self.reasons.setdefault(k, "阵亡或缺少观测")
         caps, free, distance, ready, recipes = {}, {}, {}, set(), {}
         for k,r in team.items():
             o = snapshots[k]
@@ -387,7 +414,7 @@ class ScienceStart:
             return (bool(gap), not gap and (k not in ready or not recipes[k].get("ready")),
                     not last_rocks, gap["rocks"] if last_rocks else 0,
                     k not in capped, bool(extra and total["log"] and total["log"] < gap["log"]+extra),
-                    k=="buddy4", k != "buddy2", sum(gap.values()), distance[k], k)
+                    k != "buddy2", sum(gap.values()), distance[k], k)
         builder = min(recipes,key=rank) if recipes else None
         self.builder = builder
         if builder:

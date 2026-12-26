@@ -17,6 +17,11 @@ function B.candidates(G,E,a,product,cx,cz,radius)
         local dist=math.sqrt(S.d2(x,z,h))
         local goal=kind=="hearth" and 2 or kind=="rest" and 6 or 4.5
         local score=fit-math.abs(dist-goal)*1.5+(grid and 6 or 0)
+        if area.center and kind~="hearth" and kind~="sprinkler" then
+            -- Keep the outer growing side open for full blocks.
+            local toward=(x-h.x)*(area.center.x-h.x)+(z-h.z)*(area.center.z-h.z)
+            if toward>36 then score=score-20 end
+        end
         if grid and (kind=="kitchen" or kind=="storage" or kind=="science") then
             for _,d in ipairs({{3,0},{-3,0},{0,3},{0,-3}}) do
                 local xx,zz=x+d[1],z+d[2]
@@ -25,6 +30,7 @@ function B.candidates(G,E,a,product,cx,cz,radius)
         end
         out[#out+1]={x=x,z=z,score=score}
     end
+    if kind=="sprinkler" and area.center then add(area.center.x,area.center.z,true) end
     local gx,gz=math.floor((cx-h.x)/3+.5),math.floor((cz-h.z)/3+.5)
     for i=gx-3,gx+3 do for j=gz-3,gz+3 do add(h.x+i*3,h.z+j*3,true) end end
     for _,d in ipairs({2,2.5,3,4,5,6,7,8}) do

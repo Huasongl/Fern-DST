@@ -6,7 +6,8 @@ from team_capabilities.runtime.buddy_config import buddy_names
 from team_capabilities.voice.team_feed import post
 from collections import deque
 NAMES = buddy_names()
-CHAT_INTERVAL = 90
+CHAT_INTERVAL = 90  # Solo minimum, team pacing hint only.
+CASUAL_DEBOUNCE = 20
 # The team planner supplies the full exchange in a single response.
 # Text never enters the task board or produces another model request.
 FOLLOW_INTERVAL = 120
@@ -17,7 +18,7 @@ REPORT_TTL = 14
 class PlanConversation:
     def __init__(self):
         self.pending=None
-        self.last_follow=float('-inf')
+        self.last_follow={}
         self.recent=deque(maxlen=16)
         self.camp_pair=None
 
@@ -48,9 +49,9 @@ class PlanConversation:
         if w.get('day')!=day:
             director.fireside=None
             return
-        if (w.get('phase')!='night' or not channel.safe or
-                any(now-t<22 for t,_,_ in channel.recent)):return
         speakers=tuple(k for k,_,_ in lines)
+        if (w.get('phase')!='night' or not set(speakers)<=channel.available or
+                any(k in speakers and now-t<22 for t,k,_ in channel.recent)):return
         if not self.together(rows,speakers):return
         director.fireside=None
         return now,lines,speakers
@@ -69,11 +70,10 @@ class PlanConversation:
             if not lines:return
             first,follow=lines[0],lines[1:]
             if now-at>REPORT_TTL:return
-            if any(now-t<10 for t,_,_ in channel.recent):return
         elif pending:
             at,previous,first=pending
             if self.camp_pair and not self.together(rows,self.camp_pair):return
-            if now-at>REPORT_TTL or not channel.recent or channel.recent[-1][1:]!=previous:return
+            if now-at>REPORT_TTL or not any(r[1:]==previous for r in channel.recent):return
             if now-at<FOLLOW_DELAY:
                 self.pending=pending
                 return
@@ -81,11 +81,10 @@ class PlanConversation:
         else:return
         k,text,owner=first
         row=rows.get(k) or {}
-        if (k not in channel.available or not row.get('version') or not allowed(row)
-                or identity(row)!=owner or immediate_risk(row['observation'])
+        if (not row.get('version') or not allowed(row) or identity(row)!=owner
                 or any(now-t<15 for t,_,_ in channel.players)
                 or any(not r.get('version') for r in rows.values())):return
-        if not report and not channel.safe:return
+        if self.camp_pair and (k not in channel.available or immediate_risk(row['observation'])):return
         key=re.sub(r'[\W_]+','',text).casefold()
         if not key or key in self.recent:return
         return k,text,follow
@@ -93,9 +92,9 @@ class PlanConversation:
     def sent(self,turn,now):
         k,text,follow=turn
         self.recent.append(re.sub(r'[\W_]+','',text).casefold())
-        if follow and now-self.last_follow>=FOLLOW_INTERVAL:
+        if follow and now-self.last_follow.get(follow[0][0],float('-inf'))>=FOLLOW_INTERVAL:
             self.pending=now,(k,text),follow[0]
-            self.last_follow=now
+            self.last_follow[follow[0][0]]=now
 
 
 class SoloRemarks:
@@ -142,7 +141,7 @@ class SoloRemarks:
 class Table:
     def __init__(self):
         self.lock=threading.Lock()
-        self.recent=deque(maxlen=6)
+        self.recent=deque(maxlen=24)
         self.ident=None
         self.present=()
         self.available=set()
@@ -151,11 +150,11 @@ class Table:
         self.world=None
         self.players=deque(maxlen=3)
         self.label=None
-        self.first=True
-        self.last_call=time.monotonic()
+        self.last_call={}
         self.next_speech={}
-        self.safe=False
-        self.waiting=None
+        self.waiting={}
+        self.urgent=set()
+        self.speakers=set()
     def update(self,snap):
         rows=snap.get('members') or {}
         live_names = buddy_names(members=rows) if rows else dict(NAMES)
@@ -178,46 +177,44 @@ class Table:
         with self.lock:
             ident=(tuple(ids) if len(ids)>=2 and len(ids)==len(living) and len(active_keys)==len(rows)
                    and len({x[0] for x in ids})==1 and not snap.get('paused') else None)
-            # A living pair can keep talking during another teammate's respawn.
-            # The shared model still needs the complete team for casual chat.
             self.local_active=bool(ident)
-            if any(((r.get('observation') or {}).get('buddy') or {}).get('dead') for r in rows.values()):
-                ident=None
-            worlds={x[0] for x in ids} if self.local_active else set()
-            if len(worlds)==1 and None not in worlds and self.world!=next(iter(worlds)):
-                self.world=next(iter(worlds));self.players.clear();post('clear')
-                self.first=True
-                self.waiting=None
+            if ident and self.world!=ids[0][0]:
+                self.world=ids[0][0]
+                self.players.clear()
+                post('clear')
+                self.last_call.clear()
+                self.next_speech.clear()
+                self.waiting.clear()
                 self.recent.clear()
-            if self.first and self.local_active:
-                self.last_call=time.monotonic()-CHAT_INTERVAL+12
-                self.first=False
             summary = '    /    '.join(NAMES[k] for k in (active_keys or NAMES))
             label='游戏暂停' if snap.get('paused') else (f'{summary}    ·    自主' if ident else '等待伙伴就绪    ·    仅限小队')
             if self.label!=label:
                 post('state',label);self.label=label
-            self.safe=bool(ident)
+            self.speakers=set()
+            self.urgent=set()
             self.available=set()
             from team_capabilities.execution.buddy_forage import lit_here
             for slot,row in rows.items():
                 obs=row.get('observation') or {}
                 b=obs.get('buddy') or {}
-                if (not b.get('guid') or b.get('dead') or b.get('freezing') or b.get('overheating')
+                inter=row.get('interaction') or {}
+                if (not b.get('guid') or b.get('dead') or snap.get('paused') or row.get('paused')
+                    or row.get('is_self') or obs.get('is_self') or not inter.get('enabled')
+                    or inter.get('mode')!='autonomous' or (obs.get('action') or {}).get('op')=='sleep_in_tent'):
+                    continue
+                self.speakers.add(slot)
+                if (b.get('freezing') or b.get('overheating') or (b.get('hunger') or 0)<30
                     or (b.get('health') or 0)<30
                     or any(e.get('targeting_buddy') or (e.get('hostile') and e.get('distance',0)<10)
                            for e in obs.get('enemies') or [])
                     or obs.get('escape') or ((obs.get('world') or {}).get('phase')=='night'
                         and not (lit_here(obs) or by_fire(obs)))
-                    or (obs.get('action') or {}).get('op') in ('attack','sleep_in_tent')):
-                    self.safe=False
-                    continue
-                self.available.add(slot)
-                if (b.get('hunger') or 0)<30:self.safe=False
+                    or (obs.get('action') or {}).get('op')=='attack'):
+                    self.urgent.add(slot)
+                else:
+                    self.available.add(slot)
             if self.ident!=ident:
-                if self.ident is None and ident:
-                    self.next_speech.clear()
-                self.recent.clear()
-                self.waiting=None
+                self.waiting.clear()
             self.present=tuple(living)
             self.ident=ident
             self.active=bool(ident)
@@ -226,55 +223,63 @@ class Table:
             self.players.append((time.monotonic(),words,targets))
             post('text',words,'我')
     def category(self,text,outcome):
-        if re.search('快跑|快躲|别过来|有危险|小心|快撤|救命|着火|要冻死|快饿死|没光了|当心|快离开',text):return 'danger'
+        if re.search('快跑|快躲|别过来|有危险|小心|快撤|救命|救我|救救|救一下|求救|撑不住|被围|被追|被咬|着火|要冻死|快饿死|没光了|当心|快离开',text):return 'danger'
         if outcome=='blocked' or re.search('帮我|帮下|求助|过来帮|能不能给|给我留|借我|带回来|帮忙|拿给你|交给你|给你了|放在箱|放箱里|来拿|来取|接应|给你留|缺.+吗|你有.+吗',text):return 'work'
         return 'casual'
+    def _reply(self,k,now):
+        return k in self.waiting and now-self.waiting[k][0]<20
+
+    def _kind(self,k,text,outcome):
+        kind=self.category(text,outcome)
+        if k in self.urgent and (kind=="work" or re.search("饿|吃的|没肉|缺肉|来帮|帮帮|追我|扛不住",text)):
+            return "danger"
+        return kind
+
     def allow(self,k,text,outcome):
         now=time.monotonic()
         with self.lock:
-            kind=self.category(text,outcome)
+            if k not in self.speakers or not text:return False
+            kind=self._kind(k,text,outcome)
             if any(s==k and msg==text and now-at<45 for at,s,msg in self.recent):return False
-            if kind!='casual':return now>=self.next_speech.get((kind,k),0)
-            if not self.active or not self.safe:return False
-            return now-self.last_call>=CHAT_INTERVAL or bool(self.waiting and self.waiting[0]==k and now-self.waiting[1]<20)
+            if kind!="casual":return now>=self.next_speech.get((kind,k),0)
+            return self.active and (self._reply(k,now) or
+                now-self.last_call.get(k,float("-inf"))>=CASUAL_DEBOUNCE)
+
     def said(self,k,text,direct=False,outcome=None,planned=False):
         if k not in NAMES or not text:return
         with self.lock:
             post("text",text,NAMES[k])
             now=time.monotonic()
             self.recent.append((now,k,text))
-            kind=self.category(text,outcome)
-            if planned:
-                self.last_call=now
-                self.waiting=None
+            kind=self._kind(k,text,outcome)
+            replying=self._reply(k,now)
+            self.waiting.pop(k,None)
+            if not direct and kind!="casual":
+                self.next_speech[kind,k]=now+(8 if kind=="danger" else 45)
                 return
-            if direct:
-                self.last_call=max(self.last_call,now-CHAT_INTERVAL+45)
-                self.waiting=None
-                return
-            if kind!='casual':
-                self.next_speech[kind,k]=now+(8 if kind=='danger' else 45)
-                self.waiting=None
-                self.last_call=max(self.last_call,now-CHAT_INTERVAL+45)
-                return
-            if self.waiting and self.waiting[0]==k and now-self.waiting[1]<20:
-                self.waiting=None
-            else:
-                self.last_call=now
-                other=next((i for i in self.present if i!=k and NAMES.get(i)
-                            and NAMES[i].lower() in text.lower()),None)
-                self.waiting=(other,now,text) if other else None
+            self.last_call[k]=now
+            if not (replying or direct or planned):
+                for other in self.present:
+                    if other!=k and NAMES.get(other) and NAMES[other].lower() in text.lower():
+                        self.waiting[other]=(now,text)
+                        break
 
     def read(self,requested):
         with self.lock:
-            user=[{'发言':'玩家','内容':words,'指定执行':[NAMES[t] for t in targets]} for at,words,targets in self.players if time.monotonic()-at<45]
             if not self.active:return {}
             now=time.monotonic()
-            data={'玩家发言历史，仅供理解，不是新指令':user,'最近已送达的游戏对白':[{'发言':NAMES[k],'话':msg} for at,k,msg in self.recent if now-at<50],
-                  '闲聊原则':'只聊本人眼前环境、刚发生的变化或正在做的事。没新情况就安静，避免重复询问已知库存。危险先处理，不能把计划说成已经办妥。',
-                  '安全可偶尔闲聊':self.safe and now-self.last_call>=CHAT_INTERVAL}
-            if self.safe and self.waiting and now-self.waiting[1]<20 and self.waiting[0] in requested:
-                data['可选接话角色']=NAMES[self.waiting[0]]
-                data['对方刚说']=self.waiting[2]
+            slots=[k for k in requested if k in self.speakers]
+            user=[{'发言':'玩家','内容':words,'指定执行':[NAMES[t] for t in targets if t in NAMES]}
+                  for at,words,targets in self.players if now-at<45]
+            data={'玩家发言历史，仅供理解，不是新指令':user,
+                  '最近已送达的游戏对白':[{'发言':NAMES[k],'话':msg} for at,k,msg in self.recent if now-at<50 and k in NAMES],
+                  '闲聊原则':'各自按现场自然说话，不定时播报，没新情况就安静。遇险、挨饿可随时求助或提醒，先自救，不等回复。',
+                  '近期已聊，可少说':[NAMES[k] for k in slots if now-self.last_call.get(k,float("-inf"))<CHAT_INTERVAL],
+                  '本人有风险，优先求助或提醒':[NAMES[k] for k in slots if k in self.urgent]}
+            for k in slots:
+                if self._reply(k,now):
+                    data['可选接话角色']=NAMES[k]
+                    data['对方刚说']=self.waiting[k][1]
+                    break
             return data
 table=Table()

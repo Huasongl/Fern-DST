@@ -424,7 +424,7 @@ def _snack(row,denied,home):
             return step
 
 
-def night_tree(row, shift):
+def night_tree(row, shift, *, slot=SLOT, team_stock=None):
     """Only this proposal can walk away from a previous fire. Keep all other hazards."""
     from team_capabilities.survival.buddy_ration20 import _idle
     o = row["observation"]
@@ -436,10 +436,11 @@ def night_tree(row, shift):
         return
     # Only confirmed targets of our own actions count toward tonight's batch.
     # Wildfire spread is extra harvest, never a reason to stop early.
-    marks = {g:m for g,m in shift.overnight.items() if m["day"] == w.get("day")}
+    marks = {g:m for g,m in shift.overnight.items() if m["day"] == w.get("day") and m.get("slot",SLOT) == slot}
     if any(not m["confirmed"] for m in marks.values()):
         return
-    stock = bag["charcoal"] + sum(_stock(c)["charcoal"] for c in solo_chests(o))
+    stock = (bag["charcoal"] + sum(_stock(c)["charcoal"] for c in solo_chests(o))
+             if team_stock is None else max(bag["charcoal"], team_stock))
     if stock + len(marks) >= OPENING["cookpot"]["charcoal"]:
         return
     trees = (o.get("camp_work") or {}).get("trees") or ()
@@ -453,11 +454,11 @@ def night_tree(row, shift):
     other = [h for h in hazards if h.get("kind") != "fire"]
     view = dict(o, perception=dict(perception, hazards=other))
     local = dict(row, observation=view)
-    if not _idle(local, SLOT, w.get("world_id")):
+    if not _idle(local, slot, w.get("world_id")):
         return
     failed = {t["target"].get("tree_guid") for t in (row.get("current_task_board") or {}).get("tasks") or ()
               if t.get("status") in ("expired","failed") and (t.get("target") or {}).get("type") == "ignite_tree"}
-    return isolated_tree(local, solo=True, exclude=set(marks) | failed, fires=fires)
+    return isolated_tree(local, solo=slot==SLOT, exclude=set(marks) | failed, fires=fires)
 
 
 def observe_charcoal(row, shift):

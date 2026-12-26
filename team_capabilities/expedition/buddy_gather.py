@@ -72,7 +72,7 @@ def safe_window(row, *, stack_limit=14):
             and b.get("sanity",0)>.35*b.get("sanity_max",1))
 
 
-def safe_mining_window(row, *, stack_limit=14):
+def safe_mining_window(row, *, stack_limit=14, min_food=.50):
     """Safe-area mining/gathering window: separates passive work from combat and counts carried rations."""
     from team_capabilities.camp.buddy_supply import hunger_ready
     o = row["observation"]
@@ -85,7 +85,7 @@ def safe_mining_window(row, *, stack_limit=14):
             or row.get("_urgent_offers")):
         return False
     return (safe_work_health(b)
-            and hunger_ready(o, 0.50, min_raw=0.35, row=row)
+            and hunger_ready(o, min_food, min_raw=0.35, row=row)
             and b.get("sanity", 0) > 0.35 * b.get("sanity_max", 1))
 
 

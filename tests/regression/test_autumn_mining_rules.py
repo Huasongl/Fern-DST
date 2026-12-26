@@ -61,7 +61,7 @@ class AutumnMiningRulesTest(unittest.TestCase):
             self.d.board(k, self.s.team[k])
         return {k: t for k, (title, t) in orders.items() if title == "营地建设"}
 
-    def test_1_passive_frog_allows_mining_while_hostile_chasing_close_or_swarm_blocks(self):
+    def test_1_passive_frogs_allow_mining_unless_chased_swarming_or_raining(self):
         s = self.s
         o = s.a
         # Day 6: passive frog (Lua emits hostile=False, targeting_buddy=False) at distance 6 -> allow detour mining
@@ -80,19 +80,22 @@ class AutumnMiningRulesTest(unittest.TestCase):
         self.assertTrue(expedition_risk(o))
         self.assertNotIn("buddy3", self.plan(busy={"buddy2"}))
 
-        # Very close passive frog (< 3.5 tiles) -> block
-        o["enemies"] = [dict(prefab="frog", distance=3.0, hostile=False, targeting_buddy=False)]
+        from team_capabilities.survival.buddy_spring_summer import _collect_spring_hazards
+        from team_capabilities.perception.frog_risk import nearby_frogs
+        o["enemies"] = [dict(prefab="frog", guid=i, distance=3.0, hostile=False) for i in range(9)]
+        self.assertFalse(expedition_risk(o))
+        self.assertIn("buddy3", self.plan(busy={"buddy2"}))
+        second = dict(enemies=[dict(prefab="frog", guid=70+i) for i in range(8)])
+        self.assertFalse(_collect_spring_hazards([("a",o),("b",second)])["frog_rain_alert"])
+        self.assertEqual(nearby_frogs(dict(o,perception=dict(hazards=o["enemies"]))),9)
+        o["enemies"].append(dict(prefab="frog", guid=99, distance=8, hostile=False))
         self.assertTrue(expedition_risk(o))
         self.assertNotIn("buddy3", self.plan(busy={"buddy2"}))
-
-        # Frog swarm (>= 3 within 8 tiles) -> block
-        o["enemies"] = [
-            dict(prefab="frog", distance=6.0, hostile=False, targeting_buddy=False),
-            dict(prefab="frog", distance=7.0, hostile=False, targeting_buddy=False),
-            dict(prefab="frog", distance=7.5, hostile=False, targeting_buddy=False),
-        ]
+        o["enemies"] = []
+        o["world"]["frog_rain"] = True
         self.assertTrue(expedition_risk(o))
-        self.assertNotIn("buddy3", self.plan(busy={"buddy2"}))
+        self.assertTrue(_collect_spring_hazards([("a",o)])["frog_rain"])
+        o["world"]["frog_rain"] = False
 
         # Hostile spider -> always block
         o["enemies"] = [dict(prefab="spider", distance=10.0, hostile=True, targeting_buddy=False)]

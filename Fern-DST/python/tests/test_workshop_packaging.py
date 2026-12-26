@@ -87,7 +87,7 @@ class WorkshopPairingAndPackagingTests(unittest.TestCase):
         self.assertIn("1_install_agent.bat", buddy_main)
         self.assertIn("2_run_buddy.bat", buddy_main)
         self.assertIn('"jev_buddy_bridge_v1"', buddy_main)
-        self.assertIn('version="0.14.0"', buddy_main)
+        self.assertIn('version="0.15.0"', buddy_main)
         self.assertIn("Setup.cmd", buddy_main)
         self.assertIn("Play.cmd", buddy_main)
         self.assertLess(buddy_main.index("Pairing.parse"), buddy_main.index("return run(self,...)"))
@@ -105,7 +105,7 @@ class WorkshopPairingAndPackagingTests(unittest.TestCase):
             self.assertFalse((out_dir / "workshop" / "dst_player_agent").exists())
             self.assertFalse((out_dir / "dst_player_agent.zip").exists())
             expected_versions = {
-                "team_capabilities": "0.14.0",
+                "team_capabilities": "0.15.0",
             }
             for mod_id, meta in package_mods.MODS.items():
                 config_name = meta["config_name"]
@@ -211,7 +211,7 @@ class WorkshopPairingAndPackagingTests(unittest.TestCase):
                 self.assertTrue((install_dir / "python" / "mcp_agent" / "companion_agent.py").is_file())
                 self.assertEqual(
                     (install_dir / ".workshop_runner_version").read_text(encoding="utf-8").strip(),
-                    "team_capabilities:0.14.0",
+                    "team_capabilities:0.15.0",
                 )
 
     def test_one_click_installer_scripts_encoding_and_syntax(self):

@@ -101,7 +101,7 @@ def local_target(row, target):
     return kind in ("drop_item", "drop_item_stack")
 
 
-def _idle(row, slot, world, *, onsite=False, allow_safe_work=False):
+def _idle(row, slot, world, *, onsite=False, allow_safe_work=False, local_farm=False):
     o = row.get("observation") or {}
     b = o.get("buddy") or {}
     hh = row.get("household") or {}
@@ -112,6 +112,8 @@ def _idle(row, slot, world, *, onsite=False, allow_safe_work=False):
         if not urgent or can_work_at_cap(row, slot):
             return True
         stats = ratios(o)
+        if local_farm and urgent == "先解决口粮":
+            return stats.get("hunger", 0) >= .5 and stats.get("sanity", 0) > .35
         if allow_safe_work and urgent in ("先保命回血", "先解决口粮"):
             return (safe_work_health(b) and stats.get("sanity", 0) > .35
                     and hunger_ready(o, 0.50, min_raw=0.35, row=row))

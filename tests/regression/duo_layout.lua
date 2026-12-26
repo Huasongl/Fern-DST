@@ -176,6 +176,30 @@ local pot=place("cookpot")
 local chest=place("treasurechest")
 assert(S.d2(pot.x,pot.z,chest)>=9)
 assert(not B.candidates(G,E,a,"campfire",0,0,6))
+-- The future machine must fit even before its recipe has been unlocked.
+local area0=S.read(G,E,lab)
+local c=assert(area0.center)
+assert(not S.fit(area0,c.x,c.z,"storage") and not P.score(area0,c.x,c.z,G.TheWorld.Map))
+assert(S.d2(pit.x,pit.z,c)>15*15)
+local original=#objs
+for _,name in ipairs({"berrybush","grass","sapling"}) do
+    local xs,zs={},{}
+    for i=1,4 do
+        local area=S.read(G,E,lab)
+        local p=assert(R.sites(area,"dug_"..name)[1],name)
+        assert(p.remaining==5-i)
+        assert(S.d2(p.x,p.z,c)<15*15 and S.d2(p.x,p.z,c)>=3.5*3.5)
+        xs[p.x]=true;zs[p.z]=true
+        add(name,p)
+    end
+    local nx,nz=0,0
+    for _ in pairs(xs) do nx=nx+1 end
+    for _ in pairs(zs) do nz=nz+1 end
+    assert(nx==2 and nz==2)
+end
+local woods=assert(R.woodlot(S.read(G,E,lab),lab.x,lab.z,12)[1])
+assert(S.d2(woods.x,woods.z,c)>17*17)
+for i=#objs,original+1,-1 do objs[i]=nil end
 local first=R.sites(S.read(G,E,home),"dug_berrybush")[1]
 add("berrybush",first)
 local nextsite=R.sites(S.read(G,E,home),"dug_berrybush")[1]

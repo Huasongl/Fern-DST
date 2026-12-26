@@ -573,7 +573,7 @@ def notes(ctx):
                             and (own_recipes.get(rid) or {}).get("ready") and "craft" in own_caps):
                         scout_brief["自造神装候选"]=dict(type="inventory",prefab=rid,recipe_id=rid,count=1)
                 else:
-                    scout_brief["女武神自造神装"]="矛盔已齐，白天血量至少65%时可猎一两只同类青蛙或普通蜘蛛。饱食过半且白天剩至少90秒可猎落单高脚鸟，不追混群、不拆巢。先捡肉再取无守卫的蛋，怪物肉只入锅。"
+                    scout_brief["女武神自造神装"]="矛盔已齐，白天血量至少65%时可逐只猎普通蛙或猎一两只普通蜘蛛。饱食过半且白天剩至少90秒可猎落单高脚鸟，不追混群、不拆巢。先捡肉再取无守卫的蛋，怪物肉只入锅。"
                     if int(own_inv.get("trap",0) or 0)>=1:
                         scout_brief["草陷阱用法"]="白天或黄昏尽早用 deploy_structure_item 把 trap 放到实测空兔洞坐标，放完继续原任务，不守洞。"
                 missing_hat=[]

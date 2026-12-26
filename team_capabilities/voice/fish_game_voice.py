@@ -164,7 +164,7 @@ def with_speech(base):
                     or self.new_intent(k,row) or kw.get('outcome')=='completed')
                 solo=getattr(self,"remarks",None)
                 aside=solo and solo.optional(k,line(kw.get('text')) or "",kw.get("outcome"))
-                if not planned and not direct and not aside and not table.allow(k,line(kw.get('text')),kw.get('outcome')):
+                if not direct and not aside and not table.allow(k,line(kw.get('text')),kw.get('outcome')):
                     print('自主执行，略过日常对白',SLOTS.get(k),flush=True)
                     return {'accepted':False,'quiet':True}
             try:data=await super().rpc(name,**kw)

@@ -16,6 +16,7 @@ Completes full 4-season survival coverage alongside ``buddy_harvest.py``
 from __future__ import annotations
 
 from collections import Counter
+from team_capabilities.perception.frog_risk import FROG_SWARM_THRESHOLD, nearby_frogs, frog_rain
 import math
 from typing import Any
 
@@ -30,7 +31,7 @@ MOISTURE_CRITICAL: float = 60.0
 HEAT_CAUTION_C: float = 58.0
 HEAT_CRITICAL_C: float = 65.0
 
-FROG_SWARM_THRESHOLD: int = 3
+
 SPRING_SEED_TARGET: int = 4
 SUMMER_SEED_TARGET: int = 4
 
@@ -489,48 +490,22 @@ def _collect_verified_stocks(
 
 
 def _collect_spring_hazards(active_actors: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
-    seen_frog_guids: set[Any] = set()
-    frog_count = 0
+    frog_count = max((nearby_frogs(obs) for _, obs in active_actors), default=0)
+    raining_frogs = any(frog_rain(obs) for _, obs in active_actors)
     moose_prefabs: set[str] = set()
-
-    def inspect_entry(entry: Any) -> None:
-        nonlocal frog_count
-        if isinstance(entry, str):
-            prefab = _norm_str(entry)
-            if prefab == "frog":
-                frog_count += 1
-            elif prefab in SPRING_BOSS_PREFABS:
-                moose_prefabs.add(prefab)
-            return
-        if not isinstance(entry, dict):
-            return
-        prefab = _norm_str(entry.get("prefab") or entry.get("kind") or entry.get("type") or entry.get("name"))
-        if not prefab:
-            return
-        if prefab == "frog":
-            guid = entry.get("guid")
-            if guid is not None:
-                if guid in seen_frog_guids:
-                    return
-                seen_frog_guids.add(guid)
-            frog_count += 1
-        elif prefab in SPRING_BOSS_PREFABS:
-            moose_prefabs.add(prefab)
-
     for _, obs in active_actors:
-        for enemy in _as_list(obs.get("enemies")):
-            inspect_entry(enemy)
-        perception = _as_dict(obs.get("perception"))
-        for hazard in _as_list(perception.get("hazards")):
-            inspect_entry(hazard)
-
-    frog_rain_alert = frog_count >= FROG_SWARM_THRESHOLD
+        for entry in _as_list(obs.get("enemies")) + _as_list(_as_dict(obs.get("perception")).get("hazards")):
+            data = _as_dict(entry)
+            prefab = _norm_str(entry if isinstance(entry, str) else
+                               data.get("prefab") or data.get("kind") or data.get("type") or data.get("name"))
+            if prefab in SPRING_BOSS_PREFABS:
+                moose_prefabs.add(prefab)
+    frog_rain_alert = raining_frogs or frog_count >= FROG_SWARM_THRESHOLD
     moose_present = bool(moose_prefabs)
     warnings: list[str] = []
     if frog_rain_alert:
-        warnings.append(
-            f"检测到青蛙雨/蛙群威胁（附近发现 {frog_count} 只青蛙 >= {FROG_SWARM_THRESHOLD}），严禁正面纠缠，立即规避并退回营地安全区"
-        )
+        cause = "青蛙雨" if raining_frogs else f"局部蛙群（{frog_count} 只）"
+        warnings.append(f"检测到{cause}，受影响的伙伴绕开密集区域，脱险后继续原任务。")
     if moose_present:
         boss_str = "/".join(sorted(moose_prefabs))
         warnings.append(
@@ -538,6 +513,7 @@ def _collect_spring_hazards(active_actors: list[tuple[str, dict[str, Any]]]) -> 
         )
 
     return {
+        "frog_rain": raining_frogs,
         "frog_count": frog_count,
         "frog_rain_alert": frog_rain_alert,
         "moose_present": moose_present,
@@ -818,6 +794,7 @@ def evaluate_warm_seasons(
                 worst_moisture_tier = info["moisture_tier"]
 
     spring_hazards = _collect_spring_hazards(active_actors) if spring_active else {
+        "frog_rain": False,
         "frog_count": 0,
         "frog_rain_alert": False,
         "moose_present": False,
@@ -1099,14 +1076,14 @@ def evaluate_warm_seasons(
     if spring_active and spring_hazards["avoidance_required"]:
         hazard_tags: list[str] = []
         if spring_hazards["frog_rain_alert"]:
-            hazard_tags.append(f"青蛙群×{spring_hazards['frog_count']}")
+            hazard_tags.append("青蛙雨" if spring_hazards["frog_rain"] else f"青蛙群×{spring_hazards['frog_count']}")
         if spring_hazards["moose_present"]:
             hazard_tags.extend(spring_hazards["moose_entities"])
         add_action(
             slot=manager_slot,
             priority=15,
             kind="spring_hazard_avoid",
-            reason=f"春季野外威胁告警（{'、'.join(hazard_tags)}），立即绕行避战并退回营地安全区",
+            reason=f"春季野外威胁告警（{'、'.join(hazard_tags)}），受影响者局部绕行避战，其他人继续原任务",
             recovery="威胁离开观测范围或雨停蛙散后再恢复外围采集",
         )
 
@@ -1341,7 +1318,7 @@ def evaluate_warm_seasons(
         if not has_lightning_rod:
             sp_parts.append("缺避雷针(lightning_rod)")
         if spring_hazards["frog_rain_alert"]:
-            sp_parts.append(f"蛙群威胁×{spring_hazards['frog_count']}")
+            sp_parts.append("青蛙雨" if spring_hazards["frog_rain"] else f"蛙群威胁×{spring_hazards['frog_count']}")
         if spring_hazards["moose_present"]:
             sp_parts.append(f"Boss威胁({'/'.join(spring_hazards['moose_entities'])})")
         sp_parts.append(f"春种={spring_crops['viable_total']}/{SPRING_SEED_TARGET}")

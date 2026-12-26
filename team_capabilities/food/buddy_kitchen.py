@@ -10,10 +10,11 @@ def _empty(pot):
             and not pot.get("items") and not pot.get("product"))
 
 
-def _free(obs, own):
+def _free(obs, own, *, personal=False):
     from team_capabilities.survival.buddy_sanity_health import _is_food_stale_or_spoiled
 
-    free = _counts(obs["buddy"].get("inventory")) & _counts(own.get("available"))
+    bag = _counts(obs["buddy"].get("inventory"))
+    free = bag - _counts(own.get("reserved")) if personal else bag & _counts(own.get("available"))
     for item in obs.get("foods") or ():
         if not item.get("container_guid") and _is_food_stale_or_spoiled(item):
             free.pop(item.get("prefab"), None)
@@ -103,7 +104,7 @@ def meal_plan(row, restricted, supply=None):
     """Return (target, shortage) against this frame only. Shortages never authorize cooking."""
     from team_capabilities.camp.buddy_camp import ratios
     from team_capabilities.camp.buddy_foundation import site_threat
-    from team_capabilities.combat.buddy_hunts import RATIONS, dist
+    from team_capabilities.combat.buddy_hunts import COOKED, RATIONS, dist
     from team_capabilities.survival.buddy_ration20 import _idle
 
     o = row.get("observation") or {}
@@ -117,12 +118,17 @@ def meal_plan(row, restricted, supply=None):
     solo = _solo_cook(row)
     slot = _cook_slot(row)
     own = members.get(slot) or {}
+    personal = (slot=="buddy4" and row.get("_independent_cook") and b.get("prefab")=="wathgrithr"
+                and not supply and not any((b.get("inventory") or {}).get(p) for p in COOKED)
+                and not row.get("_kitchen_diner"))
+    warning = (h.get("alerts") or {}).get(slot)
     if (o.get("buddy_id") != slot or (slot=="buddy2" and b.get("prefab") not in ("wilson", "wickerbottom"))
             or row.get("is_self") or o.get("is_self") or "cook_meal" in restricted
             or work.get("available") is not True or "cook_meal" not in (o.get("capabilities") or ())
             or dist(home,b.get("position")) > 10 or not home.get("id")
-            or slot in (h.get("alerts") or {}) or site_threat(o) or o.get("escape")
-            or not _idle(row,slot,w.get("world_id")) or b["hunger"] < (.4 if solo else .60)*b["hunger_max"]
+            or (warning and not (personal and warning=="先解决口粮"))
+            or site_threat(o) or o.get("escape")
+            or not _idle(row,slot,w.get("world_id")) or b["hunger"] < (.2 if personal else .4 if solo else .60)*b["hunger_max"]
             or None in reserved_pots(row)):
         return
     # After a successful harvest the *empty* fixture is reusable. A failed or
@@ -143,16 +149,16 @@ def meal_plan(row, restricted, supply=None):
     if not usable:
         return
     bid = min(usable, key=lambda p:(dist(p,b["position"]),p["id"]))["id"]
-    free = _free(o,own)
+    free = _free(o,own,personal=personal)
     guard = members.get("buddy4") or {}
-    need = row.get("_kitchen_need")
+    need = "guard" if personal else row.get("_kitchen_need")
     if not need:
         if guard.get("verified") and not any((guard.get("stock") or {}).get(p) for p in RATIONS):
             need = "guard"
         elif ratios(o).get("health",1) < .70:
             need = "health"
     from team_capabilities.food.meal_value import meal_rank
-    diner = row.get("_kitchen_diner") or (guard if need in ("guard","guard_health","urgent_guard") else b)
+    diner = b if personal else row.get("_kitchen_diner") or (guard if need in ("guard","guard_health","urgent_guard") else b)
     options = []
     supplied = _counts(supply)
     for recipe in work.get("meals") or ():
@@ -162,6 +168,10 @@ def meal_plan(row, restricted, supply=None):
         seconds = recipe.get("cook_seconds", 40)
         left = w.get("seconds_until_next_phase")
         if not _valid(seconds) or not _valid(left) or seconds < 0 or left < seconds+15:
+            continue
+        # Leave a margin for staging, harvest and eating. Never wait on a
+        # slow recipe when hungry enough to need a quick roast instead.
+        if personal and b["hunger"] <= .2*(seconds+30):
             continue
         try:
             target = dict(type="cook_meal", **validate_target(dict(

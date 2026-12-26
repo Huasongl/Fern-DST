@@ -75,6 +75,21 @@ class SoloKitchen(unittest.TestCase):
                         data=dict(task_key=args["task_key"],count=1)),self.o)
             self.assertNotEqual(c.next_action(self.o)[2]["task_key"],args["task_key"])
 
+    def test_survival_progress_replays_mixed_receipts_without_a_live_action(self):
+        receipts = [dict(task_key=k, count=n) for k,n in (
+            ("peer", 12), ("roast", 1), ("base", 2), ("base_h_salve", 1),
+            ("base_e_froglegs", 3), ("base_f_log", 2), ("base", 1))]
+        state = {"_companion": {"transfer_receipts": receipts}}
+        for metric,expected in (
+                ("hunger_ratio", {"hunger_eaten": 2}),
+                ("health_ratio", {"heal_counts":{"salve":1}, "eat_counts":{"froglegs":3}}),
+                ("thermal_comfort", {"thermal_fuel_counts":{"log":2}})):
+            with self.subTest(metric=metric):
+                record = dict(transfer_key="base", roast_keys={"froglegs":"roast","meat":"later"})
+                for _ in range(2):
+                    CompanionTasks.progress({"target":{"type":metric}}, record, state)
+                self.assertEqual(record, dict(transfer_key="base", roast_keys={"meat":"later"}, **expected))
+
     def test_duo_local_meals_reserve_each_pot_and_expand_on_backlog(self):
         from copy import deepcopy
         from team_capabilities.runtime.buddy_config import restricted_actions_for

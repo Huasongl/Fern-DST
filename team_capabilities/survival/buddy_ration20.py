@@ -94,7 +94,15 @@ def cooking_step(row,slot,restricted):
     if approach:return approach
     fires=[f for f in (o.get("refueling") or {}).get("targets") or ()
            if f.get("prefab") in ("campfire","firepit") and _valid(f.get("distance")) and f["distance"]<=15]
-    for f in fires:
+    for f in sorted(fires,key=lambda fire:fire["distance"]):
+        if (not f.get("lit") and f.get("building_id") and 3<f["distance"]<=15 and bag["log"]
+                and {"refuel","move"}<=set(o.get("capabilities") or ())
+                and not {"refuel","move","move_to"}.intersection(restricted)):
+            for site in (o.get("places") or {}).get("buildings") or ():
+                if (site.get("id")==f["building_id"] and site.get("status")=="observed"
+                        and site.get("prefab")==f["prefab"] and _point(site)
+                        and abs(dist(b["position"],site)-f["distance"])<=1):
+                    return dict(type="move_to",x=site["x"],z=site["z"],arrival_radius=2)
         if (not f.get("lit") and f.get("building_id") and f["distance"]<=3 and bag["log"]
                 and "refuel" in o.get("capabilities",()) and any(v.get("id")==f["building_id"]
                     and v.get("arrived") and v.get("status")=="observed"
@@ -155,7 +163,6 @@ def ration(rows):
     full=any((g.get("inventory") or {}).get(p) for p in COOKED) or (raw and not hungry)
     choices=COOKED if raw else COOKED+MEAT
     offers=[]
-    meet=[]
     pickups=[]
     for slot,row in ready.items():
         o=row["observation"]; b=o["buddy"]; w=o["world"]
@@ -171,30 +178,10 @@ def ration(rows):
             _is_food_stale_or_spoiled(f) for f in o.get("foods") or () if f.get("prefab")==p)),None)
         if meat and slot!="buddy4":
             d=dist(b.get("position"),g.get("position"))
-            if ("buddy4" in ready and d<=5 and "give_buddy" in o.get("capabilities",())
+            if ("buddy4" in ready and d<=3 and "give_buddy" in o.get("capabilities",())
                     and max(len(g.get("inventory") or {}),len(g.get("items") or []))<12
                     and g["hunger"]<.85*g["hunger_max"] and ratio>.50):
                 offers.append((meat in MEAT,d,slot,meat))
-            elif ("buddy4" in ready and not raw and g["hunger"]<=.5*g["hunger_max"]
-                    and ratio>.5 and 5<d<=32 and w.get("phase")=="day"
-                    and (w.get("seconds_until_next_phase") or 0)>30+d/2
-                    and "give_buddy" in o.get("capabilities",()) and "move" in o.get("capabilities",())
-                    and (d<=18 or "search" in o["capabilities"]) and not bag["goldnugget"]
-                    and max(len(g.get("inventory") or {}),len(g.get("items") or []))<12
-                    and not (row.get("current_task_board") or {}).get("residence_constraint")
-                    and not any(r.get("interaction",{}).get("messages") for r in (row,ready["buddy4"]))
-                    and not any((r["observation"].get("perception") or {}).get("hazards")
-                                for r in (row,ready["buddy4"]))):
-                # Approach only. The next snapshot must still prove proximity,
-                # ownership and need before any native give can be scheduled.
-                meet.append((meat in MEAT,d,slot))
-            elif ratio>.50 and meat in MEAT and not bag["goldnugget"]:
-                home=(o.get("places") or {}).get("home") or {}
-                distance=dist(home,b.get("position"))
-                if (home.get("id") and distance>8 and light(o) and "home" in o.get("capabilities",())
-                        and w.get("phase") in ("day","dusk")
-                        and (w.get("seconds_until_next_phase") or 0)>25+distance/3):
-                    orders.setdefault(slot,dict(type="return_home",home_id=home["id"]))
         if (w.get("phase") in ("day","dusk") and (w.get("seconds_until_next_phase") or 0)>20
                 and not bag["goldnugget"] and max(len(bag),len(b.get("items") or []))<12
                 and sum(bag[p] for p in choices)<2):
@@ -205,14 +192,12 @@ def ration(rows):
                 if (item.get("can_take") is not False and not _is_food_stale_or_spoiled(item)
                         and item["guid"] not in (o.get("_team_claimed_guids") or ())):
                     pickups.append((slot!="buddy4",item["distance"],slot,take))
-    if offers:
-        _,_,sender,p=min(offers)
-        orders[sender]=dict(type="give_buddy",target_buddy_id="buddy4",prefab=p,count=1)
-    elif meet and not any(not item[0] for item in pickups):
-        _,_,sender=min(meet)
-        pos=g["position"]
-        orders.setdefault(sender,dict(type="move_to",x=pos["x"],z=pos["z"],arrival_radius=2))
-    elif pickups:
+    # The fallback roster can still eat or pick up loose food. Never send
+    # a courier to the guard, even while the rest of the team reconnects.
+    if pickups:
         _,_,slot,take=min(pickups)
         if (orders.get(slot) or {}).get("type")!="eat":orders[slot]=take
+    elif offers:
+        _,_,sender,p=min(offers)
+        orders.setdefault(sender,dict(type="give_buddy",target_buddy_id="buddy4",prefab=p,count=1))
     return orders

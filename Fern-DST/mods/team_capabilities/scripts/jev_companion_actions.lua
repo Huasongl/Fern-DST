@@ -526,15 +526,15 @@ function M.new(G,E)
         end
         return {available=true,ratio_available=true,targets=targets}
     end
-    -- Only the opted-in solo Wendy host may prepare charcoal in autumn woodland.
-    -- Keep the ordinary isolation rules for all other actors and seasons.
+    -- The local scheduler checks the roster and stock before every ignition.
     local function woodland_charcoal(a)
         local slot=a._jev_companion_slot
         local state=G.TheWorld and G.TheWorld.state
         return state and state.season=="autumn" and not state.israining and not state.issnowing
-            and slot and slot.id=="buddy1" and slot.host_manager==true and a.prefab=="wendy"
+            and slot and ((slot.id=="buddy3" and a.prefab=="winona" and a._jev_companion_owner~=nil)
+            or (slot.id=="buddy1" and slot.host_manager==true and a.prefab=="wendy"
             and a.userid and a.userid~="" and a._jev_companion_owner==a.userid
-            and E.is_host_manager and E.is_host_manager(a)
+            and E.is_host_manager and E.is_host_manager(a)))
     end
     local function wild_fuel(e)
         return IGNITE_TREES[e.prefab] or e.prefab=="grass" or e.prefab=="sapling"

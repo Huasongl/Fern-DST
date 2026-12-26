@@ -115,6 +115,10 @@ def _mine_handoff(offers, rows, busy, limits):
         job = (row.get("_strategy") or {}).get("job")
         if job not in ("mine", "deliver") or slot in busy or not allowed(row):
             continue
+        if row.get("_independent_cook"):
+            from team_capabilities.combat.buddy_hunts import science_deferral
+            if science_deferral(row):
+                continue
         o = row["observation"]
         if (not opening_safe(row, slot, until=5) or not light(o) or not science_safe(row)
                 or o["world"].get("phase") != "day" or o["world"].get("seconds_until_next_phase", 0)<70):

@@ -474,7 +474,8 @@ class PondDispatch:
         demand = demand or planned_fishing
         if guard_short and "buddy4" in rows and _obs(rows["buddy4"])["buddy"].get("prefab")=="wathgrithr":
             for slot in ("buddy1","buddy4"):
-                if slot in rows:rows[slot]["_guard_needs_meat"]=True
+                if slot in rows and (slot == "buddy4" or not rows[slot].get("_independent_cook")):
+                    rows[slot]["_guard_needs_meat"]=True
         if not t and not demand:
             return out
         rods = _rod_exists(rows)

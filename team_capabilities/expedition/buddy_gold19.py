@@ -35,7 +35,7 @@ def idle(row,k,dead=(),*,solo_host=False):
             and (row['observation']['world'].get('seconds_until_next_phase') or 0)>=15)
 
 
-def science_safe(row, *, stack_limit=14):
+def science_safe(row, *, stack_limit=14, min_food=.50):
     """Safe-area mining allows lower HP than combat and counts carried rations."""
     o = row['observation']
     b = o.get('buddy') or {}
@@ -43,10 +43,10 @@ def science_safe(row, *, stack_limit=14):
     if not all(_valid(v) and v>0 for v in (hp,base,b.get('sanity'),b.get('hunger'),
                                             b.get('sanity_max'),b.get('hunger_max'))):
         return False
-    return safe_mining_window(row,stack_limit=stack_limit) and not expedition_risk(o)
+    return safe_mining_window(row,stack_limit=stack_limit,min_food=min_food) and not expedition_risk(o)
 
 
-def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING):
+def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING, min_food=.50):
     """Return a ranked native step, with the actual inventory count as the baseline."""
     from team_capabilities.perception.safety import safe_pick
     o = row['observation']
@@ -55,7 +55,7 @@ def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING
     blocked = set(row.get('unsafe_products') or ())
     member = row['household']['members'][slot]
     reserved = _counts(member.get('reserved'))
-    if (not science_safe(row,stack_limit=pack_limit) or not {'inventory','collect'} <= caps or product in blocked
+    if (not science_safe(row,stack_limit=pack_limit,min_food=min_food) or not {'inventory','collect'} <= caps or product in blocked
             or not light(o) or w.get('israining') or w.get('issnowing')
             or max(len(bag),len(b.get('items') or ())) >= pack_limit):
         return

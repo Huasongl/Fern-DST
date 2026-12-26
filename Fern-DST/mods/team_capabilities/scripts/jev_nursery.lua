@@ -27,15 +27,15 @@ function M.reachable(G,E,a,x,z)
     return true
 end
 
-local function site(G,E,a,home,entities,items)
+local function site(G,E,a,home,entities,items,batch,bag)
     local area=Space.read(G,E,home,entities)
     for _,name in ipairs(roots) do
         local item=items[name]
         if item then
             for _,p in ipairs(Rows.sites(area,name)) do
-                if M.reachable(G,E,a,p.x,p.z)
+                if (not batch or (bag[name] or 0)>=p.remaining) and M.reachable(G,E,a,p.x,p.z)
                     and item.components.deployable:CanDeploy(G.Vector3(p.x,0,p.z)) then
-                    return {prefab=name,x=p.x,z=p.z}
+                    return {prefab=name,x=p.x,z=p.z,remaining=p.remaining}
                 end
             end
         end
@@ -44,9 +44,11 @@ end
 
 function M.camp_sites(G,E,a,name,cx,cz,radius)
     local h=(a._jev_companion_places or {}).home
-    if not h or not crops[name:match("^dug_(.+)$")] or dist2(cx,cz,h)>144 then return end
-    -- Model-directed planting can use a generic home target. Explicit remote
-    -- planting and tree seeds keep their original native deployment.
+    if not h or dist2(cx,cz,h)>144 then return end
+    if name=="pinecone" or name=="acorn" or name=="twiggy_nut" then
+        return Rows.woodlot(Space.read(G,E,h),cx,cz,radius)
+    end
+    if not crops[name:match("^dug_(.+)$")] then return end
     return Rows.sites(Space.read(G,E,h),name,cx,cz,radius)
 end
 
@@ -117,7 +119,7 @@ function M.scan(G,E,a,state,entities)
                     return i:IsValid() and i.components.deployable and i.prefab and crops[i.prefab:match("^dug_(.+)$")]
                 end)
                 for _,i in ipairs(held) do items[i.prefab]=i end
-                stock.site=site(G,E,a,home,entities,items)
+                stock.site=site(G,E,a,home,entities,items,state.farm and not state.farm.solo_storage,bag)
                 break
             end
         end

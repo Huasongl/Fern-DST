@@ -78,8 +78,13 @@ def gold_leg(row):
     budget=min(w.get("seconds_until_next_phase",0)-55,
                (b.get("hunger",0)-.35*b.get("hunger_max",150))/.2)
     hazards=[p for p in hh.get("hunt_marks",()) if point(p) and
-             p.get("kind") not in {"rabbit","perd","pond"}]
-    for site in sorted(hh.get("gold_sites") or (),key=lambda s:dist(pos,s)):
+             p.get("kind") not in {"rabbit","perd","pond","frog"}]
+    sites=[s for s in hh.get("gold_sites") or () if point(s)]
+    # Scout only the near edge of a reported quarry. A nest is never counted
+    # as ore, and the same 18-unit stand-off applies to the bird and its nest.
+    if row.get("_independent_cook") and not sites:
+        sites=[m for m in hazards if m.get("kind")=="tallbirdnest"]
+    for site in sorted(sites,key=lambda s:dist(pos,s)):
         d=dist(pos,site)
         if not 15<d<=min(330,3*budget):continue
         dx,dz=site["x"]-pos["x"],site["z"]-pos["z"]
@@ -124,19 +129,20 @@ def first_guard(row, slot, restricted):
     armor=any(g.get("prefab")=="wathgrithrhat" for g in gear)
     rest=guard_rest(row,slot,restricted)
     if rest:return rest
-    if (b.get("prefab")!="wathgrithr" or w.get("phase")!="day" or w.get("season")!="autumn" or o.get("escape")
-            or (w.get("day") or 99)>20 or b["hunger"]<50 or b["health"]<40
+    if (b.get("prefab")!="wathgrithr" or w.get("phase") not in ("day","dusk") or w.get("season")!="autumn" or o.get("escape")
+            or (w.get("day") or 99)>20 or b["health"]<40
             or "inventory" in restricted or "craft" in restricted or "craft" not in caps):
         return
     hh=row.get("household") or {}
     member=(hh.get("members") or {}).get(slot) or {}
-    if not member.get("verified") or member.get("jobs") or hh.get("transfers"):return
+    if not member.get("verified") or member.get("jobs") or any(
+            slot in (t.get("sender"), t.get("recipient")) for t in hh.get("transfers") or ()):return
     inv=b.get("inventory") or {}
     reserved=member.get("reserved") or {}
     needs={}
     from team_capabilities.camp.buddy_supply import save_first_gold
     keep_gold=save_first_gold(o,hh.get("members",{}))
-    if (row.get("_strategy") or {}).get("guard_gold",0)>0:
+    if row.get("_independent_cook") or (row.get("_strategy") or {}).get("guard_gold",0)>0:
         keep_gold=False
     # Never spend the spear's gold on a ready helmet while gathering flint.
     if not (weapon or inv.get("spear_wathgrithr")):name="spear_wathgrithr"
@@ -155,9 +161,11 @@ def first_guard(row, slot, restricted):
         if p=="twigs" and not light(o):reserve+=2
         if p=="goldnugget" and keep_gold:reserve+=1
         needs[p]=needs.get(p,reserve)+ingredient["count"]
+    if w["phase"]=="dusk" and (not row.get("_independent_cook") or not light(o) or name=="hambat"):
+        return
     if recipe.get("ready") and all(inv.get(p,0)>=n for p,n in needs.items()):
         return dict(type="inventory",prefab=name,recipe_id=name,count=1)
-    if name=="hambat":return
+    if w["phase"]!="day" or name=="hambat" or b["hunger"]<50:return
     if not needs or "collect" in restricted or "collect" not in caps:return
     from team_capabilities.expedition.buddy_gold19 import mining_step, has_pick
     from team_capabilities.camp.buddy_supply import expedition_risk
@@ -165,20 +173,24 @@ def first_guard(row, slot, restricted):
     missing={p:needs[p] for p in ("goldnugget","rocks","flint","twigs") if needs.get(p,0)>inv.get(p,0)}
     loose=loose_supply(row,missing,10)
     if loose:return loose
-    if not missing or not light(o) or b["hunger"]<=.5*b.get("hunger_max",150):return
+    if not missing or not light(o):return
+    low=b["hunger"]<=.5*b.get("hunger_max",150)
+    if low and not (row.get("_independent_cook") and "goldnugget" in missing and has_pick(o)):return
     allowed=(caps|{"inventory"})-set(restricted)
     # Reuse the science miner's pickaxe recipe, local vein check and terrain search.
     # Mine one drop at a time so newly acquired materials can unlock a recipe immediately.
     for product in ("goldnugget","rocks"):
         if product not in missing:continue
-        step=mining_step(row,slot,allowed,product)
+        step=mining_step(row,slot,allowed,product,min_food=.40 if low else .50)
         if step:
             target=step[1]
             if (product=="goldnugget" and target.get("source_prefabs") and target.get("allow_search")
                     and "move_to" not in restricted and hh.get("world_id")==w.get("world_id")):
                 leg=gold_leg(row)
                 if leg:return leg
+            if low and target.get("allow_search"):return
             return target
+    if low:return
     if ({"search","move"}<=allowed and w["seconds_until_next_phase"]>=65
             and (has_pick(o) or not {"goldnugget","rocks"}.intersection(missing))):
         for p in ("flint","twigs"):

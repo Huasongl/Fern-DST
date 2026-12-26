@@ -7,7 +7,7 @@ description = [[
 F8 切换视角，Shift+F8 开关轮播，Ctrl+F8 回房主。按 Y 输入 /buddy auto off 暂停自主行动。基于 wjc1207 的 Fern-DST。
 ]]
 author = "Retard Wang"
-version = "0.14.0"
+version = "0.15.0"
 forumthread = ""
 
 icon_atlas = "modicon.xml"

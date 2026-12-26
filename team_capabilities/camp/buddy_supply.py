@@ -1,5 +1,6 @@
 """One advisory step for camp construction or common supplies. No RPC or task submission."""
 import math
+from team_capabilities.perception.frog_risk import FROG_SWARM_THRESHOLD, frog_rain, nearby_frogs
 from collections import Counter
 import re
 
@@ -49,36 +50,19 @@ def enemy_risk_level(e):
 
 
 def passive_frog_safe(enemies):
-    """Ordinary non-chasing frogs allow mining detours unless colliding or swarming."""
-    close_frogs = 0
-    for e in enemies or ():
-        if enemy_risk_level(e) != "cautious":
-            continue
-        d = e.get("distance")
-        if _valid(d):
-            if d < 3.5:
-                return False
-            if d <= 8.0:
-                close_frogs += 1
-    return close_frogs < 3
+    return nearby_frogs({"enemies": enemies}) < FROG_SWARM_THRESHOLD
 
 
 def expedition_risk(o, *, allow_passive_frog=True):
-    # Nearby wildlife shares a list with combat targets. Unknown flags, nests,
-    # aggro and server hazard zones still block autonomous departures; passive
-    # non-chasing frogs are downgraded to cautious detour unless swarming/close.
+    # Passing ordinary frogs is different from starting work under attack.
     if o.get("escape") or (o.get("perception") or {}).get("hazards"):
         return True
-    enemies = o.get("enemies") or ()
-    has_cautious = False
-    for e in enemies:
-        level = enemy_risk_level(e)
-        if level in ("critical", "hostile"):
-            return True
-        if level == "cautious":
-            has_cautious = True
-    if has_cautious and (not allow_passive_frog or not passive_frog_safe(enemies)):
+    if frog_rain(o) or nearby_frogs(o) >= FROG_SWARM_THRESHOLD:
         return True
+    for e in o.get("enemies") or ():
+        level = enemy_risk_level(e)
+        if level in ("critical", "hostile") or (level == "cautious" and not allow_passive_frog):
+            return True
     return False
 
 
@@ -547,6 +531,9 @@ def nursery_trip(row,slot,restricted,returned,scouts):
         node=min(nodes,key=lambda t:t["distance"])
         if node["distance"]>9 or not safe_pick(o,node):continue
         pick=next((t for t in near if t.get("guid")==node.get("guid") and t.get("kind")=="pick"),None)
+        if node.get("wild_ready") and not set(("work","equip","collect")).intersection(restricted):
+            return dict(type="inventory",prefab=product,count=bag[product]+1,dig_guid=node["guid"],
+                        source_prefabs=[plant],allow_search=False)
         if pick:
             p=pick.get("product")
             if p in ("cutgrass","twigs") and p not in blocked:

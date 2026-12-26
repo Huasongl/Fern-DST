@@ -42,6 +42,38 @@ class GuardHunter(TestCase):
         validate_plan(patch,self.row)
         return patch["tasks"][0]["target"]
 
+    def test_dusk_at_mine_uses_gold_before_lab(self):
+        from team_capabilities.camp.buddy_camp_dispatch import CampDispatch
+        self.b.update(position=dict(x=127,z=-41),hunger=60.9,hunger_max=120)
+        self.bag.update(twigs=4,flint=7,rocks=9,goldnugget=2,smallmeat=1)
+        self.pick()
+        for row in self.rows.values():
+            o=row["observation"]
+            o["world"].update(day=1,phase="dusk",seconds_until_next_phase=40)
+            o["recipes"]["researchlab"]=recipe("researchlab",dict(log=4,rocks=4,goldnugget=1))
+        self.o["recipes"]["spear_wathgrithr"]["ready"]=True
+        self.sync()
+        camp=CampDispatch()
+        camp.plan(self.rows,1,{},cfg={"independent_squad":True})
+        self.assertFalse(self.row.get("_lab_hold"))
+        target=camp.board("buddy4",self.row)["tasks"][0]["target"]
+        self.assertEqual(target["recipe_id"],"spear_wathgrithr")
+
+    def test_hungry_hunter_can_approach_cold_pit_with_fuel(self):
+        from team_capabilities.survival.buddy_ration20 import cooking_step
+        self.b.update(hunger=29,position=dict(x=0,z=0))
+        self.bag.update(log=1,froglegs=1)
+        self.o["capabilities"].append("refuel")
+        self.o["foods"]=[dict(prefab="froglegs",count=1,hunger_delta=12.5)]
+        self.o["places"]["buildings"]=[dict(prefab="firepit",id="building:89",x=11,z=0,status="observed")]
+        self.o["refueling"]=dict(targets=[dict(prefab="firepit",building_id="building:89",distance=11,lit=False)])
+        self.sync()
+        self.assertEqual(cooking_step(self.row,"buddy4",())["type"],"move_to")
+        self.b["position"]["x"]=10
+        self.o["places"]["buildings"][0]["arrived"]=True
+        self.o["refueling"]["targets"][0]["distance"]=1
+        self.assertEqual(cooking_step(self.row,"buddy4",())["type"],"refuel")
+
     def pick(self):
         self.o["equipment"].append(dict(prefab="pickaxe",usable=True,guid=24,tools=["MINE"],equipped=False))
         self.bag["pickaxe"]=1
@@ -52,6 +84,74 @@ class GuardHunter(TestCase):
             dict(prefab="wathgrithrhat",guid=25,slot="head",usable=True,equipped=False,armor=.8),
             dict(prefab="spear_wathgrithr",guid=26,slot="hands",usable=True,equipped=False,damage=42)]
         self.sync()
+
+    def test_half_fed_guard_can_scout_a_nest_edge_but_prefers_ready_pond(self):
+        self.row["_independent_cook"]=True
+        self.b.update(hunger=58,hunger_max=120)
+        self.bag.update(twigs=3,flint=5)
+        self.pick()
+        self.hh["hunt_marks"]=[dict(kind="tallbirdnest",x=55,z=2,age=1)]
+        t=self.patch()
+        self.assertEqual(t["type"],"move_to")
+        self.assertEqual(t["x"],37)
+        self.hh["hunt_marks"].append(dict(kind="pond",x=-42,z=2,age=1))
+        self.assertLess(self.patch()["x"],0)
+        self.hh["hunt_marks"][-1]["frog_recheck_days"]=.15
+        self.assertEqual(self.patch()["x"],37)
+        self.b["hunger"]=18
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+
+    def test_independent_first_gold_is_available_for_the_spear(self):
+        self.row["_independent_cook"]=True
+        self.pick()
+        self.hh["gold_sites"]=[dict(x=41,z=2)]
+        self.assertEqual(self.patch()["type"],"move_to")
+        self.bag.update(twigs=3,flint=3,goldnugget=2)
+        self.o["recipes"]["spear_wathgrithr"]["ready"]=True
+        self.sync()
+        self.assertEqual(self.patch()["recipe_id"],"spear_wathgrithr")
+        self.bag.update(spear_wathgrithr=1,twigs=1,flint=1,goldnugget=2,rocks=2)
+        self.o["recipes"]["wathgrithrhat"]["ready"]=True
+        self.sync()
+        self.assertEqual(self.patch()["recipe_id"],"wathgrithrhat")
+        self.kit()
+        self.hh["hunt_marks"]=[dict(kind="tallbird",x=43,z=2,age=2)]
+        self.assertEqual(self.patch()["type"],"move_to")
+        self.o["enemies"]=[dict(self.frog,prefab="tallbird",health=800)]
+        self.assertEqual(self.patch()["target_guid"],33)
+
+    def test_short_on_meat_close_frog_before_science_but_no_desperate_raid(self):
+        self.row["_independent_cook"]=True
+        self.pick()
+        self.o["enemies"]=[dict(self.frog,hostile=False)]
+        for frac in (.65,.20):
+            self.b["hunger"]=frac*self.b["hunger_max"]
+            self.sync()
+            self.assertEqual(self.patch()["target_guid"],33)
+        self.o["enemies"].append(dict(self.frog,guid=34))
+        self.assertEqual(route(self.row,"buddy4",())["target_guid"],33)
+        self.kit()
+        self.o["enemies"]=[dict(self.frog,prefab="tallbird",health=800)]
+        self.assertIsNone(route(self.row,"buddy4",()))
+
+    def test_guard_frogs_use_current_health_not_headcount(self):
+        self.pick()
+        self.b.update(health=180, hunger=55, hunger_max=120)
+        self.sync()
+        for weapon in ("pickaxe","spear","spear_wathgrithr"):
+            self.o["equipment"][-1].update(prefab=weapon)
+            for size in (2, 5, 11):
+                self.o["enemies"]=[dict(self.frog, guid=40+i) for i in range(size)]
+                self.o["enemies"][-1].update(x=3, distance=3)
+                self.assertEqual(route(self.row,"buddy4",())["target_guid"],39+size)
+        self.o["world"]["frog_rain"]=True
+        self.assertIsNone(route(self.row,"buddy4",()))
+        self.o["world"]["frog_rain"]=False
+        self.o["enemies"][0]["prefab"]="spider"
+        self.assertIsNone(route(self.row,"buddy4",()))
+        self.o["enemies"][0]["prefab"]="frog"
+        self.b["health"]=55
+        self.assertIsNone(route(self.row,"buddy4",()))
 
     def test_empty_to_gold_to_complete_kit(self):
         self.assertEqual(self.patch()["prefab"],"flint")
@@ -199,13 +299,16 @@ class GuardHunter(TestCase):
         self.o["enemies"]=[]
         self.assertIsNone(route(self.row,"buddy4",()))
 
-    def test_small_groups_only(self):
+    def test_spider_limit_and_mixed_groups(self):
         self.kit()
         for kind in ("frog","spider"):
             self.o["enemies"]=[dict(self.frog,prefab=kind,guid=i) for i in (30,31)]
             self.assertEqual(self.patch()["type"],"attack")
             self.o["enemies"].append(dict(self.frog,prefab=kind))
-            self.assertIsNone(route(self.row,"buddy4",()))
+            if kind=="frog":
+                self.assertEqual(self.patch()["type"],"attack")
+            else:
+                self.assertIsNone(route(self.row,"buddy4",()))
         for other in ("hound","spider","spider_warrior","tallbird"):
             self.o["enemies"]=[self.frog,dict(self.frog,prefab=other,guid=32)]
             self.assertIsNone(route(self.row,"buddy4",()))

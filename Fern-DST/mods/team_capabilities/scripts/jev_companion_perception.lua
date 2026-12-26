@@ -17,6 +17,18 @@ local POI_PREFABS={
 local function key(gx,gz) return tostring(gx)..":"..tostring(gz) end
 local function grid(value) return math.floor(value/CELL+.5) end
 local function finite(v) return type(v)=="number" and v==v and math.abs(v)<100000 end
+-- Match the server weather gate. A normal shower alone is not frog rain.
+function M.frog_rain(G)
+    local w=G.TheWorld
+    local s=w and w.state
+    local t=G.TUNING
+    if not (w and w.components and w.components.frograin and s and s.isspring and s.israining
+        and t and t.FROG_RAIN_PRECIPITATION and t.FROG_RAIN_MOISTURE) then return false end
+    local overrides=w.topology and w.topology.overrides
+    return not (overrides and overrides.frograin=="never")
+        and (s.precipitationrate or 0)>t.FROG_RAIN_PRECIPITATION
+        and (s.moistureceil or 0)>t.FROG_RAIN_MOISTURE
+end
 function M.new(G,E)
     -- Tile ids can be remapped by the world. Only label already sampled tiles.
     local tile_ids={}
@@ -32,7 +44,22 @@ function M.new(G,E)
         local map=G.TheWorld.Map
         return map:IsPassableAtPoint(x,0,z) and map:IsAboveGroundAtPoint(x,0,z)
     end
+    function P.frog_alert(a,entities)
+        local x,z=E.position(a)
+        local count=0
+        for _,e in ipairs(entities) do
+            if e.prefab=="frog" and e:IsValid() then
+                local c=e.components or {}
+                local ex,ez=E.position(e)
+                if not (c.health and c.health:IsDead()) and (ex-x)^2+(ez-z)^2<=12^2 then
+                    count=count+1
+                end
+            end
+        end
+        return count>=10 or M.frog_rain(G),count
+    end
     local function hazards(a,entities)
+        local alert,count=P.frog_alert(a,entities)
         local result={}
         for _,e in ipairs(entities) do
             if e:IsValid() and e~=a then
@@ -44,6 +71,10 @@ function M.new(G,E)
                             and not c.fueled:IsEmpty() and c.burnable and c.burnable:IsBurning()) then
                         kind="fire"
                     end
+                elseif e.prefab=="frog" then
+                    if not (c.health and c.health:IsDead()) and (alert or c.combat and c.combat.target==a) then
+                        kind="hostile"
+                    end
                 elseif e.prefab=="tallbirdnest" then
                     if not (E.clear_bird_nest and E.clear_bird_nest(a,e)) then kind="hostile" end
                 elseif not (c.health and c.health:IsDead()) and not e:HasTag("player") and not (E.passive_shadow and E.passive_shadow(a,e)) and (e:HasTag("hostile") or e:HasTag("monster") or c.combat and c.combat.target==a) then kind="hostile" end
@@ -54,7 +85,7 @@ function M.new(G,E)
                 end
             end
         end
-        return result
+        return result,count
     end
     local function clear_hazards(ax,az,x,z,dangers,escaping)
         local dx,dz=x-ax,z-az;local length=dx*dx+dz*dz
@@ -209,7 +240,7 @@ function M.new(G,E)
             end end
             a._jev_companion_terrain=cache
         end
-        local dangers=hazards(a,entities);local points={};local walkable=0
+        local dangers,frogs=hazards(a,entities);local points={};local walkable=0
         for _,p in ipairs(cache.points) do
             local distance_sq=(p.x-px)^2+(p.z-pz)^2
             if distance_sq>=MIN_LEG_SQ and distance_sq<=MAX_LEG_SQ then
@@ -240,7 +271,7 @@ function M.new(G,E)
         local growth,complete_radius=plants(entities,px,pz)
         return {cell_size=CELL,tile_ids=tile_ids,radius=20,resource_radius=15,observed_at=now,cells=cache.cells,points=points,
             growth=growth,growth_radius=complete_radius,map_edge=cache.map_edge,
-            hazards=dangers,walkable_points=walkable,pois=pois}
+            hazards=dangers,nearby_frogs=frogs,walkable_points=walkable,pois=pois}
     end
     function P.escape_point(a,threats,entities)
         local data=P.observe(a,entities)

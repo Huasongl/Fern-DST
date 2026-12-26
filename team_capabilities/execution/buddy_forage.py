@@ -14,7 +14,7 @@ from team_capabilities.survival.buddy_evening import at_camp, light, spare_torch
 from team_capabilities.runtime.buddy_roles import Router
 from team_capabilities.food.buddy_fields import field_plan
 from team_capabilities.expedition.buddy_ponds import PondDispatch, TITLES as POND_TITLES
-from team_capabilities.combat.buddy_hunts import field_food, guard_short, optional_watch, sister_window
+from team_capabilities.combat.buddy_hunts import field_food, guard_needs_protein, guard_short, optional_watch, sister_window
 from team_capabilities.camp.buddy_camp_dispatch import CAMP_PREFIX, CampDispatch, camp_constraint, duplicate_build, on_duty, needs_rescue, expedition_view
 from team_capabilities.perception.buddy_goal_memory import GoalJournal, prepare as prepare_goal, spends_reserve
 from team_capabilities.execution.team_orders import FIELD_TITLES
@@ -767,7 +767,7 @@ class Forager:
                 guard=None
             # Take a verified close rabbit or safe food drop before searching
             # for more gear. A ready craft still wins over a speculative trip.
-            opportunistic=(guard and row.get("_guard_needs_meat") and not guard.get("recipe_id")
+            opportunistic=(guard and (row.get("_guard_needs_meat") or guard_needs_protein(row)) and not guard.get("recipe_id")
                            and guard["type"] in ("inventory","move_to"))
             if ((not guard or opportunistic) and not offer and (not alarms or sister_cover)
                     and (not danger(o) or b.get("prefab")=="wathgrithr")
@@ -777,7 +777,7 @@ class Forager:
                     and now>=max(self.cooldown,self.dodge_until,getattr(self,"hunt_after",0))):
                 from team_capabilities.combat.buddy_hunts import route
                 hh=row.get("household") or {}
-                hunt=(hh.get("hunt_share") or {}).get(self.slot)
+                hunt=None if row.get("_independent_cook") else (hh.get("hunt_share") or {}).get(self.slot)
                 if (not hunt and not (hh.get("camp_exchange") or {}).get(self.slot)
                         and not (self.hungry and choose(o,[],False,skip_pick=row.get("unsafe_products",())))):
                     silk=(row.get("_strategy") or {}).get("job")=="silk" and self.slot=="buddy1"
@@ -786,7 +786,8 @@ class Forager:
                     if not hunt and silk:
                         hunt=route(row,self.slot,restricted,returned=self.returned_food,
                                    attempt=self.hunt_trips,tried=self.hunted_rabbits)
-                if opportunistic and hunt and hunt["type"] not in ("attack","return_home","inventory"):
+                if (opportunistic and hunt and hunt["type"] not in ("attack","return_home","inventory")
+                        and not (hunt["type"]=="move_to" and ratio<=.65 and guard_needs_protein(row))):
                     hunt=None
                 # Only the validated guard attack can override the generic proximity alarm.
                 if danger(o) and (not hunt or hunt["type"]!="attack"):hunt=None
@@ -805,7 +806,10 @@ class Forager:
                     _validate_patch(patch,row)
                     return patch
             # Shared evidence selects only a single local step. Never replace a live task.
-            if (row.get("_offer") and row["_offer"][0]!="回收遗物" and not row.get("active_task_id") and not row.get("paused")
+            equip_first = (guard and row.get("_independent_cook")
+                           and (guard_needs_protein(row) or guard.get("recipe_id") in ("spear_wathgrithr","wathgrithrhat"))
+                           and guard["type"] in ("inventory","move_to"))
+            if (not equip_first and row.get("_offer") and row["_offer"][0]!="回收遗物" and not row.get("active_task_id") and not row.get("paused")
                     and not danger(o) and not control.get("instruction") and not control.get("messages")
                     and not board.get("residence_constraint") and spectator(row) and survival_goal(row)
                     and (o.get("action") or {}).get("status")!="running"
@@ -1131,6 +1135,13 @@ class Forager:
                                 for t in o.get("equipment") or [])):
                     target["stop_on_products"].append("goldnugget")
                     target.setdefault("direction",LANES[self.slot][0])
+        if (target and target.get("type")=="explore" and row.get("_independent_cook")
+                and guard_needs_protein(row) and phase=="day"):
+            # Food searches must also end on hunting grounds. Do not stop
+            # immediately on an already visible or depleted pond.
+            visible=(o.get("perception") or {}).get("pois") or ()
+            if not any(p.get("prefab")=="pond" for p in visible):
+                target["stop_on_pois"]=["pond"]
         if not target or target["type"] in restricted:
             return
         carried = target["type"] in {"eat","heal"}
@@ -1909,7 +1920,16 @@ def expedition_orders(client,rows,external,restricted,busy):
                     if trip:
                         orders[miner]=(LABEL,trip)
                         excluded.add(miner)
-                targets=source.update(views,excluded,restricted if squad else None)
+                # Declining a delivery must not disable independent mining.
+                if squad:
+                    from team_capabilities.combat.buddy_hunts import science_deferral
+                    declined={k for k,r in rows.items() if r.get("_independent_cook") and science_deferral(r)}
+                    for actor in declined:
+                        if (orders.get(actor) or (None,{}))[1].get("type")=="return_home":
+                            del orders[actor]
+                    targets=source.update(views,excluded|declined,restricted)
+                else:
+                    targets=source.update(views,excluded,None)
                 if squad and any(label=="矿区连采" and order["type"]!="return_home" for label,order in orders.values()):
                     # FirstGold still learns sightings, but cannot launch a second
                     # expedition while the miner's new order awaits acceptance.

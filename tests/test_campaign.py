@@ -247,6 +247,54 @@ class Campaign(unittest.TestCase):
         self.assertEqual(trail_stop(o,"buddy1",[]),("eat","froglegs"))
         self.assertEqual(choose(o,[],False,allow_forage=False)["prefab"],"froglegs")
 
+    def test_chat_is_personal_and_urgent_calls_bypass_casual_pacing(self):
+        from team_capabilities.voice import buddy_exchange as exchange
+        from unittest.mock import patch
+        rows=crew()
+        snap={"members":rows}
+        channel=exchange.Table()
+        with patch.object(exchange,"post"), patch.object(exchange.time,"monotonic",return_value=100) as clock:
+            channel.update(snap)
+            channel.said("buddy1","刚看到一群兔子。")
+            self.assertFalse(channel.allow("buddy1","好多草。",None))
+            self.assertTrue(channel.allow("buddy2","我也看见了。",None))
+            channel.said("buddy2","火边挺暖和。",planned=True)
+            self.assertTrue(channel.allow("buddy3","我在采石。",None))
+            rows["buddy1"]["observation"]["buddy"]["hunger"]=10
+            rows["buddy2"]["observation"]["escape"]=True
+            channel.update(snap)
+            self.assertTrue(channel.allow("buddy1","饿得不行，谁有吃的？",None))
+            self.assertTrue(channel.allow("buddy2","救我，猎犬来了！",None))
+            channel.said("buddy2","救我，猎犬来了！")
+            self.assertFalse(channel.allow("buddy2","救命！",None))
+            self.assertTrue(channel.allow("buddy4","救命！",None))
+            self.assertTrue(channel.allow("buddy3","我带金子回来啦。",None))
+            self.assertFalse(channel.read(["buddy3"])["近期已聊，可少说"])
+            self.assertTrue(channel.read(["buddy1"])["本人有风险，优先求助或提醒"])
+            clock.return_value=125
+            self.assertTrue(channel.allow("buddy1","池塘这边也有矿！",None))
+            self.assertFalse(channel.allow("buddy1","刚看到一群兔子。",None))
+            channel.update(dict(snap,paused=True))
+            self.assertFalse(channel.allow("buddy3","救命！",None))
+            self.assertEqual(channel.read(["buddy3"]),{})
+
+    def test_chat_declining_a_job_does_not_mute_a_warning(self):
+        from team_capabilities.voice.buddy_exchange import PlanConversation, Table
+        from team_capabilities.planning.buddy_campaign import identity
+        from unittest.mock import patch
+        rows=crew()
+        for row in rows.values():row["version"]="v1"
+        rows["buddy4"]["observation"]["escape"]=True
+        speaker="buddy4"
+        channel=Table()
+        with patch("team_capabilities.voice.buddy_exchange.post"):
+            channel.update(dict(members=rows))
+            channel.said("buddy1","这边有草。")
+            report=(100,((speaker,"救命！",identity(rows[speaker])),))
+            self.assertEqual(PlanConversation().next_line(report,rows,channel,101)[:2],(speaker,"救命！"))
+            rows[speaker]["intent_version"]=2
+            self.assertIsNone(PlanConversation().next_line(report,rows,channel,101))
+
     def test_night_reply_cancelled_when_someone_returns_to_work(self):
         from team_capabilities.voice.buddy_exchange import PlanConversation
         from team_capabilities.planning.buddy_campaign import identity

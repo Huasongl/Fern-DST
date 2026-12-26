@@ -1,7 +1,7 @@
 """Pure, deterministic, zero-I/O rendezvous and handoff planner for DST-Buddy.
 
 Coordinates material delivery batching, camp-anchor role discipline, hazard-zone
-avoidance and emergency starvation/night-light rescues
+avoidance and emergency night-light rescues
 between a forager buddy and a camp-manager buddy.
 
 Design guarantees:
@@ -21,7 +21,6 @@ from typing import Any
 EMERGENCY_RESERVE: dict[str, int] = {"cutgrass": 5, "twigs": 2, "log": 2}
 HANDOFF_CLOSE_RANGE: float = 18.0
 HANDOFF_MEDIUM_RANGE: float = 65.0
-STARVATION_RATIO: float = 0.20
 DEFAULT_HAZARD_RADIUS: float = 12.0
 
 CRITICAL_BLOCKER_ITEMS: frozenset[str] = frozenset(
@@ -213,15 +212,6 @@ def _is_threat(obs: Any) -> bool:
 def _is_thermal_danger(obs: Any) -> bool:
     b = _obs_buddy(obs)
     return bool(b.get("freezing") or b.get("overheating"))
-
-
-def _hunger_ratio(obs: Any) -> tuple[float | None, float | None, float | None]:
-    b = _obs_buddy(obs)
-    h = b.get("hunger")
-    hm = b.get("hunger_max")
-    if _valid_num(h) and _valid_num(hm) and float(hm) > 0:
-        return (float(h) / float(hm), float(h), float(hm))
-    return (None, None, None)
 
 
 def _safe_carried_foods(obs: Any, inventory: Counter[str]) -> dict[str, float]:
@@ -501,64 +491,6 @@ def _select_meeting_point(
     return (safe_offset, True)
 
 
-def _plan_starvation_rescue(
-    receiver_obs: Any,
-    rescuer_obs: Any,
-    *,
-    receiver_slot: str,
-    rescuer_slot: str,
-    household: Any,
-) -> dict[str, int] | None:
-    """Return food deliverables if receiver is starving and rescuer has spare safe food."""
-    ratio, hunger, hunger_max = _hunger_ratio(receiver_obs)
-    if ratio is None or ratio > STARVATION_RATIO:
-        return None
-    recv_inv = _obs_inventory(receiver_obs)
-    if _safe_carried_foods(receiver_obs, recv_inv):
-        return None
-
-    # Do not drain a rescuer who is also near starvation.
-    rescuer_ratio, _, _ = _hunger_ratio(rescuer_obs)
-    if rescuer_ratio is not None and rescuer_ratio <= STARVATION_RATIO:
-        return None
-
-    rescuer_inv = _obs_inventory(rescuer_obs)
-    rescuer_foods = _safe_carried_foods(rescuer_obs, rescuer_inv)
-    if not rescuer_foods:
-        return None
-
-    surplus = _member_surplus(rescuer_obs, rescuer_slot, household)
-    spare_foods = {
-        prefab: surplus[prefab]
-        for prefab in rescuer_foods
-        if surplus.get(prefab, 0) > 0
-    }
-    if not spare_foods:
-        return None
-
-    assert hunger is not None and hunger_max is not None
-    target_hunger = max(40.0, 0.60 * hunger_max - hunger)
-    deliverables: dict[str, int] = {}
-    remaining = target_hunger
-
-    ordered = sorted(
-        spare_foods.keys(),
-        key=lambda p: (-rescuer_foods[p], p),
-    )
-    for prefab in ordered:
-        if remaining <= 0 and deliverables:
-            break
-        delta = rescuer_foods[prefab]
-        avail = spare_foods[prefab]
-        need_qty = max(1, int(math.ceil(remaining / delta)))
-        take = min(avail, need_qty)
-        if take > 0:
-            deliverables[prefab] = take
-            remaining -= take * delta
-
-    return deliverables if deliverables else None
-
-
 def _plan_night_light_rescue(
     receiver_obs: Any,
     rescuer_obs: Any,
@@ -769,10 +701,8 @@ def plan_rendezvous(
             recovery="有伙伴处于过冷或过热状态，先恢复安全体温后再交接。",
         )
 
-    # 2. Emergency Rescue Detection (Highest Priority, bypasses batching threshold).
+    # Only lighting can preempt normal work. The pantry handles local food sharing.
     rescue_checks = (
-        ("starvation", _plan_starvation_rescue, forager_obs, manager_obs, forager_slot, manager_slot),
-        ("starvation", _plan_starvation_rescue, manager_obs, forager_obs, manager_slot, forager_slot),
         ("night_light", _plan_night_light_rescue, forager_obs, manager_obs, forager_slot, manager_slot),
         ("night_light", _plan_night_light_rescue, manager_obs, forager_obs, manager_slot, forager_slot),
     )
@@ -821,12 +751,8 @@ def plan_rendezvous(
                 recovery="缺少有效坐标，等待位置观测更新后立即执行急救交接。",
             )
 
-        reason = "starvation_rescue" if em_type == "starvation" else "night_light_rescue"
-        recovery = (
-            "救援方直接送达口粮并保留自身最后一份应急食物。"
-            if em_type == "starvation"
-            else "救援方直接送达备用照明或火把材料并保留自身照明。"
-        )
+        reason = "night_light_rescue"
+        recovery = "救援方直接送达备用照明或火把材料并保留自身照明。"
         return _make_plan(
             mode="emergency_rescue",
             mover_slot=resc_slot,

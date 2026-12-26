@@ -10,6 +10,15 @@ def prepare(row, fixtures, home):
     free = (inv & Counter(member.get("available") or {})) - Counter(row.get("_lab_hold") or {})
     # Seed stock is held against transfers but can be spent on the owner's farm.
     unreserved = inv - Counter(member.get("reserved") or {})
+    # Local farm use only. The household stops offering supplies to others
+    # at half hunger. Preserve reservations, light and science materials.
+    if (row.get("_independent_cook") and b.get("prefab") == "wickerbottom"
+            and (row["household"].get("alerts") or {}).get("buddy2") == "先解决口粮"
+            and b.get("hunger", 0) >= .50 * (b.get("hunger_max") or 150)):
+        from team_capabilities.perception.buddy_household import KEEP
+        own = unreserved - Counter(KEEP) - Counter(row.get("_lab_hold") or {})
+        for product in ("boards", "rope", "flint", "log", "cutgrass", "twigs"):
+            free[product] = own[product]
     for name, qty in unreserved.items():
         if name=="seeds" or name.endswith("_seeds"):
             free[name]=qty
@@ -54,14 +63,22 @@ def prepare(row, fixtures, home):
         rec = recipes.get(name) or {}
         if not rec.get("supported") or not (rec.get("known") or rec.get("can_prototype")):
             return
-        if free["boards"]<boards and free["log"]>=6:
+        if free["boards"]<boards and free["log"]>=4:
             return craft("boards")
-        if free["rope"]<rope and free["cutgrass"]>=5:
+        if free["rope"]<rope and free["cutgrass"]>=3:
             return craft("rope")
+
+    def gather(needs):
+        from team_capabilities.camp.buddy_camp_steward import _site_gather
+        short = {p: inv[p]+n-free[p] for p,n in needs.items() if free[p]<n}
+        return _site_gather(row,short)
 
     if (not plots and seeds and w["season"] in ("autumn","spring") and
             (w.get("remaining_days_in_season") or 0)>3 and not f.get("site_blocked")):
-        return tool("farm_plow_item",3,2)
+        if inv["farm_plow_item"] or "farm_plow_item" in equipped:
+            return
+        needs = {"flint": 2, "log": 4*max(0, 3-free["boards"]), "cutgrass": 3*max(0, 2-free["rope"])}
+        return gather(needs) or tool("farm_plow_item",3,2)
     if not plots:
         return
     if f.get("dry") and not f.get("empty_can") and "premiumwateringcan" not in equipped and not inv["premiumwateringcan"]:
@@ -76,6 +93,13 @@ def prepare(row, fixtures, home):
         t = craft("farm_hoe")
         if t:
             return t
+        hoe = recipes.get("farm_hoe") or {}
+        if (not inv["farm_hoe"] and "farm_hoe" not in equipped and "craft" in caps
+                and hoe.get("supported") and hoe.get("product") == "farm_hoe"
+                and (hoe.get("known") or hoe.get("can_prototype") or hoe.get("ready"))):
+            t = gather({v["prefab"]:v["count"] for v in hoe.get("ingredients") or ()})
+            if t:
+                return t
 
     cage = f.get("cage")
     if cage=="empty":

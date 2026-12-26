@@ -15,7 +15,8 @@ def _early_farmer(row):
 
 
 def _can_work(row, slot, world):
-    if not _idle(row, slot, world) or row.get("is_self"):
+    early = _early_farmer(row)
+    if not _idle(row, slot, world, local_farm=early) or row.get("is_self"):
         return False
     o = row["observation"]
     b, w = o["buddy"], o["world"]
@@ -23,14 +24,17 @@ def _can_work(row, slot, world):
             or w.get("season") not in SEASONS or (w.get("seconds_until_next_phase") or 0) < 45
             or _distance(b["position"], _home(row)) > 12
             or not _valid(b.get("hunger_max")) or b["hunger_max"] <= 0
-            or b.get("hunger", 0) < .60 * (b.get("hunger_max") or 150)
+            or b.get("hunger", 0) < (.50 if early else .60) * (b.get("hunger_max") or 150)
             or (o.get("farm") or {}).get("hazardous_weed")
             or ((o.get("action") or {}).get("op") in ("withdraw", "deposit") and
                 (o.get("action") or {}).get("status") not in ("completed", "failed"))):
         return False
     hh = row["household"]
-    return not ((hh.get("alerts") or {}).get(slot) or any(
-        slot in (t.get("sender"), t.get("recipient")) for t in hh.get("transfers") or ()))
+    alert = (hh.get("alerts") or {}).get(slot)
+    if alert and not (early and alert == "先解决口粮"):
+        return False
+    return not any(
+        slot in (t.get("sender"), t.get("recipient")) for t in hh.get("transfers") or ())
 
 
 def _start_plot(row, opt, fixtures):
@@ -39,7 +43,7 @@ def _start_plot(row, opt, fixtures):
     b, w, f = o["buddy"], o["world"], o["farm"]
     left = w.get("remaining_days_in_season")
     if ((w["day"] < 7 and not _early_farmer(row)) or w["season"] not in ("spring","autumn") or not _valid(left)
-            or left <= 3 or is_winter_prep(w) or hh.get("alerts")
+            or left <= 3 or is_winter_prep(w) or (hh.get("alerts") and not _early_farmer(row))
             or not 4 <= _distance(_home(row),opt) <= 10
             or f.get("fields") != 0 or f.get("has_field") or f.get("plants")
             or f.get("site_blocked") or f.get("plowing") is not False):
@@ -49,20 +53,18 @@ def _start_plot(row, opt, fixtures):
         return False
     member = hh["members"][MANAGER]
     bag = _counts(b.get("inventory")) - _counts(member.get("reserved"))
-    if not bag["farm_plow_item"] or not member.get("available",{}).get("farm_plow_item"):
+    if not bag["farm_plow_item"] or (not _early_farmer(row) and not member.get("available",{}).get("farm_plow_item")):
         return False
     if sum(bag[seed] for seed, crop in SEEDS.items()
            if seed=="seeds" or SEASONS[w["season"]] in CROPS[crop][0]) < (1 if _early_farmer(row) else 4):
         return False
-    for food in o.get("foods") or ():
-        if _is_food_stale_or_spoiled(food):
-            bag.pop(food.get("prefab"),None)
-    if _early_farmer(row):
-        for seed in SEEDS:
-            bag.pop(seed,None)
-    food_points = sum(bag[k]*v for k,v in _edible(o,bag).items())
-    if food_points < 25 or b.get("hunger",0) < .75*b["hunger_max"]:
-        return False
+    if not _early_farmer(row):
+        for food in o.get("foods") or ():
+            if _is_food_stale_or_spoiled(food):
+                bag.pop(food.get("prefab"), None)
+        food_points = sum(bag[k]*v for k,v in _edible(o,bag).items())
+        if food_points < 25 or b.get("hunger",0) < .75*b["hunger_max"]:
+            return False
     return not any((t.get("target") or {}).get("plot_id","").startswith("plow_")
                    for t in (row.get("current_task_board") or {}).get("tasks") or ())
 
@@ -130,7 +132,8 @@ def _nursery(row, fixtures):
                 and _distance(plant, o["buddy"]["position"]) <= 18
                 and name in ("grass", "berrybush", "berrybush2", "berrybush_juicy")):
             needs["grass" if name == "grass" else "berrybush"] = 1
-    carrying = {k:free[k] for k in DUG_ITEM_PREFABS if free[k]}
+    # Shared gardens are placed by the native square-batch scheduler.
+    carrying = {} if row.get("_independent_cook") else {k:free[k] for k in DUG_ITEM_PREFABS if free[k]}
     if not carrying and not needs:
         return
     # Do not spend ingredients reserved by a hand-off, and avoid evaluating

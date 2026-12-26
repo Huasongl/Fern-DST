@@ -312,17 +312,16 @@ def _placement_target(prefab, center, pos, tasks, o=None):
 
 
 def site_threat(o):
-    # Passive resource animals and non-chasing distant frogs occur in the same scan as hostiles.
-    from team_capabilities.camp.buddy_supply import enemy_risk_level, passive_frog_safe
+    from team_capabilities.perception.frog_risk import FROG_SWARM_THRESHOLD, frog_rain, nearby_frogs
+    if frog_rain(o) or nearby_frogs(o) >= FROG_SWARM_THRESHOLD:
+        return True
+    from team_capabilities.camp.buddy_supply import enemy_risk_level
     enemies = o.get("enemies") or ()
-    has_cautious = False
     for e in enemies:
         level = enemy_risk_level(e)
         if level in ("critical", "hostile"):
             return True
-        if level == "cautious":
-            has_cautious = True
-    return has_cautious and not passive_frog_safe(enemies)
+    return False
 
 
 def can_work_at_cap(row,slot):

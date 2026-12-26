@@ -74,8 +74,84 @@ class Trials(unittest.TestCase):
         a["recipes"]["cookpot"]=dict(ready=True,placement=True,supported=True,product="cookpot")
         a["buddy"]["inventory"].update(twigs=20,charcoal=12,cutstone=6)
         self.assertEqual(self.orders()["buddy4"]["recipe_id"],"cookpot")
-        self.bag.pop("meatballs")
+
+    def test_safely_plow_at_half_hunger_without_meals(self):
+        self.f.update(has_field=False,fields=0,options=[dict(id="plow_6_2",x=6,z=2,action="farm_plow")])
+        for row in self.rows.values():
+            row["observation"]["buddy"]["inventory"].clear()
+        self.bag.update(farm_plow_item=1,seeds=6)
+        b = self.o["buddy"]
+        b.update(hunger=75,hunger_max=150)
+        self.rows["buddy4"]["observation"]["buddy"]["hunger"]=12
+        self.assertEqual(self.orders().get("buddy2",{}).get("plot_id"),"plow_6_2")
+        b["hunger"]=74
         self.assertNotEqual(self.orders().get("buddy2",{}).get("plot_id"),"plow_6_2")
+        b.update(hunger=75, freezing=True)
+        self.assertNotEqual(self.orders().get("buddy2",{}).get("plot_id"),"plow_6_2")
+
+    def test_farmer_collects_missing_flint_near_home(self):
+        self.bag.clear()
+        self.bag.update(seeds=6,log=12,cutgrass=9,flint=1)
+        self.o["buddy"].update(hunger=75,hunger_max=150)
+        self.f.update(has_field=False,fields=0,plowing=False)
+        self.o["nearby"]=[dict(prefab="flint",product="flint",kind="pickup",guid=901,
+                               x=3,z=1,distance=3,can_take=True)]
+        self.assertEqual(self.orders().get("buddy2",{}).get("pickup_guid"),901)
+        self.o["nearby"][0].update(x=43,distance=43)
+        self.assertNotIn("pickup_guid", self.orders().get("buddy2",{}))
+
+    def test_squad_first_night_charcoal_then_dawn_return(self):
+        row = self.rows["buddy3"]
+        o = row["observation"]
+        o["equipment"]=[dict(prefab="torch",guid=50,usable=True,equipped=True,fuel_percent=1),
+                        dict(prefab="axe",guid=51,usable=True,tools=["CHOP"])]
+        o["capabilities"]+=["ignite_tree","work","collect","move","search"]
+        o["buddy"].update(position=dict(x=75,z=0),in_light=True,health=120,health_max=150,
+                          hunger=110,hunger_max=150,sanity=110,sanity_max=150)
+        o["buddy"]["inventory"].update(axe=1,torch=1)
+        o["camp_work"]=dict(available=True,charcoal_scan_radius=8,trees=[
+            dict(x=81,z=0,distance=6,status="ignitable",prefab="evergreen",guid=150)])
+        for v in self.rows.values():
+            v["observation"]["world"].update(day=1,phase="night",seconds_until_next_phase=45)
+        self.rows["buddy1"]["observation"]["buddy"]["inventory"]["charcoal"]=6
+        self.assertNotEqual(self.orders().get("buddy3",{}).get("type"),"ignite_tree")
+        self.rows["buddy1"]["observation"]["buddy"]["inventory"]["charcoal"]=0
+        self.cfg["controlled_charcoal"]=False
+        self.assertNotEqual(self.orders().get("buddy3",{}).get("type"),"ignite_tree")
+        self.cfg["controlled_charcoal"]=True
+        squad.sync_household(self.rows)
+        c=CampDispatch()
+        c.plan(self.rows,100,self.limits,cfg=self.cfg)
+        task=c.board("buddy3",row)["tasks"][0]
+        self.assertEqual(task["target"],dict(type="ignite_tree",tree_guid=150))
+        o["equipment"][0]["fuel_percent"]=.15
+        self.assertIsNone(c.board("buddy3",row))
+        o["equipment"][0]["fuel_percent"]=1
+        c.accepted("buddy3",row,task,100)
+        o["camp_work"]["trees"][0]["status"]="burning"
+        c.plan(self.rows,101,self.limits,cfg=self.cfg)
+        for v in self.rows.values():
+            v["observation"]["world"].update(day=2,phase="day",seconds_until_next_phase=245)
+        o["camp_work"]["trees"]=[]
+        o["buddy"]["position"]["x"]=125
+        squad.sync_household(self.rows)
+        c.plan(self.rows,220,self.limits,cfg=self.cfg)
+        self.assertEqual(c.board("buddy3",row)["tasks"][0]["target"],dict(type="move_to",x=75,z=0,arrival_radius=3))
+
+    def test_hungry_guard_cooks_first_meatball_without_double_booking(self):
+        for slot in ("buddy1","buddy4"):
+            o=self.rows[slot]["observation"]
+            o["buddy"].update(inventory=dict(meat=1,berries=3))
+            o["camp_work"]=dict(available=True,fixtures=[
+                dict(building_id="building:93",prefab="cookpot",phase="closed",items=[],contents_known=True)],
+                meals=[dict(product="meatballs",ingredients=["berries"]*3+["meat"])])
+            o["places"]["buildings"].append(dict(id="building:93",status="observed",prefab="cookpot",x=2,z=1,arrived=True))
+        o["buddy"].update(hunger=60,hunger_max=120)
+        orders=self.orders()
+        self.assertEqual(orders["buddy4"].get("product"),"meatballs")
+        self.assertEqual(sum(t.get("building_id")=="building:93" for t in orders.values()),1)
+        o["buddy"]["inventory"]["berries"]=2
+        self.assertNotEqual(self.orders().get("buddy4",{}).get("type"),"cook_meal")
 
     def test_paired_sowing_stops_at_eight(self):
         self.bag.update(tomato_seeds=4,potato_seeds=4,seeds=4)

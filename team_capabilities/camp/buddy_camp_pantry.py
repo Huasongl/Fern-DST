@@ -218,7 +218,11 @@ def _meal(row, slot):
                     hit = choose(dict(o,foods=[f]), [], False, allow_forage=False)
                     if hit:
                         return hit
-    return choose(snap, [], False, allow_forage=False) or _roasting_step(snap, bag)
+    selected=choose(snap, [], False, allow_forage=False) or _roasting_step(snap, bag)
+    if not selected and row.get("_independent_cook") and _ratio(row)<=.5:
+        from team_capabilities.survival.buddy_ration20 import cooking_step
+        return cooking_step(dict(row, observation=snap, _no_field_fire=True),slot,())
+    return selected
 
 
 def _fraction(b, stat):
@@ -251,7 +255,7 @@ class CampPantry:
         self._last = None
         self._camp_load = {}
 
-    def orders(self, rows, now, restrictions, busy=()):
+    def orders(self, rows, now, restrictions, busy=(), *, deferred_gifts=None):
         world = team_world(r.get("observation") or {} for r in rows.values())
         if not world:
             self._last = None
@@ -277,6 +281,11 @@ class CampPantry:
                 return False
             if any(j.get("target")==t and j.get("status") in ("failed","expired")
                    for j in (ready[s].get("current_task_board") or {}).get("tasks") or ()):
+                return False
+            if k == "give_buddy" and deferred_gifts is not None:
+                # A suggestion, not an assignment. Continue looking for food
+                # on the ground, kitchen work and storage for both actors.
+                deferred_gifts.setdefault(s, t)
                 return False
             offers[s] = t
             return True
@@ -333,7 +342,8 @@ class CampPantry:
         # A marked bin may be full, busy or hold only materials. Never wait on it
         # if a verified camp mate can make a native handoff right here.
         for dst in urgency:
-            if dst not in at or dst in offers or _ratio(ready[dst]) > (.50 if dst == GUARD else .20):
+            local_guard = dst == GUARD and ready[dst].get("_independent_cook")
+            if (dst not in at and not local_guard) or dst in offers or _ratio(ready[dst]) > (.50 if dst == GUARD else .20):
                 continue
             receiver = ready[dst]
             early = dst == GUARD and _ratio(receiver) > .20
@@ -344,7 +354,8 @@ class CampPantry:
                 continue
             pos = receiver["observation"]["buddy"]["position"]
             candidates = []
-            for src in sorted((at & ready.keys()) - offers.keys() - {dst}):
+            sources = ready.keys() if local_guard else at & ready.keys()
+            for src in sorted(sources - offers.keys() - {dst}):
                 donor = ready[src]
                 if early and src in boxes and dst in boxes and boxes[src]["guid"]==boxes[dst]["guid"]:
                     continue  # Preserve normal shared-bin deposits before emergency levels.
@@ -352,12 +363,16 @@ class CampPantry:
                 if ("give_buddy" not in donor["observation"].get("capabilities",())
                         or "give_buddy" in restrictions.get(src,())):
                     continue
-                free = (_guard_portion if early else _rescue_portion)(donor,src,bags[src])
+                if local_guard and d > 3:
+                    continue
+                free = (_guard_portion if early or local_guard else _rescue_portion)(donor,src,bags[src])
                 for rank,p in enumerate(_diet(receiver)):
                     if free[p] and _room(receiver,p):
                         candidates.append((d>3,rank,d,src,p))
             for meet,_,_,src,p in sorted(candidates):
                 if meet:
+                    if receiver.get("_independent_cook"):
+                        continue
                     if dst in boxes and any(stock[item] for item in _diet(receiver)):
                         break
                     # One fixed point inside camp. Recheck both inventories and
@@ -510,6 +525,8 @@ class CampPantry:
                     if not food:
                         continue
                     if dist(source["position"], r["observation"]["buddy"]["position"]) > 3:
+                        if r.get("_independent_cook"):
+                            continue
                         # Approach a fixed meeting point, not a moving actor.
                         for slot in (sender,receiver):
                             if dist(ready[slot]["observation"]["buddy"]["position"],home)>1.4:
@@ -524,7 +541,8 @@ class CampPantry:
         # keeper's surplus or current chest contents can justify a return trip.
         # A long hunt requires a head start. Ask one verified carrier and
         # the guard to meet at camp; never send the guard after a moving buddy.
-        if (GUARD in ready and GUARD not in offers and GUARD not in receiving
+        if (GUARD in ready and not ready[GUARD].get("_independent_cook")
+                and GUARD not in offers and GUARD not in receiving
                 and not _due(ready[GUARD]) and not any(bags[GUARD][p] for p in RATIONS)):
             guard = ready[GUARD]
             back = dist(guard["observation"]["buddy"]["position"],home)
@@ -538,7 +556,8 @@ class CampPantry:
                     if GUARD not in at:
                         issue(GUARD,_return(guard))
                     break
-        demand = {p for s,r in ready.items() if _due(r) and not any(bags[s][p] for p in _diet(r))
+        demand = {p for s,r in ready.items() if _due(r) and not r.get("_independent_cook")
+                  and not any(bags[s][p] for p in _diet(r))
                   for p in _diet(r)}
         incoming = Counter(stock)
         # A busy teammate counts only when already on a confirmed home leg.
@@ -578,7 +597,8 @@ class CampPantry:
             if s in at or s in offers or not _due(r):
                 continue
             bag = bags[s]
-            if (any(incoming[p] for p in _diet(r)) or
+            supply = stock if r.get("_independent_cook") else incoming
+            if (any(supply[p] for p in _diet(r)) or
                     s == GUARD and any(bag[p] for p in MEAT)):
                 issue(s,_return(r))
         return offers

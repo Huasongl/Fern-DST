@@ -152,9 +152,11 @@ def with_foraging(base, *, persist_goals=False):
                 from team_capabilities.survival.buddy_ration20 import ration
                 self.urgent_offers={}
                 local={k:r for k,r in rows.items() if k not in external}
-                prepare_goal(local)
+                prepare_goal(local, independent=cfg.get("independent_squad", False))
                 for fn,title in ((hearth,"营地照明"),(ration,"肉食支援")):
-                    if fn is ration and set(local)=={"buddy1","buddy2","buddy3","buddy4"}:
+                    if fn is ration and (cfg.get("independent_squad") or cfg.get("duo_wendy")
+                                         or set(local)=={"buddy1","buddy2","buddy3","buddy4"}):
+                        # Independent actors never fall back to a priority courier on disconnect.
                         continue
                     try:
                         for who,target in fn(local).items():

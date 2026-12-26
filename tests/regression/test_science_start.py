@@ -95,6 +95,19 @@ class ScienceTests(unittest.TestCase):
         self.obs["buddy1"]["places"]["buildings"] = [dict(prefab="researchlab",status="observed",x=3,z=2)]
         self.assertEqual(self.order(25),{})
 
+    def test_guard_can_decline_then_accept_the_same_offer(self):
+        for row in self.rows.values():
+            row["_independent_cook"]=True
+        self.guard.update(rocks=9,log=6,goldnugget=2,smallmeat=1)
+        self.lab.update(ready=True)
+        self.assertNotIn("buddy4",self.order())
+        self.assertIn("buddy4",self.logic.declined)
+        self.assertNotEqual(self.logic.builder,"buddy4")
+        self.assertNotEqual(self.logic.waiting,"buddy4")
+        self.guard.update(spear_wathgrithr=1,wathgrithrhat=1)
+        self.assertEqual(self.order(2)["buddy4"]["prefab"],"researchlab")
+        self.assertFalse(self.logic.declined)
+
     def test_reserves_not_double_counted(self):
         self.manager.update(log=4,goldnugget=1,rocks=4)
         self.miner.update(log=4)

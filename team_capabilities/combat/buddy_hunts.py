@@ -1,5 +1,6 @@
 """Shared, ephemeral hunting reports. A sighting can authorize a route, never a blind hit."""
 import math
+from team_capabilities.perception.frog_risk import frog_rain
 
 QUARRY={"frog","spider"}
 POND_HUNT=QUARRY|{"pond","spiderden"}
@@ -129,7 +130,7 @@ def share(rows):
         free=m.get("available") or {}
         if not free:continue
         for dst,d,dm,obs in requests:
-            if k==dst or dist(b["position"],d["position"])>5 or len(dm.get("stock") or {})>=12:continue
+            if k==dst or dist(b["position"],d["position"])>3 or len(dm.get("stock") or {})>=12:continue
             guard=d.get("prefab")=="wathgrithr"
             if not guard and dst!="buddy2":continue
             if rows[k]["household"].get("transfers") or obs.get("world",{}).get("world_id")!=o.get("world",{}).get("world_id"):continue
@@ -171,6 +172,35 @@ def _guard_bearing(perception,pos,attempt):
 
 def known_pot(hh):
     return "cookpot" in hh.get("buildings",[]) or bool((hh.get("camp_counts") or {}).get("cookpot"))
+
+
+def guard_needs_protein(row):
+    """Use only this hunter's supplies, not the team's distant meat."""
+    b = (row.get("observation") or {}).get("buddy") or {}
+    return (b.get("prefab") == "wathgrithr" and not b.get("dead")
+            and not any((b.get("inventory") or {}).get(p) for p in RATIONS))
+
+
+def science_deferral(row):
+    """Local response to a proposed chore, not a veto on a model or player board."""
+    o = row.get("observation") or {}
+    b = o.get("buddy") or {}
+    if b.get("dead") or (row.get("interaction") or {}).get("instruction"):
+        return
+    for task in (row.get("current_task_board") or {}).get("tasks") or ():
+        target = task.get("target") or {}
+        if (task.get("status") not in {"done","cancelled","failed","expired","blocked"}
+                and target.get("type") == "structure" and target.get("prefab") == "researchlab"):
+            return  # already accepted by this actor
+    if b.get("prefab") != "wathgrithr":
+        return
+    gear = {i.get("prefab") for i in o.get("equipment") or () if i.get("usable")}
+    inventory = b.get("inventory") or {}
+    gear.update(p for p in GUARD_KIT if inventory.get(p))
+    if not GUARD_KIT <= gear:
+        return "先备战矛和战盔"
+    if guard_needs_protein(row) or (b.get("hunger") or 0) < .50 * (b.get("hunger_max") or 120):
+        return "先补肉食"
 
 
 def guard_short(row):
@@ -319,8 +349,11 @@ def guard_loot(row,restricted):
 
 def guard_quarry(o,local,tried,restricted):
     # A single live target per order. Do not pull a crowd or attack a nest.
-    if not 1<=len(local)<=2 or len({e.get("prefab") for e in local})!=1:return
+    if not local or len({e.get("prefab") for e in local})!=1:return
     kind=local[0].get("prefab")
+    if kind=="frog" and o["buddy"].get("prefab")=="wathgrithr":
+        if frog_rain(o):return
+    elif len(local)>2:return
     if kind not in QUARRY:return
     if any(h.get("prefab")!=kind for h in (o.get("perception") or {}).get("hazards") or ()):return
     pos=o["buddy"]["position"]
@@ -386,6 +419,14 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
         and b.get("health",0)>.50*(b.get("health_max") or 150)
         and b.get("sanity",0)>.35*(b.get("sanity_max") or 120)
         and not w.get("israining") and not w.get("issnowing"))
+    # Independent carriers bring leftovers on their own return, not on a
+    # separate courier mission. Cooking and their own hunger still apply.
+    if not guard and row.get("_independent_cook") and load and not silk_run:
+        return
+    if (guard and row.get("_independent_cook") and load and science_deferral(row)
+            and b.get("hunger",0)>=.50*(b.get("hunger_max") or 120)
+            and w.get("phase")=="day" and left>70+distance/3):
+        return  # keep the meal on hand while completing field equipment
     if not continue_hunt and any(inv.get(p,0)>(returned or {}).get(p,0) for p in cargo):
         if distance>8 and b.get("hunger",0)>20 and home.get("id") and left>10+distance/3 and "home" in caps and "return_home" not in restricted:
             return dict(type="return_home",home_id=home["id"])
@@ -443,7 +484,10 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                 return dict(type="move_to",x=round(prey["x"]+(pos["x"]-prey["x"])*8/d,2),
                             z=round(prey["z"]+(pos["z"]-prey["z"])*8/d,2),arrival_radius=1)
     if len(inv)>=12:return
-    if ratio<=.25 or (not guard and ratio<.50):return
+    critical = guard and ratio <= .25
+    if critical and (not guard_needs_protein(row) or (b.get("health") or 0)<.65*b["health_max"]):
+        return
+    if not guard and ratio<.50:return
     shortage=row.get("_guard_needs_meat") and need_legs
     # Aggressive stance does not imply an active fight. While supplying a
     # hungry guard the native sister can follow Wendy to the next shoreline.
@@ -451,12 +495,15 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                       or o.get("sister_active") and not (shortage or silk_run)):return
     if not silk_run and (not guard or any(inv.get(p) for p in RATIONS)) and sum((hh.get("stock") or {}).get(p,0) for p in RATIONS)>=8:return
     if local:
-        # A lone, confirmed frog does not require the full tallbird kit.
-        if (combat and "equip" in caps and len(local)==1 and local[0].get("prefab")=="frog"
-                and gear.intersection({"spear","spear_wathgrithr","hambat","axe","goldenaxe","pickaxe","goldenpickaxe"})
-                and (b.get("health") or 0)>=.65*(b.get("health_max") or 200)
-                and local[0].get("distance",99)<=10 and dist(local[0],pos)<=10.1):
+        # Resolve one visible pond target per observation, independent of flock size.
+        if combat and "equip" in caps and all(e.get("prefab")=="frog" for e in local):
+            if frog_rain(o) or b.get("health",0) < .65*(b.get("health_max") or 200):return
+            spear=gear.intersection({"spear","spear_wathgrithr","hambat"})
+            if not spear and not gear.intersection({"axe","goldenaxe","pickaxe","goldenpickaxe"}):return
+            if critical or not spear:
+                local=[e for e in local if e.get("distance",99)<=10 and dist(e,pos)<=10.1]
             return guard_quarry(o,local,tried,restricted)
+        if critical:return  # No new long approach with an empty stomach.
         if equipped and local[0].get("prefab") in QUARRY:
             return guard_quarry(o,local,tried,restricted)
         if (not guard and "move" in caps and "move_to" not in restricted
@@ -494,6 +541,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
         if rabbits:
             return dict(type="attack",target_guid=min(rabbits,key=lambda e:e["distance"])["guid"],min_health_ratio=.50)
         if "move" in caps and "move_to" not in restricted:
+            if critical:return
             # Local prey beyond striking distance may not yet be on the team board.
             visible=[e for e in o.get("enemies") or () if e.get("prefab") in SMALL_GAME
                      and type(e.get("guid")) is int and e["guid"]>0 and e["guid"] not in tried
@@ -508,15 +556,26 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                 m=min(near,key=lambda p:dist(p,pos))
                 return dict(type="move_to",x=m["x"],z=m["z"],arrival_radius=3)
 
+    if critical:return
     types=POND_HUNT|{"tallbird","tallbirdnest"} if (armed or wendy_bird) else POND_HUNT
     if silk_run:
         types={"spider","spiderden"}
-    if (not guard or equipped) and "move" in caps and "move_to" not in restricted:
+    light_hunt = (guard and not equipped and guard_needs_protein(row) and combat and "equip" in caps
+                  and (b.get("health") or 0)>=.65*b["health_max"]
+                  and gear.intersection({"spear","spear_wathgrithr","hambat","axe","goldenaxe","pickaxe","goldenpickaxe"}))
+    if (not guard or equipped or light_hunt) and "move" in caps and "move_to" not in restricted:
         candidates=[]
         for m in hh["hunt_marks"]:
             if m["kind"] not in types or m.get("frog_recheck_days"):continue
+            if light_hunt and m["kind"] not in ("pond","frog"):continue
             d=dist(m,pos)
-            if d<=(16 if guard else 10) or d>(20 if short else 100) or (d>20 and "search" not in caps):continue
+            # A half-fed hunter can cover a short known route before starving.
+            # A pond on cooldown and an unconfirmed distant bird are not food.
+            reach=20 if short else 100
+            if (short and guard and row.get("_independent_cook") and guard_needs_protein(row)
+                    and m["kind"] in ("frog","pond") and left>=90):
+                reach=min(100, max(20, 3*(b["hunger"]/.2-65)))
+            if d<=(16 if guard else 10) or d>reach or (d>20 and "search" not in caps):continue
             if d+dist(m,home)>3*(left-55):continue
             family=POND_HUNT if m["kind"] in POND_HUNT else {"tallbird","tallbirdnest"}
             if any(not x.get("remembered") and x["kind"] not in family|SMALL_GAME and dist(m,x)<18 for x in hh["hunt_marks"]):continue
@@ -527,6 +586,8 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                 # A nest alone never authorizes combat or harvesting.
                 if any(x is not m and x["kind"]=="tallbird" and dist(m,x)<18 for x in hh["hunt_marks"]):continue
                 rank=-1 if m["kind"]=="tallbird" and m["age"]<8 else 2
+                if armed and row.get("_independent_cook") and guard_needs_protein(row) and ratio>=.6:
+                    rank=-3 if m["kind"]=="tallbird" and m["age"]<8 else -1
             if (armed and m["kind"]=="frog" and m["age"]<8
                     and sum((hh.get("stock") or {}).get(p,0) for p in RATIONS)<4):
                 rank=-2  # Reliable edible drops before a much longer tallbird fight.
@@ -545,6 +606,8 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
         # A visible, exhausted site would complete an explore task without a step.
         visible={m.get("prefab") for m in (o.get("perception") or {}).get("pois") or ()}
         sites=["pond","spiderden"] if not guard or equipped else []
+        if light_hunt and row.get("_independent_cook"):
+            sites=["pond"]
         if silk_run:
             sites=["spiderden"]
         if armed or wendy_bird:sites.append("tallbirdnest")

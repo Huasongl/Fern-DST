@@ -121,7 +121,7 @@ def lab_known(rows):
     return False
 
 
-def prepare(rows):
+def prepare(rows, *, independent=False):
     """Allocate each physical item once. A reserved item may still go to the lab builder."""
     for row in rows.values():
         row.pop("_mapped_lab", None)
@@ -151,6 +151,10 @@ def prepare(rows):
     # from an earlier slot and then asking that donor for another handoff.
     for k in sorted(SLOTS, key=lambda s:bool(costs - _stock(rows[s],s))):
         r = rows[k]
+        if independent:
+            from team_capabilities.combat.buddy_hunts import science_deferral
+            if science_deferral(r):
+                continue  # Do not lock materials while an offer is declined.
         if (r.get("household") or {}).get("world_id") == world and survival_goal(r):
             have = _stock(r, k) & costs
             r["_lab_hold"] = dict(have)
@@ -167,6 +171,7 @@ def spends_reserve(row, targets):
     recipes = o.get("recipes") or {}
     member = ((row.get("household") or {}).get("members") or {}).get(row.get("_camp_slot")) or {}
     free = _counts(b.get("inventory")) - held - _counts(member.get("reserved"))
+    required = Counter()
     for t in targets:
         kind, p = t.get("type"), t.get("prefab")
         rid = t.get("recipe_id") or (p if kind == "structure" else None)
@@ -181,7 +186,9 @@ def spends_reserve(row, targets):
         rec = recipes.get(rid) or {}
         if rec.get("buffered"):
             continue
-        spend = materials(rec, recipes, {})
+        # Count direct ingredients for every planned run first. Refined boards
+        # and cut stone already in the bag must not cost raw materials twice.
+        spend = materials(rec, {}, {})
         if not spend and rid == "firepit":
             spend = Counter(rocks=12, log=2)
         if kind == "inventory" and rec.get("ingredients"):
@@ -189,10 +196,9 @@ def spends_reserve(row, targets):
             output = max(1, rec.get("output_count") or 1)
             runs = (need + output - 1) // output
             spend = Counter({key:value*runs for key,value in spend.items()})
-        if (spend - free) & held:
-            return True
-        free -= spend
-    return False
+        required.update(spend)
+    combined = dict(ingredients=[dict(prefab=p, count=n) for p,n in required.items()])
+    return bool(materials(combined, recipes, free) & held)
 
 
 class ScienceMemory:
@@ -347,7 +353,8 @@ class ScienceMemory:
         costs = science.costs
         carriers = [s for s in SLOTS if not built and costs and (rows.get(s) or {}).get("observation")
                     and not (costs - _stock(rows[s],s))]
-        builder = science.builder or (carriers[0] if carriers else "buddy2")
+        willing = [s for s in carriers if s not in getattr(science, "declined", {})]
+        builder = science.builder or (willing[0] if willing else "buddy2")
         member = (hh.get("members") or {}).get(builder) or {}
         on_hand = _stock(rows[builder], builder)
         for job in member.get("jobs") or ():

@@ -23,7 +23,7 @@ local function world_time(G)
         season=state.season,remaining_days_in_season=state.remainingdaysinseason,
         moonphase=state.moonphase,isfullmoon=state.isfullmoon==true,
         world_temperature=type(state.temperature)=="number" and round(state.temperature) or nil,
-        israining=state.israining==true,issnowing=state.issnowing==true}
+        frog_rain=Perception.frog_rain(G),israining=state.israining==true,issnowing=state.issnowing==true}
     local clock=world.net and world.net.components and world.net.components.clock
     local segment=G.TUNING and G.TUNING.SEG_TIME
     if not (clock and clock.OnSave and type(segment)=="number" and segment>0) then return time end
@@ -863,6 +863,12 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             if not c.combat or not c.health or c.health:IsDead()
                 or (c.follower and c.follower.leader) or not a.components.combat:CanTarget(e) then return end
             if boss(e) or personal_shadow(e) or e.prefab=="killerbee" then return end
+            if e.prefab=="frog" then
+                -- A second frog joining the same fight must not cancel the active swing.
+                local q=r.active
+                if q and q.op=="attack" and q.attack_target and q.attack_target.prefab=="frog" then return end
+                if E.health_ratio(a)<.5 or Perception.frog_rain(G) then return end
+            end
             if e.prefab=="tallbird" and (now<(r.bird_avoid_until or 0) or not Duel.safe(G,E,a,e,true)) then return end
             local t=c.combat.target
             return guard_hounds[e.prefab] or (t and (t==a or t==r.player or
@@ -974,7 +980,9 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     function E.threats(a,r)
         local x,z=E.position(a)
         local threats={}
-        for _,e in ipairs(G.TheSim:FindEntities(x,0,z,24,{"_combat"},{"INLIMBO","player","playerghost"})) do
+        local entities=G.TheSim:FindEntities(x,0,z,24,{"_combat"},{"INLIMBO","player","playerghost"})
+        local frog_alert=perception.frog_alert(a,entities)
+        for _,e in ipairs(entities) do
             local c=e.components or {}
             if e~=a and e:IsValid() and not NON_THREAT_ALLY[e.prefab] and c.combat
                 and not (c.health and c.health:IsDead())
@@ -984,6 +992,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 local targeting_me=c.combat.target==a
                 local close_hostile=(boss(e) and dist2<=16*16) or
                     ((e.prefab=="killerbee" or e:HasTag("hostile") or e:HasTag("monster")) and dist2<=6*6 and not E.passive_shadow(a,e))
+                if e.prefab=="frog" then close_hostile=frog_alert and dist2<=6*6 end
                 if targeting_me or close_hostile then
                     threats[#threats+1]={guid=e.GUID,prefab=e.prefab,x=ex,z=ez,radius=8,kind="hostile",targeting_buddy=targeting_me}
                 end
@@ -1207,7 +1216,11 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         state.capabilities[#state.capabilities+1]="dry_meat"
         if c.combat then state.capabilities[#state.capabilities+1]="combat" end
         for name,value in pairs(storage.snapshot(a,entities,r)) do state[name]=value end
-        if hosted and state.farm and state.farm.solo_storage then
+        local bag=state.buddy.inventory or {}
+        if (hosted and state.farm and state.farm.solo_storage) or bag.dug_grass or bag.dug_sapling
+                or bag.dug_berrybush or bag.dug_berrybush2 or bag.dug_berrybush_juicy then
+            -- A non-host can bring the first batch before the first public chest.
+            state.farm=state.farm or {}
             state.farm.nursery=Nursery.scan(G,E,a,state,entities)
         end
         for _,name in ipairs((hosted or is_self) and {"storage","give_buddy","drop_item"} or {"storage","give_owner","give_buddy","drop_item"}) do state.capabilities[#state.capabilities+1]=name end
