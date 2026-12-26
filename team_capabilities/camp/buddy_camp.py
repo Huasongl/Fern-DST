@@ -337,7 +337,7 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
     status['暂缓']=[op['项目'] for delay,_,op in options if delay][:5]
     free_slots=b.get('free_slots')
     if isinstance(free_slots,int) and free_slots<=1 and all(isinstance(p.get(k),(int,float)) for p in (b.get('position') or {}, center) for k in ('x','z')) and math.hypot(b['position']['x']-x,b['position']['z']-z)<=12:
-        status['满包整理']='按当前任务优先级随身保留必需品（施工原料、1件主照明与当前工具），其余暂时无用的任意物资/备用装备/富余食物均可直接用 drop_item_stack 放在家里地面腾格'
+        status['满包整理']='按当前任务优先级随身保留必需品（施工原料、1件主照明与当前工具），其余暂时无用的任意物资/备用装备/富余食物均可直接用 drop_item 放在家里地面腾格；零散花瓣(petals)可直接 eat 吃掉回1血腾格'
     return status
 
 def _production(row,peer,key,peer_key,hh,jobs):
@@ -456,6 +456,12 @@ def notes(ctx):
         info['口粮优先级']='第1-2天可顺手拔胡萝卜应急；第3天起勿专程远搜胡萝卜(生/熟均仅+12.5饱食，性价比低)。优先猎肉(高脚鸟必掉2大肉烤熟各+25饱食+鸟蛋生+25/烤+37.5)与蛙腿，配浆果入锅做肉丸(+62.5)、肉汤(+150)或苏格兰高鸟蛋(+150)。'
         if (o.get('buddy') or {}).get('prefab')=='wendy':
             info['高脚鸟与矿区协同']='矿区金矿旁常见落单高脚鸟，温蒂带阿比盖尔扛伤增伤(持长矛或斧/镐)可直接击杀，既拿2大肉+鸟蛋解决饱食，又清出金矿安全采矿，不必一味绕行。'
+        inv_now = (o.get('buddy') or {}).get('inventory') or {}
+        slots_left = (o.get('buddy') or {}).get('free_slots')
+        if not isinstance(slots_left, int):
+            slots_left = max(0, 15 - max(len(inv_now), len((o.get('buddy') or {}).get('items') or ())))
+        if slots_left <= 2 or int(inv_now.get('petals') or 0) > 0:
+            info['背包腾格']='身上零散花瓣(petals，无骨灰罐/花环需求时)可直接 eat 吃掉(+1血并腾格，别放到腐烂)；野外满包(≤1空位)可用 drop_item 丢掉松果/桦栗果/腐烂物/蜂刺/普通种子等低价值杂物腾位装金矿和大肉。'
         aid=remedy(o,jobs,row.get("household"))
         if aid:info['自救']=aid
         hh=row.get('household') or {}

@@ -454,6 +454,50 @@ class LiveRunAuditFixesTest(unittest.TestCase):
         act_emerg = choose(obs, [], search_ok=True)
         self.assertIn("carrot", act_emerg["stop_on_products"])
 
+    def test_13_clear_pack_clutter_eats_stray_petals_and_drops_wild_junk(self):
+        from team_capabilities.execution.buddy_forage import clear_pack_clutter
+
+        row = {
+            "interaction": {"enabled": True, "mode": "autonomous", "goal": "建家过冬"},
+            "camp_portal": {"x": 0, "z": 0},
+            "household": {"world_id": "w1", "members": {"buddy1": {"verified": True, "reserved": {}}}},
+            "observation": {
+                "bound": True,
+                "world": {"world_id": "w1", "day": 4, "phase": "day", "season": "autumn"},
+                "buddy": {
+                    "prefab": "wendy", "dead": False,
+                    "health": 140, "health_max": 150, "hunger": 90, "hunger_max": 150,
+                    "position": {"x": 40, "z": 0},
+                    "inventory": {f"item_{i}": 1 for i in range(11)} | {"petals": 1, "pinecone": 2},
+                },
+                "places": {"home": {"id": "home:1", "x": 0, "z": 0}, "buildings": []},
+                "structures": [],
+                "capabilities": ["eat", "drop_item"],
+                "foods": [{"prefab": "petals", "count": 1, "health_delta": 1, "hunger_delta": 0, "perish_percent": 0.8}],
+                "perception": {"hazards": []},
+            },
+        }
+        # 13/15 slots (<=3 free slots) with 1 stray petal -> eat it for +1 HP and free a slot
+        res = clear_pack_clutter(row, "buddy1", restricted=set())
+        self.assertEqual(res, ("吃花瓣腾格", {"type": "eat", "prefab": "petals", "count": 1}))
+
+        # Even with plenty of slots (8 free), if petals are already stale (<=50% fresh), eat before rot
+        row["observation"]["buddy"]["inventory"] = {"petals": 1, "torch": 1}
+        row["observation"]["foods"][0]["perish_percent"] = 0.4
+        res_stale = clear_pack_clutter(row, "buddy1", restricted=set())
+        self.assertEqual(res_stale, ("吃花瓣腾格", {"type": "eat", "prefab": "petals", "count": 1}))
+
+        # In the wild with 14/15 full pack and no petals -> drop disposable pinecone clutter
+        row["observation"]["buddy"]["inventory"] = {f"item_{i}": 1 for i in range(13)} | {"pinecone": 2}
+        row["observation"]["foods"] = []
+        res_drop = clear_pack_clutter(row, "buddy1", restricted=set())
+        self.assertEqual(res_drop, ("丢杂物腾格", {"type": "drop_item", "prefab": "pinecone", "count": 2}))
+
+        # If carrying sisturn at camp, do NOT eat Wendy's petals
+        row["observation"]["buddy"]["inventory"] = {f"item_{i}": 1 for i in range(12)} | {"petals": 2}
+        row["observation"]["structures"] = [{"prefab": "sisturn", "status": "observed"}]
+        self.assertIsNone(clear_pack_clutter(row, "buddy1", restricted=set()))
+
 
 if __name__ == "__main__":
     unittest.main()

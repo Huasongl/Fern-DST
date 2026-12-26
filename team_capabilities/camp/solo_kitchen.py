@@ -108,9 +108,11 @@ def _stash_at_home(row, home, bag, free, caps, denied, needed=None):
     """At home with a full pack, keep only high-priority active items and drop any other unneeded stack."""
     o = row["observation"]
     b = o["buddy"]
-    if (not home or _distance(b.get("position"), home) > 8
-            or "drop_item" in denied or "drop_item_stack" in denied
-            or not ({"drop_item_stack", "drop_item"} & caps)):
+    if not home or _distance(b.get("position"), home) > 8:
+        return None
+    can_drop = "drop_item" in caps and "drop_item" not in denied
+    can_stack = "drop_item_stack" in caps and "drop_item_stack" not in denied
+    if not (can_drop or can_stack):
         return None
     slots = b.get("free_slots")
     if slots is None:
@@ -121,7 +123,7 @@ def _stash_at_home(row, home, bag, free, caps, denied, needed=None):
     reserved = _counts(me.get("reserved"))
     need = Counter(needed or {})
     blocked = set(row.get("unsafe_products") or ()) | _SOUL_ITEMS
-    use_stack = "drop_item" not in caps and "drop_item_stack" in caps
+    use_stack = not can_drop and can_stack
 
     equipped_prefabs = {e.get("prefab") for e in (o.get("equipment") or ()) if e.get("equipped")}
     lights = [e for e in (o.get("equipment") or ()) if e.get("usable") and e.get("prefab") in _LIGHT_PREFABS]
@@ -148,6 +150,9 @@ def _stash_at_home(row, home, bag, free, caps, denied, needed=None):
         if qty <= 0 or p in blocked or reserved[p] or need[p]:
             continue
         if p in _CORE_BASICS:
+            continue
+        if p in ("petals", "spoiled_food", "rottenegg", "ash", "stinger"):
+            candidates.append((-1, p, True))
             continue
         if p in _LIGHT_PREFABS:
             # Keep 1 active light source; any spare/extra light can be placed at camp.

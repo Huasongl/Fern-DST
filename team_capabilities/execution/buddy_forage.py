@@ -81,6 +81,89 @@ def fit_focus_budget(patch, row, *, protected=None):
     return patch
 
 
+WILD_CLUTTER_ORDER = (
+    "spoiled_food", "rottenegg", "petals", "ash", "stinger",
+    "pinecone", "twiggy_nut", "acorn", "seeds",
+)
+
+
+def clear_pack_clutter(row, slot, restricted):
+    """Eat stray petals before they rot or drop disposable clutter when wild pack is full."""
+    from team_capabilities.survival.buddy_sanity_health import _is_food_stale_or_spoiled
+    o = row.get("observation") or {}
+    b = o.get("buddy") or {}
+    w = o.get("world") or {}
+    c = row.get("interaction") or {}
+    if (not o.get("bound") or b.get("dead") or c.get("instruction")
+            or not spectator(row) or not survival_goal(row)
+            or danger(o) or o.get("escape")):
+        return None
+    phase = w.get("phase")
+    if phase not in ("day", "dusk") and not lit_here(o):
+        return None
+    inv = b.get("inventory") or {}
+    if not isinstance(inv, dict) or not inv:
+        return None
+    slots = b.get("free_slots")
+    if not isinstance(slots, int):
+        slots = max(0, 15 - max(len(inv), len(b.get("items") or ())))
+    caps = set(o.get("capabilities") or ())
+    all_tasks = (row.get("current_task_board") or {}).get("tasks") or []
+    hh = row.get("household") or {}
+    reserved = set(((hh.get("members") or {}).get(slot) or {}).get("reserved") or ())
+    reserved.update(reserved_items(all_tasks))
+    reserved.update(row.get("unsafe_products") or ())
+
+    # 1. Stray petals (1..3): eat for +1 HP and free a pack slot instead of letting them rot.
+    petals_qty = int(inv.get("petals") or 0)
+    if (1 <= petals_qty <= 3 and "petals" not in reserved
+            and b.get("prefab") != "wathgrithr"
+            and "eat" in caps and "eat" not in restricted):
+        has_sisturn = any(
+            obj.get("prefab") == "sisturn" and obj.get("status", "observed") != "missing"
+            for obj in [*(o.get("structures") or ()), *((o.get("places") or {}).get("buildings") or ())]
+        )
+        if not has_sisturn:
+            petal_food = next(
+                (f for f in (o.get("foods") or ()) if f.get("prefab") == "petals" and not f.get("container_guid")),
+                None,
+            )
+            stale_petals = bool(petal_food and (
+                _is_food_stale_or_spoiled(petal_food)
+                or (num(petal_food.get("perish_percent")) and petal_food["perish_percent"] <= 0.5)
+            ))
+            if slots <= 3 or stale_petals:
+                return ("吃花瓣腾格", dict(type="eat", prefab="petals", count=1))
+
+    # 2. Full pack in the wild (<=1 free slot): drop truly disposable clutter to make room for meat/ore.
+    home = (o.get("places") or {}).get("home") or row.get("camp_portal")
+    pos = b.get("position")
+    at_home = bool(
+        isinstance(home, dict) and isinstance(pos, dict)
+        and num(home.get("x")) and num(home.get("z")) and num(pos.get("x")) and num(pos.get("z"))
+        and math.hypot(pos["x"] - home["x"], pos["z"] - home["z"]) <= 8
+    )
+    if slots <= 1 and not at_home and "drop_item" in caps and "drop_item" not in restricted:
+        needs_fert = bool(inv.get("dug_berrybush") or inv.get("dug_grass"))
+        hunger_ratio = (b.get("hunger", 0) / b["hunger_max"]) if b.get("hunger_max") else 1.0
+        has_other_food = any(
+            f.get("prefab") not in ("seeds", "petals", "spoiled_food")
+            and int(inv.get(f.get("prefab"), 0) or 0) > 0
+            and (f.get("hunger_delta") or 0) > 0
+            for f in (o.get("foods") or ()) if not f.get("container_guid")
+        )
+        for prefab in WILD_CLUTTER_ORDER:
+            qty = int(inv.get(prefab) or 0)
+            if qty <= 0 or prefab in reserved:
+                continue
+            if prefab == "spoiled_food" and needs_fert:
+                continue
+            if prefab == "seeds" and hunger_ratio < 0.50 and not has_other_food:
+                continue
+            return ("丢杂物腾格", dict(type="drop_item", prefab=prefab, count=min(40, qty)))
+    return None
+
+
 def _validate_patch(patch, row):
     fit_focus_budget(patch, row)
     return validate_plan(patch, row)
@@ -756,6 +839,14 @@ class Forager:
             manager=self.slot=="buddy2"
         if (not live and not alarms and (not self.hungry or ratio>=.40) and now>=max(self.voice_until,self.cooldown,self.dodge_until,
                 getattr(self,"trip_after",0)) and row.get("review_reason") not in DUE):
+            clutter = clear_pack_clutter(row, self.slot, restricted)
+            if (clutter and not any(t.get("target") == clutter[1] and t.get("status") in {"failed", "expired", "blocked"}
+                                    for t in all_tasks)):
+                task = dict(id=PREFIX + uuid4().hex[:12], title=clutter[0], priority=1, focus=True, target=clutter[1])
+                patch = dict(goal=control.get("goal") or "自主生存", tasks=[task],
+                             cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
+                _validate_patch(patch, row)
+                return patch
             from team_capabilities.camp.buddy_supply import opening_trip,opening_safe,nursery_trip,trail_stop,survey_radius,camp_cooking_fire
             from executor.companion_search import SURVEY_TITLES
             survey=0
