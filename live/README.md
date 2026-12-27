@@ -1,6 +1,6 @@
 # 直播浏览器源
 
-直播姬添加一个透明浏览器源，地址填 `http://127.0.0.1:18963/`，画布建议用 1920 × 1080。游戏画面另用游戏窗口采集。页面只显示四人行动、饱食、今日任务、修复进度和小克的静态立绘。它不采集桌面或音频，也不收发弹幕或控制游戏。
+直播姬添加一个透明浏览器源，地址填 `http://127.0.0.1:18963/`，画布建议用 1920 × 1080。游戏画面另用游戏窗口采集。页面只显示四人行动、饱食、今日任务、修复进度和房主立绘。它不采集桌面或音频，也不收发弹幕或控制游戏。
 
 ## 预览
 
@@ -9,6 +9,8 @@
 ```powershell
 .\venv\Scripts\python.exe -B live\live_board.py --preview
 ```
+
+预览只从可选的 `live_round.json` 读取房主设置。预览和实播都可用 `http://127.0.0.1:18963/?host=wendy` 临时切换到温蒂，用 `?host=wickerbottom` 切回小克。地址参数只覆盖当前页面。
 
 ## 接入本地对局
 
@@ -24,6 +26,7 @@ Copy-Item live\live_round.example.json live\live_round.json
 | `world` | 控制器在 `decision_history/decisions.sqlite3` 中记录的 `events.world`。它和游戏会话目录名是两个值。 |
 | `start` | 本轮首条事件的 `events.id`。同一个世界回档后也要更新，避免沿用上一轮的物资和建造回执。 |
 | `run` | 当天第几次尝试，从 1 开始。 |
+| `host` | 可选。省略或填 `"wickerbottom"` 显示「小克·房主」。设置 `"host": "wendy"` 显示温蒂与阿比盖尔，标签为「肥鱼·房主」。 |
 | `phase` | `live` 进行中、`review` 复盘、`retry` 重跑、`pass` 已通过。服务器实际暂停后才显示复盘状态。 |
 | `goal` | 可公开展示的目标，最多显示 18 个字符。复盘时可用 `正在改代码… · 补齐生火材料` 或 `验证中… · 采石路线`。重跑时可用 `MOD故障 · 重连` 或 `重新连接 · 读档`。 |
 | `patch` | 可选。仅在 `day`、`start`、`run` 都与当前轮次一致时展示。按 `live_board.py` 中的 `fix_labels` 选取条目，最多显示三条。 |
@@ -40,6 +43,8 @@ Copy-Item live\live_round.example.json live\live_round.json
 
 ## 素材和检查
 
-- `assets/host.png` 和 `assets/host-coding.png` 分别是实播用的游戏、暂停立绘。手势固定。早期鼠标和敲键盘的 SVG 片段保存在 `archive/`，页面不会加载，服务也不提供访问。
+- 小克的游戏、暂停立绘分别为 `assets/host.png` 和 `assets/host-coding.png`。
+- 温蒂与阿比盖尔的游戏、暂停立绘分别为 `assets/wendy-host.png` 和 `assets/wendy-coding.png`。
+- 早期鼠标和敲键盘的 SVG 片段保存在 `archive/`，页面不会加载，服务也不提供访问。
 - 页面没有浏览器写入接口。请勿把密钥、私聊、观众输入或本机路径写进公开目标。
 - 在仓库根目录运行 `.\venv\Scripts\python.exe -B -m unittest discover -s live -q`，用临时存档和临时数据库检查状态读取。

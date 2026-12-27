@@ -4,7 +4,9 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from http.client import HTTPConnection
 from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
 
 import live_board as board
@@ -38,6 +40,50 @@ class BoardTests(unittest.TestCase):
     def current(self, **kwargs):
         (board.root / "live_round.json").write_text(json.dumps(self.cfg), encoding="utf8")
         return board.state(**kwargs)
+
+    def assert_portrait(self, state, idle, coding, label):
+        self.assertIs(state["portrait"], True)
+        self.assertEqual(state["portrait_idle"], idle)
+        self.assertEqual(state["portrait_coding"], coding)
+        self.assertEqual(state["host_label"], label)
+
+    def test_default_host(self):
+        expected = ("/host.png", "/host-coding.png", "小克·房主")
+        self.assert_portrait(board.preview_state({}), *expected)
+        self.assert_portrait(self.current(), *expected)
+        for host in ("wickerbottom", "../other"):
+            with self.subTest(host=host), patch.dict(self.cfg, host=host):
+                self.assert_portrait(self.current(), *expected)
+
+    def test_wendy_host(self):
+        self.cfg["host"] = "wendy"
+        expected = ("/wendy-host.png", "/wendy-coding.png", "肥鱼·房主")
+        self.assert_portrait(self.current(), *expected)
+        self.assert_portrait(board.preview_state({}), *expected)
+
+    def test_portrait_routes(self):
+        server = self.enterContext(board.ThreadingHTTPServer(("127.0.0.1", 0), board.Handler))
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        client = HTTPConnection(*server.server_address, timeout=5)
+        self.addCleanup(client.close)
+
+        for path in ("/host.png", "/host-coding.png", "/wendy-host.png", "/wendy-coding.png"):
+            with self.subTest(path=path):
+                client.request("GET", path)
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.getheader("Content-Type"), "image/png")
+                    data = response.read()
+                    self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+                    self.assertEqual(data, (board.assets / path[1:]).read_bytes())
+        for path in ("/other.png", "/assets/host.png", "/../live_board.py", "/%2e%2e/host.png"):
+            with self.subTest(path=path):
+                client.request("GET", path)
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, 404)
 
     def test_review(self):
         state = self.current()

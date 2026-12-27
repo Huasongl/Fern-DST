@@ -34,14 +34,34 @@ footer.review #coding{opacity:1}
 <aside id="fixes" hidden><h2>本轮已修复</h2><ul></ul></aside></div>
 <footer hidden>
   <div class="pose">
-    <img alt="" src="/host.png">
+    <img alt="" id="idle" src="/host.png">
     <img alt="" id="coding" src="/host-coding.png">
   </div>
   <b>小克·房主</b>
 </footer>
 <script>
 const q = selector => document.querySelector(selector);
-const separateProgress = new URLSearchParams(location.search).get("progress") === "1";
+const params = new URLSearchParams(location.search);
+const separateProgress = params.get("progress") === "1";
+const hosts = [
+  {name: "wickerbottom", idle: "/host.png", coding: "/host-coding.png", label: "小克·房主"},
+  {name: "wendy", idle: "/wendy-host.png", coding: "/wendy-coding.png", label: "肥鱼·房主"},
+];
+const hostOverride = hosts.find(host => host.name === params.get("host"));
+
+function showHost(d) {
+  const match = hosts.find(host => host.idle === d.portrait_idle && host.coding === d.portrait_coding);
+  const host = hostOverride || match || hosts[0];
+  for (const pose of ["idle", "coding"]) {
+    const img = q("#" + pose);
+    if (img.getAttribute("src") !== host[pose]) img.src = host[pose];
+  }
+  q("footer b").textContent = !hostOverride && match && typeof d.host_label === "string"
+    ? d.host_label : host.label;
+  q("footer").hidden = !d.portrait;
+  const review = ["暂停中", "复盘中", "已通过", "未通过 · 重跑"].includes(d.phase) || d.paused === true;
+  q("footer").classList.toggle("review", review && q("#coding").naturalWidth > 0);
+}
 
 function fit() {
   const stack = q(".stack");
@@ -104,9 +124,7 @@ function display(d) {
   }
   q("#fixes").hidden = !alert.hidden || !list.childElementCount;
   q(".stack").hidden = false;
-  q("footer").hidden = !d.portrait;
-  const review = ["暂停中", "复盘中", "已通过", "未通过 · 重跑"].includes(d.phase) || d.paused === true;
-  q("footer").classList.toggle("review", review && q("#coding").naturalWidth > 0);
+  showHost(d);
   fit();
 }
 

@@ -10,6 +10,11 @@ repo = root.parent
 assets = root / "assets"
 saves = Path.home() / "Documents/Klei/DoNotStarveTogether"
 names = {2: "小克", 1: "肥鱼", 3: "阿吉", 4: "小妮"}
+portraits = {
+    "wickerbottom": ("/host.png", "/host-coding.png", "小克·房主"),
+    "wendy": ("/wendy-host.png", "/wendy-coding.png", "肥鱼·房主"),
+}
+portrait_paths = {path for idle, coding, _ in portraits.values() for path in (idle, coding)}
 actions = dict(
     attack="狩猎",
     collect="采集",
@@ -40,8 +45,18 @@ items = dict(
     goldnugget="金子",
     flint="燧石",
     froglegs="蛙腿",
+    drumstick="鸡腿",
     smallmeat="小肉",
     meat="大肉",
+    meatballs="肉丸",
+    frogglebunwich="蛙腿三明治",
+    perogies="饺子",
+    red_cap="红蘑菇",
+    green_cap="绿蘑菇",
+    blue_cap="蓝蘑菇",
+    red_cap_cooked="烤红蘑菇",
+    green_cap_cooked="烤绿蘑菇",
+    blue_cap_cooked="烤蓝蘑菇",
     berries="浆果",
     berries_juicy="多汁浆果",
     charcoal="木炭",
@@ -56,6 +71,8 @@ items = dict(
     rope="绳子",
     backpack="背包",
     carrot="胡萝卜",
+    potato="土豆",
+    tomato="番茄",
     seeds="种子",
     garden_digamajig="耕地机",
 )
@@ -180,8 +197,31 @@ def daily_progress(con, start, recent, day, world):
     ]
 
 
+def round_config():
+    return json.loads((root / "live_round.json").read_text("utf-8-sig"))
+
+
+def portrait_state(cfg):
+    host = "wendy" if cfg.get("host") == "wendy" else "wickerbottom"
+    idle, coding, label = portraits[host]
+    return dict(
+        portrait=(assets / idle[1:]).is_file(),
+        portrait_idle=idle,
+        portrait_coding=coding,
+        host_label=label,
+    )
+
+
+def preview_state(sample):
+    try:
+        cfg = round_config()
+    except (OSError, ValueError):
+        cfg = {}
+    return {**sample, **portrait_state(cfg if isinstance(cfg, dict) else {})}
+
+
 def state(*, require_paused=False):
-    cfg = json.loads((root / "live_round.json").read_text("utf-8-sig"))
+    cfg = round_config()
     start = int(cfg["start"])
     world = cfg["world"]
     session = cfg["session"]
@@ -280,8 +320,8 @@ def state(*, require_paused=False):
         phase=phase,
         rows=rows,
         goal=cfg["goal"][:18],
-        portrait=(assets / "host.png").is_file(),
         fixes=round_fixes(cfg, day),
+        **portrait_state(cfg),
     )
 
 
@@ -301,10 +341,9 @@ class Handler(BaseHTTPRequestHandler):
                 data = (root / "board.html").read_bytes()
             elif url == "/state":
                 mime = "application/json"
-                data = json.dumps(
-                    getattr(self.server, "preview", None) or state()
-                ).encode()
-            elif url in ("/host.png", "/host-coding.png"):
+                sample = getattr(self.server, "preview", None)
+                data = json.dumps(preview_state(sample) if sample else state()).encode()
+            elif url in portrait_paths:
                 mime = "image/png"
                 data = (assets / url[1:]).read_bytes()
             else:
@@ -347,7 +386,6 @@ if __name__ == "__main__":
                 "run": 1,
                 "phase": "复盘中",
                 "goal": "正在改代码… · 示例预览",
-                "portrait": True,
                 "fixes": [fix_labels["twig45"], fix_labels["rock45"]],
                 "rows": [
                     ["小克", "种植", 76],
