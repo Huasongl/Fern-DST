@@ -93,9 +93,12 @@ function M.install(G)
             if c.mode==c.owner then stop();return end
         end
         if c.mode=="auto" then
-            if now>=c.deadline or not cast[c.index] then
+            if now>=c.deadline then
                 c.index=next_slot(cast,c.index)
-                c.deadline=now+(next_slot(cast,c.index)==c.index and 5 or c.interval)
+                c.deadline=now+c.interval
+            elseif not cast[c.index] then
+                -- Keep the scheduled switch even if a remote actor unloads.
+                c.index=c.owner
             end
         else c.index=c.mode end
         local i=cast[c.index] and c.index or c.owner

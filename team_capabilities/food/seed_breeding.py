@@ -81,10 +81,22 @@ def prepare(row, fixtures, home):
         return gather(needs) or tool("farm_plow_item",3,2)
     if not plots:
         return
-    if f.get("dry") and not f.get("empty_can") and "premiumwateringcan" not in equipped and not inv["premiumwateringcan"]:
-        t = tool("wateringcan",2,1)
+    if (f.get("dry") and not f.get("empty_can") and not ({"wateringcan","premiumwateringcan"} & equipped)
+            and not inv["wateringcan"] and not inv["premiumwateringcan"]):
+        can = recipes.get("wateringcan") or {}
+        costs = {v["prefab"]:v["count"] for v in can.get("ingredients") or ()}
+        t = tool("wateringcan",costs.get("boards",0),costs.get("rope",0))
         if t:
             return t
+        if can.get("supported") and (can.get("known") or can.get("can_prototype")):
+            missing = dict(costs)
+            for refined,raw,units in (("boards","log",4),("rope","cutgrass",3)):
+                short=max(0,missing.pop(refined,0)-free[refined])
+                if short:
+                    missing[raw]=missing.get(raw,0)+units*short
+            t=gather(missing)
+            if t:
+                return t
     if f.get("need_hammer") or f.get("need_shovel"):
         t = craft("hammer" if f.get("need_hammer") else "shovel")
         if t:

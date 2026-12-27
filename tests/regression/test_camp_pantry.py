@@ -76,6 +76,18 @@ class Pantry(unittest.TestCase):
         self.g["buddy"]["position"]["x"] = 21
         self.assertFalse(self.orders())
 
+    def test_independent_raw_leg_does_not_recall_to_extinct_fire(self):
+        self.rows["buddy4"]["_independent_cook"]=True
+        self.g["buddy"].update(hunger=37,hunger_max=120,position=dict(x=-18,z=-2))
+        self.g["buddy"]["inventory"].update(froglegs=1,cutgrass=16,twigs=1,flint=2)
+        self.g["foods"]=[food("froglegs")]
+        pit=dict(id="building:42",prefab="campfire",x=3,z=0,status="unconfirmed")
+        self.k["places"]["buildings"]=[pit]
+        self.assertNotIn("buddy4",self.orders())
+        pit["status"]="observed"
+        self.k["refueling"]=dict(targets=[dict(building_id=pit["id"],prefab="campfire",lit=True,distance=3)])
+        self.assertEqual(self.orders()["buddy4"]["type"],"return_home")
+
     def test_recheck_cooking_on_actual_fire_and_prioritize_own_food(self):
         self.g["buddy"]["inventory"].update(froglegs=2)
         self.g["foods"] = [food("froglegs",2)]

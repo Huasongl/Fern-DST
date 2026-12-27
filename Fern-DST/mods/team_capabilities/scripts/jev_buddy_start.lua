@@ -164,9 +164,9 @@ function M.host(G,get,notice)
         end
     end
     if wicker then
-        goal=goal.."肥鱼优先供肉起锅，小克并行建家育种，阿吉采集移栽，小妮护卫狩猎。共用营地，按需补位。"
+        goal=goal.."肥鱼优先供肉起锅，小克并行建家育种，阿吉采集移栽，小妮先采矿备装、狩猎供肉，吃上锅料理后再护卫。共用营地，按需补位。"
     elseif team=="squad" then
-        goal=goal.."肥鱼觅食，小克建家，阿吉移栽，小妮护卫。"
+        goal=goal.."肥鱼觅食，小克建家，阿吉移栽，小妮先备装和狩猎，供餐稳定后再护卫。"
     end
     if team=="duo" then goal=goal.."肥鱼外出，小克管农田和后勤。" end
     local ok,key=G.pcall(require,"jev_buddy_wake_key")
@@ -175,6 +175,10 @@ function M.host(G,get,notice)
         return
     end
     local flow=M.new({mode=mode,team=team,goal=goal})
+    if wicker then
+        local enabled,settings=G.pcall(require,"jev_local_review_settings")
+        if enabled then require("jev_daily_review").install(G,settings,notice) end
+    end
     local world,warned=G.TheWorld,false
     local rotation=tonumber(get("buddy_camera_seconds")) or 180
     local auto_camera=wicker and rotation>0

@@ -35,7 +35,7 @@ def idle(row,k,dead=(),*,solo_host=False):
             and (row['observation']['world'].get('seconds_until_next_phase') or 0)>=15)
 
 
-def science_safe(row, *, stack_limit=14, min_food=.50):
+def science_safe(row, *, stack_limit=14, min_food=.50, guard_trip=False):
     """Safe-area mining allows lower HP than combat and counts carried rations."""
     o = row['observation']
     b = o.get('buddy') or {}
@@ -43,10 +43,10 @@ def science_safe(row, *, stack_limit=14, min_food=.50):
     if not all(_valid(v) and v>0 for v in (hp,base,b.get('sanity'),b.get('hunger'),
                                             b.get('sanity_max'),b.get('hunger_max'))):
         return False
-    return safe_mining_window(row,stack_limit=stack_limit,min_food=min_food) and not expedition_risk(o)
+    return safe_mining_window(row,stack_limit=stack_limit,min_food=min_food,guard_trip=guard_trip) and not expedition_risk(o)
 
 
-def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING, min_food=.50):
+def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING, min_food=.50, guard_trip=False):
     """Return a ranked native step, with the actual inventory count as the baseline."""
     from team_capabilities.perception.safety import safe_pick
     o = row['observation']
@@ -55,7 +55,7 @@ def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING
     blocked = set(row.get('unsafe_products') or ())
     member = row['household']['members'][slot]
     reserved = _counts(member.get('reserved'))
-    if (not science_safe(row,stack_limit=pack_limit,min_food=min_food) or not {'inventory','collect'} <= caps or product in blocked
+    if (not science_safe(row,stack_limit=pack_limit,min_food=min_food,guard_trip=guard_trip) or not {'inventory','collect'} <= caps or product in blocked
             or not light(o) or w.get('israining') or w.get('issnowing')
             or max(len(bag),len(b.get('items') or ())) >= pack_limit):
         return
@@ -110,6 +110,9 @@ def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING
     free = _counts(member.get('available')) & (bag-reserved)
     if row['household'].get('alerts',{}).get(slot) in ('先保命回血', '先解决口粮'):
         free = (bag & _counts(member.get('stock'))) - reserved - _counts(member.get('keep'))
+    if guard_trip and light(o):
+        # Personal equipment can spend the owner's unpledged stock.
+        free=bag-reserved
     gap = materials(rec,o['recipes'],free)
     if not gap and rec.get('ready'):
         return 8, dict(type='inventory',prefab='pickaxe',count=1,recipe_id='pickaxe')
@@ -120,7 +123,7 @@ def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING
             nearby = any(i.get('product')==p and i.get('guid') and i.get('can_take') is not False
                          and i.get('kind') in ('pickup','pick') and _valid(i.get('distance'))
                          and 0<=i['distance']<=12 for i in o.get('nearby') or ())
-            count = bag[p]+gap[p]+max(0,KEEP.get(p,0)-bag[p])
+            count = bag[p]+gap[p]+(0 if guard_trip else max(0,KEEP.get(p,0)-bag[p]))
             if (nearby or search) and count<=100:
                 return (9 if nearby else 10), dict(type='inventory',prefab=p,count=count,allow_search=not nearby)
 

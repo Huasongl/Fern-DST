@@ -26,7 +26,7 @@ def keep_meat(row):
                 and (b.get("hunger",0)>.35*b["hunger_max"] or _plants(o)))
 
 
-def _idle(row,slot,world):
+def _idle(row,slot,world,*,lit_camp=False):
     from team_capabilities.execution.buddy_forage import lit_here
     o=row.get("observation") or {}
     b=o.get("buddy") or {}
@@ -41,16 +41,17 @@ def _idle(row,slot,world):
             and not b.get("freezing") and not b.get("overheating") and not expedition_risk(o)
             and (o.get("action") or {}).get("status")!="running"
             and _valid(b.get("hunger")) and _valid(b.get("hunger_max")) and b["hunger_max"]>0
-            and (w.get("phase")=="day" or w.get("phase")=="dusk" and light(o) or lit_here(o))
+            and (w.get("phase")=="day" or w.get("phase")=="dusk" and light(o) or lit_here(o) or lit_camp)
             and all(t.get("status") in ("done","expired","failed")
                     for t in (row.get("current_task_board") or {}).get("tasks") or ()))
 
 
-def _roasting_step(o,bag):
+def _roasting_step(o,bag,*,camp_fire=None):
     """Approach a positively identified lit fire. Recheck the flame before eating."""
     w=o["world"]
-    if ("move" not in (o.get("capabilities") or ()) or w.get("phase") not in ("day","dusk")
-            or (w.get("seconds_until_next_phase") or 0)<20 or "eat" not in (o.get("capabilities") or ())
+    if ("move" not in (o.get("capabilities") or ()) or (not camp_fire and (
+            w.get("phase") not in ("day","dusk") or (w.get("seconds_until_next_phase") or 0)<20))
+            or "eat" not in (o.get("capabilities") or ())
             or not any(bag[p] for p in MEAT)):
         return
     foods=[f for f in o.get("foods") or () if f.get("prefab") in MEAT and bag[f["prefab"]]
@@ -62,7 +63,7 @@ def _roasting_step(o,bag):
     paths=[]
     for fire in (o.get("refueling") or {}).get("targets") or ():
         p=pits.get(fire.get("building_id"))
-        if (not p or not fire.get("lit") or fire.get("prefab") not in ("campfire","firepit")
+        if (not p or (camp_fire and p!=camp_fire) or not fire.get("lit") or fire.get("prefab") not in ("campfire","firepit")
                 or fire["prefab"]!=p.get("prefab") or not _valid(fire.get("distance"))
                 or not 3<fire["distance"]<=15 or abs(dist(pos,p)-fire["distance"])>1):
             continue
@@ -70,6 +71,63 @@ def _roasting_step(o,bag):
     if paths:
         p=min(paths,key=lambda x:dist(pos,x))
         return dict(type="move_to",x=p["x"],z=p["z"],arrival_radius=2)
+
+
+def _fire_supplies(row, bag, missing, restricted):
+    """Use one short survival task at a time. Re-scan loose logs before chopping."""
+    from team_capabilities.expedition.loose_items import loose_supply
+    from team_capabilities.camp.solo_kitchen import _tool
+    o = row["observation"]
+    b = o["buddy"]
+    caps = (set(o["capabilities"]) | {"inventory"}) - set(restricted)
+    if (b.get("prefab") != "wathgrithr" or not b.get("hunger_max")
+            or b.get("free_slots") == 0
+            or not {"collect", "inventory"} <= caps or o.get("escape")):
+        return
+    # cooking_step has already checked for observed local fires. The
+    # portal alone cannot roast meat, even when standing beside it.
+    if (o["world"].get("seconds_until_next_phase") or 0) < 50:
+        return
+    have = _counts(b.get("inventory"))
+    targets = {p:have[p]+missing[p] for p in ("log","cutgrass") if missing[p]}
+    pickup = loose_supply(row,targets,12)
+    if pickup:
+        return pickup
+    if not {"move","search"} <= caps:
+        return
+    if missing["log"] and not any(i.get("usable") and "CHOP" in (i.get("tools") or ())
+                                  for i in o.get("equipment") or ()):
+        tool = _tool(row,"axe",bag,caps)
+        if tool and not tool.get("recipe_id"):
+            # One axe now, not a full reserve of spare torch materials.
+            tool["count"] = have[tool["prefab"]] + 1
+        return tool
+    for p,count in targets.items():
+        if p=="log" and not {"equip","work"} <= caps:
+            continue
+        if p not in (row.get("unsafe_products") or ()):
+            return dict(type="inventory",prefab=p,count=count,allow_search=True)
+
+
+def replenish_fire_kit(row, restricted):
+    """One short resupply between field meals. Never build a speculative fire."""
+    from team_capabilities.camp.buddy_camp import materials
+    o=row["observation"]
+    b,w=o["buddy"],o["world"]
+    member=((row.get("household") or {}).get("members") or {}).get("buddy4") or {}
+    rec=(o.get("recipes") or {}).get("campfire") or {}
+    if (b.get("prefab")!="wathgrithr" or not member.get("verified") or o.get("is_self")
+            or w.get("phase") not in ("day","dusk") or not light(o) or expedition_risk(o)
+            or (w.get("seconds_until_next_phase") or 0)<65
+            or not (rec.get("supported") and rec.get("placement") and rec.get("ingredients"))
+            or rec.get("buffered") or "place" not in o["capabilities"]
+            or {"place","structure"}.intersection(restricted)
+            or any((b.get("inventory") or {}).get(p) for p in RATIONS)):
+        return
+    free=_counts(b.get("inventory"))-_counts(member.get("reserved"))
+    missing=materials(rec,o["recipes"],free)
+    if missing:
+        return _fire_supplies(row,free,missing,restricted)
 
 
 def cooking_step(row,slot,restricted):
@@ -121,12 +179,16 @@ def cooking_step(row,slot,restricted):
     if (fires or row.get("_no_field_fire") or "place" not in o.get("capabilities",())
             or {"structure","place"} & set(restricted)
             or any(v.get("prefab") in ("campfire","firepit") and v.get("status")=="observed"
+                   and (not _point(v) or dist(b["position"],v)<=15)
                    for v in (o.get("places") or {}).get("buildings") or ())
-            or any((t.get("target") or {}).get("prefab")=="campfire"
+            or any((t.get("target") or {}).get("prefab")=="campfire" and t.get("status") not in ("expired","failed")
                    for t in (row.get("current_task_board") or {}).get("tasks") or ())
-            or not (rec.get("supported") and rec.get("ready") and rec.get("placement")
-                    and rec.get("product")=="campfire" and (rec.get("ingredients") or rec.get("buffered")))
-            or materials(rec,o["recipes"],bag)):return
+            or not (rec.get("supported") and rec.get("placement")
+                    and rec.get("product")=="campfire" and (rec.get("ingredients") or rec.get("buffered")))):return
+    missing = materials(rec,o["recipes"],bag)
+    if missing:
+        return _fire_supplies(row,bag,missing,restricted)
+    if not rec.get("ready"):return
     from team_capabilities.runtime.buddy_config import is_wendy_host
     if (is_wendy_host(row,slot) and set(row["household"]["members"])=={slot}
             and not light(o) and not rec.get("buffered") and b["hunger"]>.2*b["hunger_max"]):

@@ -92,6 +92,7 @@ function M.new(env)
     end
     local function evade(r,now)
         if not env.threats or not env.escape_point then return false end
+        if r.active and r.active==r.frog_equip then return false end
         local hp_ratio=env.health_ratio and env.health_ratio(r.buddy) or 1
         if r.active and r.active.op=="attack" then
             local min_hp=tonumber((r.active.args or {}).min_health_ratio) or 0.35
@@ -122,6 +123,11 @@ function M.new(env)
         if not escape then
             escape={status="escaping",threat_prefab=threats[1].prefab}
             r.escape=escape
+            -- Save the interrupted leg before finish clears it. This is a steering hint only.
+            local leg=r.active
+            if leg and (leg.op=="move" or leg.op=="search") and finite(leg.x) and finite(leg.z) then
+                escape.goal={x=leg.x,z=leg.z}
+            end
             if r.active then finish(r,"interrupted","enemy_targeting") else halt(r) end
             r.follow_progress=nil;r.follow_state=nil
             if env.trace then
@@ -138,7 +144,7 @@ function M.new(env)
                 point=env.hound_escape(r,threats,peer)
             end
             local lure=point and point.guid
-            point=point or env.escape_point(r.buddy,threats)
+            point=point or env.escape_point(r.buddy,threats,escape)
             if point then
                 local motion=env.motion and env.motion(r.buddy) or {}
                 if not escape.destination or point.id~=escape.destination or (not motion.moving and not motion.path_pending) then
@@ -367,7 +373,11 @@ function M.new(env)
                     end
                 elseif env.dead(r.buddy) then
                     finish(r,"failed","buddy_dead");r.mode="stay";r.follow_progress=nil;r.escape=nil
-                    if not r.portal_dead then halt(r);r.portal_dead=true end
+                    if not r.portal_dead then
+                        r.buddy._jev_guard_fed=nil
+                        r.guard_enemy=nil;r.guard_swing=nil
+                        halt(r);r.portal_dead=true
+                    end
                     if env.return_ghost and env.return_ghost(r,now) then
                         follow_state(r,"ghost_return")
                     else

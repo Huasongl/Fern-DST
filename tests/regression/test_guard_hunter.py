@@ -42,6 +42,217 @@ class GuardHunter(TestCase):
         validate_plan(patch,self.row)
         return patch["tasks"][0]["target"]
 
+    def test_collect_next_to_blocked_eat_with_night_light_scheduled(self):
+        r=self.rows["buddy2"]
+        r.update(intent_version=1,version="v1",review_reason="search_or_prerequisite_blocked")
+        o=r["observation"]
+        o["world"].update(day=3,phase="dusk",seconds_until_next_phase=43)
+        o["buddy"].update(inventory={"torch":1,"log":2},hunger=69,hunger_max=150)
+        o["capabilities"]+=["eat","collect"]
+        o["nearby"]=[dict(product="berries",guid=49,distance=2,x=0,z=2)]
+        tasks=[dict(id="night",status="scheduled",target=dict(type="equip",prefab="torch")),
+               dict(id="arrive",status="done",target=dict(type="move_to",x=0,z=2)),
+               dict(id="eat",status="blocked",target=dict(type="eat",prefab="berries",count=1))]
+        r["current_task_board"]=dict(tasks=tasks)
+        a=Forager("buddy2")
+        patch=a.patch(r,200)
+        self.assertEqual(patch["tasks"][0]["target"],dict(type="inventory",prefab="berries",count=1,allow_search=False))
+        self.assertFalse(patch["cancel_task_ids"])
+        for k,v in [("distance",10),("can_take",False)]:
+            o["nearby"][0][k]=v
+            self.assertIsNone(a.patch(r,210))
+            o["nearby"][0].update(distance=2,can_take=True)
+        o["world"]["seconds_until_next_phase"]=6
+        self.assertIsNone(a.patch(r,211))
+
+    def test_dusk_hunger_does_not_wait_for_scheduled_torch(self):
+        self.row.update(_independent_cook=True,review_reason="only_scheduled_tasks")
+        self.b.update(hunger=14,hunger_max=120,health=185,position=dict(x=-369,z=-63))
+        self.o["world"].update(day=3,phase="dusk",seconds_until_next_phase=103)
+        self.o["places"]["home"].update(x=-422,z=-134)
+        self.bag.update(log=3,cutgrass=19)
+        self.pick()
+        self.o["capabilities"].append("collect")
+        self.sync()
+        task=dict(id="light",status="scheduled",target=dict(type="equip",prefab="torch"))
+        self.row["current_task_board"]=dict(tasks=[task])
+        a=Forager("buddy4")
+        patch=a.patch(self.row,200)
+        self.assertIsNotNone(patch)
+        validate_plan(patch,self.row)
+        self.assertEqual(patch["tasks"][0]["target"]["type"],"explore")
+        self.assertFalse(patch["cancel_task_ids"])
+        a.dusk_food_day=3
+        self.assertIsNone(a.patch(self.row,201))
+        self.o["nearby"]=[dict(prefab="froglegs",product="froglegs",guid=117,kind="pickup",
+                                x=-368,z=-63,distance=1,can_take=True)]
+        self.assertEqual(a.patch(self.row,205)["tasks"][0]["target"]["pickup_guid"],117)
+        self.o["world"]["seconds_until_next_phase"]=7
+        self.assertIsNone(a.patch(self.row,209))
+
+    def test_last_daylight_nearby_frog_only(self):
+        self.row["_independent_cook"]=True
+        self.b.update(hunger=24,hunger_max=120,health=185)
+        self.pick()
+        self.sync()
+        self.o["world"].update(day=3,seconds_until_next_phase=32)
+        self.o["enemies"]=[self.frog]
+        self.assertEqual(route(self.row,"buddy4",())["target_guid"],33)
+        self.o["enemies"]=[]
+        self.hh["hunt_marks"]=[dict(kind="pond",x=40,z=2)]
+        self.assertIsNone(route(self.row,"buddy4",()))
+        self.o["enemies"]=[self.frog]
+        self.o["world"].update(phase="dusk",seconds_until_next_phase=12)
+        self.assertIsNone(route(self.row,"buddy4",()))
+
+    def test_empty_board_gets_short_food_leg_while_planner_waits(self):
+        self.row.update(_independent_cook=True)
+        self.b.update(hunger=16.7,hunger_max=120,health=198,position=dict(x=-416,z=51.76))
+        self.o["places"]["home"].update(x=-422,z=-134)
+        self.o["world"].update(day=3,seconds_until_next_phase=40)
+        self.bag.update(log=3,cutgrass=22,twigs=12)
+        self.pick()
+        self.sync()
+        f=Forager("buddy4")
+        f.search_day=3
+        f.search_count=2
+        for phase,left in (("day",40),("dusk",140)):
+            self.o["world"].update(phase=phase,seconds_until_next_phase=left)
+            client=SimpleNamespace(pending=True,local_routines=True,versions={"buddy4":"v1","buddy2":"v1"},
+                                   rpc=AsyncMock(return_value=dict(accepted=True)))
+            f.search_at=f.cooldown=0
+            self.assertTrue(asyncio.run(f.step(client,dict(members=self.rows))))
+            patch=client.rpc.call_args.kwargs["board"]["assignments"]["buddy4"]
+            validate_plan(patch,self.row)
+            self.assertEqual(patch["tasks"][0]["target"]["direction"],"south")
+            self.assertEqual(client.versions,{"buddy2":"v1"})
+        self.assertEqual(f.dusk_food_day,3)
+
+    def test_guard_checks_live_pond_and_waits_only_for_imminent_spawn(self):
+        from team_capabilities.combat.buddy_hunts import wait_for_frog
+        self.row.update(_independent_cook=True)
+        self.b.update(hunger=20,hunger_max=120,health=192,position=dict(x=0,z=2))
+        self.bag.update(log=2,cutgrass=22,twigs=12)
+        self.pick()
+        self.sync()
+        p=dict(prefab="pond",x=16,z=2,spawning=True,frogs_in=2,frogs_out=0,spawn_seconds=8)
+        self.o["perception"]["pois"]=[p]
+        self.hh["hunt_marks"]=[dict(kind="pond",x=16,z=2,frog_recheck_days=.02),
+                               dict(kind="pond",x=65,z=2),dict(kind="pond",x=73,z=2)]
+        self.assertEqual(route(self.row,"buddy4",())["x"],9)
+        f=Forager("buddy4")
+        self.b["position"]["x"]=9
+        client=SimpleNamespace(pending=True,local_routines=True,versions={"buddy4":"v1"},rpc=AsyncMock())
+        self.assertTrue(asyncio.run(f.step(client,dict(members=self.rows))))
+        client.rpc.assert_not_called()
+        self.assertTrue(f.frog_wait)
+        windows={}
+        def wait(now):return wait_for_frog(self.row,(),now,windows)
+        self.assertTrue(wait(10))
+        self.assertTrue(wait(17))
+        self.assertFalse(wait(20))
+        self.assertFalse(wait(21))
+        self.o["enemies"]=[dict(self.frog,x=15,distance=6)]
+        self.assertFalse(wait(60))
+        self.assertEqual(route(self.row,"buddy4",())["target_guid"],33)
+        self.o["enemies"]=[]
+        for change in (dict(frozen=True),dict(spawning=False),dict(frogs_in=0),
+                       dict(spawn_seconds=55),dict(spawn_seconds=None),dict(unsafe=True)):
+            self.o["perception"]["pois"]=[dict(p,**change)]
+            self.assertFalse(wait(65))
+        self.o["perception"]["pois"]=[dict(p,frogs_out=1)]
+        self.o["nearby"]=[dict(product="froglegs",guid=65,distance=1,x=8,z=2)]
+        self.assertFalse(wait(70))
+        self.o["nearby"]=[]
+        self.assertTrue(wait(75))
+        self.assertFalse(wait(78))
+
+    def test_distant_pond_report_does_not_reverse_cluster_route(self):
+        self.row["_independent_cook"]=True
+        self.b.update(hunger=15,hunger_max=120,health=192,position=dict(x=-300,z=-145))
+        self.o["world"].update(day=3,seconds_until_next_phase=190)
+        self.bag.update(log=2,cutgrass=22,twigs=12)
+        self.pick()
+        self.sync()
+        self.hh["hunt_marks"]=[dict(kind="pond",x=-386,z=-51,recent_frogs=True),
+                               dict(kind="pond",x=-206,z=-254),dict(kind="pond",x=-210,z=-261)]
+        self.assertGreater(self.patch()["x"],-300)
+        self.o["enemies"]=[dict(self.frog,x=-308,z=-145)]
+        self.assertEqual(self.patch()["target_guid"],33)
+
+    def test_day_three_bank_meal_and_recheck(self):
+        self.row["_independent_cook"]=True
+        self.b.update(position=dict(x=-426,z=-6),hunger=22,hunger_max=120,health=192)
+        self.o["places"]["home"].update(x=-422,z=-134)
+        self.o["world"].update(day=3,seconds_until_next_phase=255)
+        self.bag.update(log=2,cutgrass=27,twigs=14)
+        self.pick()
+        north=dict(kind="pond",x=-386,z=-51,age=120,remembered=True)
+        group=[dict(north,x=x,z=-254) for x in (-194,-206,-210)]
+        self.hh["hunt_marks"]=[north,*group]
+        self.assertEqual(self.patch()["type"],"move_to")
+        self.b.update(position=dict(x=-382,z=-46),hunger=10)
+        north["frog_recheck_days"]=.07
+        self.row["current_task_board"]=dict(tasks=[dict(id="wait_frog",status="blocked",
+                                                   target=dict(type="attack",prefab="frog",count=1))])
+        target=self.patch()
+        self.assertGreater(target["x"],-382)
+        self.assertLess(target["z"],-46)
+        for p in group:p["frog_recheck_days"]=.1
+        self.assertIsNone(route(self.row,"buddy4",()))
+        self.hh["hunt_marks"]=[dict(kind="frog",x=-400,z=-72,age=1)]
+        self.assertLess(route(self.row,"buddy4",())["x"],-382)
+        self.o["world"]["frog_rain"]=True
+        self.assertIsNone(route(self.row,"buddy4",()))
+
+    def test_restock_before_long_survey_and_continue_past_spent_bank(self):
+        self.row.update(_independent_cook=True,_urgent_offers={})
+        self.b.update(position=dict(x=-388,z=-46),hunger=41.9,hunger_max=120,health=192)
+        self.o["places"]["home"].update(x=-422,z=-134)
+        self.o["world"].update(day=3,seconds_until_next_phase=203)
+        self.o["capabilities"]+=["collect","place","craft"]
+        self.o["recipes"]["campfire"]=recipe("campfire",dict(log=2,cutgrass=3),placement=True)
+        self.bag.update(cutgrass=25,twigs=12,axe=1,flint=1)
+        self.o["equipment"].append(dict(prefab="axe",guid=52,usable=True,tools=["CHOP"]))
+        self.pick()
+        north=dict(kind="pond",x=-386,z=-51,age=120,remembered=True)
+        marks=[north,dict(north,x=-335,z=-108),*[dict(north,x=x,z=-254) for x in (-194,-206,-210)]]
+        self.hh["hunt_marks"]=marks
+        self.assertEqual(self.patch().get("prefab"),"log")
+        self.hh["hunt_marks"].append(dict(kind="frog",x=-335,z=-108,age=1))
+        self.assertEqual(self.patch()["type"],"move_to")
+        self.bag.update(log=3)
+        self.b.update(position=dict(x=-344,z=-97),hunger=35)
+        self.sync()
+        self.hh["hunt_marks"]=marks[:-1]
+        step=self.patch()
+        self.assertGreater(step["x"],-344)
+        self.assertLess(step["z"],-97)
+        self.o["world"]["seconds_until_next_phase"]=77
+        self.assertLess(self.patch()["x"],-344)
+
+    def test_staged_route_after_fuel_pickup_at_depleted_pond(self):
+        self.row["_independent_cook"]=True
+        self.b.update(position=dict(x=-380,z=-46),hunger=29.84,hunger_max=120,health=183,free_slots=2)
+        self.o["places"]["home"].update(x=-422,z=-134)
+        self.o["world"].update(day=3,seconds_until_next_phase=119)
+        self.bag.update(log=3,cutgrass=22,twigs=12,acorn=2,axe=1,berries=1,flint=3,
+                        nitre=1,petals=4,pinecone=1,rocks=4)
+        self.pick()
+        north=dict(kind="pond",x=-386,z=-51,age=120,remembered=True)
+        group=[dict(north,x=x,z=-254) for x in (-194,-206,-210)]
+        self.hh["hunt_marks"]=[dict(north,frog_recheck_days=.18),*group]
+        step=self.patch()
+        self.assertEqual(step["type"],"move_to")
+        self.assertGreater(step["x"],-380)
+        self.assertLess(step["z"],-46)
+        self.b["hunger"]=34.0
+        self.o["world"]["seconds_until_next_phase"]=141
+        self.assertGreater(self.patch()["x"],-380)
+        self.b["hunger"]=29.84
+        self.o["world"]["seconds_until_next_phase"]=70
+        self.assertIsNone(route(self.row,"buddy4",()))
+
     def test_dusk_at_mine_uses_gold_before_lab(self):
         from team_capabilities.camp.buddy_camp_dispatch import CampDispatch
         self.b.update(position=dict(x=127,z=-41),hunger=60.9,hunger_max=120)
@@ -58,6 +269,120 @@ class GuardHunter(TestCase):
         self.assertFalse(self.row.get("_lab_hold"))
         target=camp.board("buddy4",self.row)["tasks"][0]["target"]
         self.assertEqual(target["recipe_id"],"spear_wathgrithr")
+
+    def test_distant_old_campfire_does_not_pull_hungry_hunter_home(self):
+        self.b.update(hunger=25,hunger_max=120,position=dict(x=105,z=289))
+        self.bag.update(froglegs=1,cutgrass=14,flint=2,goldnugget=2)
+        self.o["capabilities"] += ["place","craft","collect"]
+        self.o["places"]["home"].update(x=192,z=320)
+        self.o["places"]["buildings"]=[dict(prefab="campfire",id="building:89",x=192,z=320,status="observed")]
+        self.o["foods"]=[dict(prefab="froglegs",count=1,hunger_delta=12.5)]
+        self.o["recipes"]["campfire"]=recipe("campfire",dict(log=2,cutgrass=3),placement=True)
+        self.o["recipes"]["axe"]=recipe("axe",dict(twigs=1,flint=1))
+        self.row["_urgent_offers"]={}
+        self.pick()
+        self.assertIsNone(route(self.row,"buddy4",()))
+        self.assertEqual(self.patch()["prefab"], "twigs")
+        self.bag["twigs"]=1
+        self.o["recipes"]["axe"]["ready"]=True
+        self.sync()
+        self.assertEqual(self.patch()["recipe_id"],"axe")
+        self.bag.pop("twigs")
+        self.bag["axe"]=1
+        self.o["equipment"].append(dict(prefab="axe",guid=59,usable=True,tools=["CHOP"]))
+        self.sync()
+        self.assertEqual(self.patch()["prefab"],"log")
+        self.bag["log"]=2
+        self.o["recipes"]["campfire"]["ready"]=True
+        self.sync()
+        fire=self.patch()
+        self.assertEqual(fire["prefab"],"campfire")
+        self.assertLess(abs(fire["x"]-105),6)
+
+    def test_hungry_hunter_inside_camp_can_fetch_logs_after_fire_expires(self):
+        self.b.update(hunger=37,hunger_max=120,position=dict(x=189,z=320))
+        self.bag.update(froglegs=1,cutgrass=16,flint=2,twigs=1)
+        self.o["capabilities"] += ["place","craft","collect"]
+        self.o["places"]["home"].update(x=192,z=320)
+        self.o["places"]["buildings"]=[dict(prefab="campfire",id="building:89",x=196,z=320,status="unconfirmed")]
+        self.o["foods"]=[dict(prefab="froglegs",count=1,hunger_delta=12.5)]
+        self.o["recipes"]["campfire"]=recipe("campfire",dict(log=2,cutgrass=3),placement=True)
+        self.o["recipes"]["axe"]=recipe("axe",dict(twigs=1,flint=1))
+        self.o["recipes"]["axe"]["ready"]=True
+        self.row.update(_urgent_offers={},_independent_cook=True)
+        self.pick()
+        self.assertEqual(self.patch()["recipe_id"],"axe")
+        self.b.update(position=dict(x=174,z=318))
+        self.sync()
+        self.assertIsNone(route(self.row,"buddy4",()))
+
+    def test_revived_guard_supplies_axe_and_logs_before_hunger(self):
+        self.b.update(health=50,hunger=78,hunger_max=120)
+        self.bag.update(twigs=1,cutgrass=3)
+        self.o["capabilities"]+=["place","craft","collect"]
+        self.o["recipes"]["campfire"]=recipe("campfire",dict(log=2,cutgrass=3),placement=True)
+        self.o["recipes"]["axe"]=recipe("axe",dict(twigs=1,flint=1))
+        self.row.update(_urgent_offers={},_independent_cook=True)
+        self.sync()
+        self.assertEqual(self.patch()["prefab"],"flint")
+        self.bag["flint"]=1
+        self.o["recipes"]["axe"]["ready"]=True
+        self.sync()
+        self.assertEqual(self.patch().get("recipe_id"),"axe",self.patch())
+        self.bag.update(axe=1,flint=0,twigs=0)
+        self.o["equipment"].append(dict(prefab="axe",guid=52,usable=True,tools=["CHOP"]))
+        self.sync()
+        self.assertEqual(self.patch()["prefab"],"log")
+
+    def test_revived_guard_can_prepare_pick_then_mine_without_engaging(self):
+        self.row["_independent_cook"]=True
+        self.b.update(health=50,hunger=45,hunger_max=120)
+        self.bag.update(log=2,cutgrass=3,twigs=1)
+        self.sync()
+        self.assertEqual(first_guard(self.row,"buddy4",())["prefab"],"flint")
+        self.bag.update(flint=2,twigs=2)
+        self.o["recipes"]["pickaxe"]["ready"]=True
+        self.sync()
+        self.assertEqual(first_guard(self.row,"buddy4",()).get("recipe_id"),"pickaxe",first_guard(self.row,"buddy4",()))
+        self.pick()
+        self.assertEqual(first_guard(self.row,"buddy4",())["prefab"],"goldnugget")
+        self.o["enemies"]=[self.frog]
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+        self.assertIsNone(route(self.row,"buddy4",()))
+
+    def test_after_first_fire_restock_before_blind_search_but_take_nearby_meat(self):
+        self.b.update(hunger=29.5,hunger_max=120,position=dict(x=-397,z=-462))
+        self.bag.update(twigs=1,cutgrass=25)
+        self.o["capabilities"]+=["place","craft","collect"]
+        self.o["recipes"]["campfire"]=recipe("campfire",dict(log=2,cutgrass=3),placement=True)
+        self.o["recipes"]["axe"]=recipe("axe",dict(twigs=1,flint=1))
+        self.row.update(_urgent_offers={},_independent_cook=True)
+        self.pick()
+        actor=Forager("buddy4")
+        actor.patch(self.row,190)  # bind the actor before recording the fire
+        # A planner-owned fire never went through the local forager's clock.
+        self.o["refueling"]=dict(targets=[dict(prefab="campfire",lit=True,distance=3)])
+        self.b.update(hunger=34.5)
+        self.assertEqual(actor.patch(self.row,195)["tasks"][0]["target"].get("prefab"),"flint")
+        self.o.pop("refueling")
+        self.b.update(hunger=29.5)
+        actor.cook_fire_until=370
+        def step():
+            patch=actor.patch(self.row,200)
+            validate_plan(patch,self.row)
+            return patch["tasks"][0]["target"]
+        self.assertEqual(step().get("prefab"),"flint")
+        self.bag["flint"]=1
+        self.o["recipes"]["axe"]["ready"]=True
+        self.sync()
+        self.assertEqual(step().get("recipe_id"),"axe")
+        self.bag.update(axe=1,flint=0,twigs=0)
+        self.o["equipment"].append(dict(prefab="axe",guid=52,usable=True,tools=["CHOP"]))
+        self.sync()
+        self.assertEqual(step().get("prefab"),"log")
+        self.o["nearby"]=[dict(guid=501,prefab="froglegs",product="froglegs",kind="pickup",
+                               can_take=True,distance=1,x=-396,z=-462)]
+        self.assertEqual(step().get("pickup_guid"),501)
 
     def test_hungry_hunter_can_approach_cold_pit_with_fuel(self):
         from team_capabilities.survival.buddy_ration20 import cooking_step
@@ -100,6 +425,99 @@ class GuardHunter(TestCase):
         self.assertEqual(self.patch()["x"],37)
         self.b["hunger"]=18
         self.assertIsNone(first_guard(self.row,"buddy4",()))
+
+    def test_morning_hungry_guard_can_stage_a_distant_pond_approach(self):
+        self.row["_independent_cook"]=True
+        self.b.update(position=dict(x=-330,z=-214),hunger=45,hunger_max=120)
+        self.o["places"]["home"].update(x=-422,z=-134)
+        self.bag.update(log=2,cutgrass=25)
+        self.pick()
+        pond=dict(kind="pond",x=-386,z=-51,age=2)
+        self.hh["hunt_marks"]=[pond]
+        t=self.patch()
+        self.assertEqual(t["type"],"move_to")
+        self.assertGreater(t["z"],-214)
+        self.assertLessEqual((t["x"]+330)**2+(t["z"]+214)**2,100**2)
+        pond["frog_recheck_days"]=.05
+        self.assertNotEqual(route(self.row,"buddy4",()),t)
+        del pond["frog_recheck_days"]
+        self.o["world"]["seconds_until_next_phase"]=85
+        self.assertNotEqual(route(self.row,"buddy4",()),t)
+
+    def test_field_meal_to_gold_with_no_logs_and_a_bounded_route(self):
+        self.row["_independent_cook"]=True
+        self.b.update(hunger=40,hunger_max=120,health=190,position=dict(x=-381.92,z=-51.86))
+        self.o["places"]["home"].update(x=-422,z=-134)
+        self.o["world"].update(day=3,seconds_until_next_phase=201)
+        self.bag.update(flint=2,twigs=12,axe=1,nitre=1,rocks=4,petals=4,pinecone=1,cutgrass=22)
+        self.pick()
+        self.hh["hunt_marks"]=[dict(kind="pond",x=-410,z=-79,age=120,remembered=True)]
+        self.assertEqual(self.patch().get("prefab"),"goldnugget")
+        self.b["hunger"]=25
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+        self.hh["gold_sites"]=[dict(x=-298,z=-150)]
+        self.assertGreater(self.patch()["x"],-381)
+        self.b["hunger"]=21
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+        self.o["work_targets"]=[dict(guid=4,prefab="rock2",work="MINE",products=["goldnugget"],distance=5)]
+        self.assertFalse(first_guard(self.row,"buddy4",())["allow_search"])
+        self.o["world"]["israining"]=True
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+
+    def test_day_two_pick_scouts_further_for_gold_before_unconfirmed_pond(self):
+        self.row["_independent_cook"]=True
+        self.b.update(hunger=44.8,hunger_max=120,position=dict(x=-330,z=-214))
+        self.o["places"]["home"].update(x=-422,z=-134)
+        self.o["world"].update(day=2,seconds_until_next_phase=230)
+        self.bag.update(log=2,cutgrass=30,twigs=3)
+        self.pick()
+        self.hh["hunt_marks"]=[dict(kind="pond",x=-210,z=-261,age=120,remembered=True)]
+        self.o["enemies"]=[dict(prefab="rabbit",guid=78,x=-319,z=-214,distance=11,health=25,hostile=False)]
+        t=self.patch()
+        self.assertEqual(t.get("prefab"),"goldnugget")
+        self.assertTrue(t["allow_search"])
+        self.assertEqual(t["source_prefabs"],["rock2"])
+        self.o["enemies"]=[dict(prefab="frog",guid=80,x=-326,z=-214,distance=4,health=100)]
+        self.assertEqual(self.patch().get("target_guid"),80)
+        self.b.update(hunger=12)
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+
+    def test_avoid_empty_pond_and_rabbit_patrol_but_allow_traps(self):
+        from team_capabilities.combat.buddy_hunts import check_hunting_trip
+        self.row["interaction"].update(mode="autonomous")
+        self.hh["hunt_marks"]=[dict(kind="pond",x=-204,z=-280,frog_recheck_days=.04)]
+        def trip(name):
+            check_hunting_trip(dict(tasks=[dict(id=name,target=dict(type="move_to",x=-204,z=-284))]),self.row)
+        with self.assertRaises(ValueError):trip("pond_last_daylight_05")
+        with self.assertRaises(ValueError):trip("rabbit_ground_d2")
+        with self.assertRaises(ValueError):trip("d2_dusk_mole_hunt")
+        trip("rabbit_trap")
+        self.hh["hunt_marks"].append(dict(kind="frog",x=-209,z=-280))
+        trip("pond_last_daylight_05")
+
+    def test_opening_bank_on_home_side_then_verify_frogs_locally(self):
+        self.row["_independent_cook"]=True
+        self.b.update(position=dict(x=-330,z=-214),hunger=45,hunger_max=120)
+        self.o["places"]["home"].update(x=-422,z=-134)
+        self.o["world"].update(day=2,seconds_until_next_phase=230)
+        self.bag.update(log=2,cutgrass=29,twigs=3)
+        self.pick()
+        north=dict(kind="pond",x=-386,z=-51,age=120,remembered=True)
+        south=dict(kind="pond",x=-210,z=-261,age=120,remembered=True)
+        self.hh["hunt_marks"]=[south,north]
+        first=self.patch()
+        self.assertEqual(first["type"],"move_to")
+        self.assertGreater(first["z"],-214)
+        south.update(age=2,recent_frogs=True,remembered=False)
+        self.assertLess(self.patch()["z"],-214)
+        south["frog_recheck_days"]=.1
+        self.assertGreater(self.patch()["z"],-214)
+        self.b.update(hunger=21)
+        self.o["enemies"]=[dict(self.frog,x=-315,z=-214,distance=15)]
+        self.assertEqual(self.patch()["type"],"move_to")
+        self.b.update(position=dict(x=-322,z=-214))
+        self.o["enemies"][0]["distance"]=7
+        self.assertEqual(self.patch()["target_guid"],33)
 
     def test_independent_first_gold_is_available_for_the_spear(self):
         self.row["_independent_cook"]=True
@@ -210,6 +628,49 @@ class GuardHunter(TestCase):
         self.row["interaction"]["instruction"]="wait"
         self.assertIsNone(first_guard(self.row,"buddy4",()))
 
+    def test_frog_approach_uses_native_arrival_then_rescans(self):
+        from executor.companion_tasks import evaluate_target
+        self.b.update(hunger=9,hunger_max=120,health=192,position=dict(x=0,z=2))
+        self.o["world"].update(day=3,seconds_until_next_phase=138)
+        self.row["_independent_cook"]=True
+        self.bag.update(log=2,cutgrass=25,twigs=12)
+        self.pick()
+        self.o["enemies"]=[dict(self.frog,x=12,distance=12)]
+        step=self.patch()
+        self.assertEqual(step["type"],"move_to")
+        for error in (1.4,2.5):
+            self.b.update(position=dict(x=step["x"]-error,z=2))
+            self.o["enemies"][0]["distance"]=12-self.b["position"]["x"]
+            self.assertTrue(evaluate_target(step,{"_companion":self.o})[0])
+            self.assertEqual(self.patch().get("target_guid"),33)
+        self.o["enemies"]=[dict(self.frog,guid=34,x=9,distance=6.5)]
+        self.assertEqual(self.patch().get("target_guid"),34)
+        self.o["enemies"]=[]
+        self.assertIsNone(route(self.row,"buddy4",()))
+
+    def test_blocked_local_bank_approach_can_switch_to_visible_frog(self):
+        self.b.update(hunger=9,hunger_max=120,health=192,position=dict(x=0,z=2))
+        self.o["world"].update(day=3,seconds_until_next_phase=138)
+        self.row["_independent_cook"]=True
+        self.bag.update(log=2,cutgrass=25,twigs=12)
+        self.pick()
+        self.o["enemies"]=[self.frog]
+        job=dict(id="0_snack_shore",title="核实猎场",status="blocked",
+                 blocked_reason="move_arrival_without_progress",
+                 target=dict(type="move_to",x=1,z=2,arrival_radius=1))
+        self.row.update(review_reason="search_or_prerequisite_blocked",current_task_board=dict(tasks=[job]))
+        self.sync()
+        patch=Forager("buddy4").patch(self.row,200)
+        self.assertIsNotNone(patch)
+        validate_plan(patch,self.row)
+        self.assertEqual(patch["cancel_task_ids"],[job["id"]])
+        self.assertEqual(patch["tasks"][0]["target"]["target_guid"],33)
+        job.update(id="planner_move")
+        self.assertIsNone(Forager("buddy4").patch(self.row,200))
+        job.update(id="0_snack_shore")
+        self.o["world"]["frog_rain"]=True
+        self.assertIsNone(Forager("buddy4").patch(self.row,200))
+
     def test_marks_only_approach_then_equip_and_attack(self):
         self.kit()
         self.hh["hunt_marks"]=[dict(kind="spiderden",age=1,x=-24,z=2),dict(kind="pond",age=2,x=44,z=2)]
@@ -231,6 +692,66 @@ class GuardHunter(TestCase):
                 next(g for g in self.o["equipment"] if g["guid"]==i)["equipped"]=True
             else:
                 self.assertEqual((op,args["target_guid"]),("attack",33))
+
+    def test_quarry_pair_from_fresh_squad_dispatch(self):
+        from team_capabilities.execution.buddy_forage import plan_camp_and_pond
+        from team_capabilities.camp.buddy_camp_dispatch import CampDispatch
+        from .test_winona_opening import WinonaOpening
+        f=WinonaOpening()
+        f.setUp()
+        f.phase(3,"day",235)
+        f.rows["buddy4"]["observation"]["buddy"].update(inventory={"torch":1},hunger=22,hunger_max=120)
+        row=f.rows["buddy1"]
+        o=row["observation"]
+        self.pick()
+        o.update(sister_ready=True,sister_active=True,sister_summoned=True,
+                 enemies=[],equipment=self.o["equipment"],capabilities=self.o["capabilities"])
+        o["perception"]["points"]=[dict(x=274,z=2)]
+        o["buddy"].update(hunger=100,hunger_max=150,inventory=dict(torch=1,pickaxe=1),
+                          position=dict(x=270,z=2),health=150,health_max=150)
+        hh=sync_household(f.rows)
+        hh["hunt_marks"]=[]
+        client=SimpleNamespace(camp=CampDispatch(),offers={},urgent_offers={},
+             local_actors={"buddy1":Forager("buddy1")},
+             ponds=SimpleNamespace(water=SimpleNamespace(active=False),orders=lambda *a:{}))
+        self.assertFalse(row.get("_independent_cook"))
+        plan_camp_and_pond(client,f.rows,100,f.limits,set(),cfg=f.cfg)
+        self.assertTrue(row.get("_quarry_hunt"))
+        self.assertTrue(row.get("_hunt_reserved"))
+        self.assertEqual(route(row,"buddy1",())["stop_on_pois"],["tallbirdnest"])
+        o["world"]["seconds_until_next_phase"]=95
+        self.assertIsNone(route(row,"buddy1",()))
+
+    def test_partner_scouts_bird_before_pond_and_hunter_only_approaches_live_fight(self):
+        from team_capabilities.combat.buddy_hunts import quarry_pair
+        self.b.update(hunger=22,hunger_max=120,position=dict(x=0,z=2))
+        self.pick()
+        w=self.rows["buddy1"]
+        self.row["_independent_cook"]=w["_independent_cook"]=True
+        wo=w["observation"]
+        wo.update(sister_ready=True,sister_summoned=True,sister_active=True, enemies=[],
+                  equipment=self.o["equipment"],capabilities=self.o["capabilities"])
+        wo["buddy"].update(inventory=dict(torch=1,pickaxe=1),health=150,health_max=150,hunger=98,
+                           hunger_max=150,position=dict(x=0,z=2))
+        wo["world"].update(day=3,seconds_until_next_phase=222)
+        self.sync()
+        self.hh["hunt_marks"]=[dict(kind="pond",x=-25,z=2,age=1),
+                               dict(kind="tallbird",x=48,z=2,age=1)]
+        quarry_pair(self.rows)
+        self.assertNotIn("_hunt_edge",self.row)
+        self.assertGreater(route(w,"buddy1",())["x"],0)
+        wo["buddy"]["position"]["x"]=40
+        bird=dict(self.frog,prefab="tallbird",health=800,x=48)
+        wo["enemies"]=[bird]
+        target=route(w,"buddy1",())
+        self.assertEqual(target["type"],"attack")
+        self.assertEqual(Forager("buddy1").patch(w,200)["tasks"][0]["target"],target)
+        w["current_task_board"]=dict(tasks=[dict(target=target,status="in_progress")])
+        quarry_pair(self.rows)
+        self.assertEqual(route(self.row,"buddy4",())["x"],30)
+        wo["enemies"].append(dict(bird,guid=84))
+        quarry_pair(self.rows)
+        self.assertNotIn("_hunt_edge",self.row)
 
     def test_bird_report_beats_pond_but_never_attacks_a_group(self):
         from team_capabilities.combat.buddy_hunts import HuntBoard

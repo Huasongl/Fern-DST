@@ -29,6 +29,43 @@ def live_ponds(o):
                 and dist(pos,p)<=12 and 0<=p.get("distance",99)<=12):
             yield p
 
+def check_hunting_trip(plan,row):
+    """Validate model-proposed detours, not user orders, trap checks or spoken lines."""
+    control=row.get("interaction") or {}
+    o=row.get("observation") or {}
+    b=o.get("buddy") or {}
+    if (b.get("prefab")!="wathgrithr" or control.get("mode")!="autonomous"
+            or control.get("instruction") or control.get("messages")):return
+    marks=(row.get("household") or {}).get("hunt_marks") or ()
+    for task in plan.get("tasks") or ():
+        target=task.get("target") or {}
+        kind=target.get("type")
+        label=(str(task.get("id",""))+" "+str(task.get("title",""))).lower()
+        if (kind=="drop_item" and ("mole" in label or "鼹鼠" in label) and guard_needs_protein(row)
+                and b.get("hunger",0)<=.25*(b.get("hunger_max") or 120)):
+            raise ValueError("No bait detours while starving. Prioritize available meat and verified prey.")
+        if kind=="move_to" and point(target) and ("mole" in label or "鼹鼠" in label):
+            if dist(target,b.get("position"))>8:
+                raise ValueError("Do not travel to mole burrows. Take nearby prey or follow a recent frog report.")
+        if kind=="attack" and target.get("prefab")=="rabbit":
+            if not any(e.get("prefab")=="rabbit" and dist(e,b.get("position"))<=2
+                       for e in o.get("enemies") or ()):
+                raise ValueError("Only strike rabbits already within reach. Seek ore and close food.")
+        if kind!="move_to" or not point(target):continue
+        if ("rabbit" in label or "兔" in label) and not ("trap" in label or "陷阱" in label):
+            if dist(target,b.get("position"))>2:
+                raise ValueError("Do not travel to old rabbit sightings. Prospect or take nearby food.")
+        if any(k in label for k in ("pond","frog","蛙","池塘")):
+            shores=[m for m in marks if m.get("kind") in ("frog","pond") and dist(m,target)<=18]
+            if shores and all(m.get("frog_recheck_days") for m in shores):
+                raise ValueError("Frogs are not due here. Pick another route.")
+
+
+def site_key(kind,p):
+    # Adjacent ponds can have completely different spawn timers.
+    if kind=="pond":return (kind,round(p["x"],1),round(p["z"],1))
+    return (kind,int(p["x"]//12),int(p["z"]//12))
+
 class HuntBoard:
     def __init__(self):
         self.world=None
@@ -56,7 +93,7 @@ class HuntBoard:
                 duration=sum((w.get("phase_duration_seconds") or {}).values()) or 480
                 for p in (o.get("perception") or {}).get("pois") or ():
                     if p.get("prefab")!="pond" or not point(p) or "frogs_out" not in p:continue
-                    key=("pond",int(p["x"]//12),int(p["z"]//12))
+                    key=site_key("pond",p)
                     if p.get("frogs_out",0)>0 and not p.get("frozen"):
                         self.pond_windows.pop(key,None)
                         continue
@@ -75,11 +112,14 @@ class HuntBoard:
                 if kind not in GAME|POIS|SMALL_GAME and not e.get("hostile"):continue
                 if not isinstance(kind,str) or e.get("health")==0:continue
                 # One report per species and small area. No persistent cross-world coordinates.
-                key=(kind,int(e["x"]//12),int(e["z"]//12))
+                key=site_key(kind,e)
                 # Keep separate birds even when two share a map cell. Reports of
                 # the same bird from several scouts still collapse to one mark.
                 if kind=="tallbird" and type(e.get("guid")) is int:
                     key=(kind,e["guid"])
+                if (kind=="pond" and o["buddy"].get("prefab")=="wathgrithr"
+                        and dist(o["buddy"].get("position"),e)<=16):
+                    self.visited[key]=now
                 if (kind in ("pond","spiderden") and (o.get("sister_ready") or
                         (o["buddy"].get("prefab")=="wathgrithr" and
                          GUARD_KIT<={i.get("prefab") for i in o.get("equipment") or () if i.get("usable")}))
@@ -87,11 +127,21 @@ class HuntBoard:
                         and dist((o.get("buddy") or {}).get("position"),e)<=10):
                     # Only the site hint cools down. Fresh animals are never suppressed.
                     self.visited[key]=now
-                current[key]=(now,dict(kind=kind,x=round(e["x"],1),z=round(e["z"],1),by=slot))
+                mark=dict(kind=kind,x=round(e["x"],1),z=round(e["z"],1),by=slot)
+                if kind=="pond":
+                    # The fishing view lacks childspawner data. Do not let it
+                    # overwrite a contemporaneous native positive sighting.
+                    previous=current.get(key) or self.seen.get(key)
+                    if e.get("frogs_out",0)>0:
+                        mark["frogs_seen_at"]=now
+                    elif "frogs_out" not in e and previous and "frogs_seen_at" in previous[1]:
+                        mark["frogs_seen_at"]=previous[1]["frogs_seen_at"]
+                current[key]=(now,mark)
         self.seen.update(current)
         live=[(k,v) for k,v in self.seen.items() if 0<=now-v[0]<(120 if k[0] in POIS else 8 if k[0] in SMALL_GAME else 35)]
         self.seen=dict(sorted(live,key=lambda kv:-kv[1][0])[:24])
-        marks=[dict(m,age=int(now-t)) for key,(t,m) in self.seen.items() if key not in self.visited]
+        marks=[dict(m,age=int(now-t)) for key,(t,m) in self.seen.items()
+               if key not in self.visited or key in self.pond_windows]
         # Reuse Fern's world graph beyond the live sighting window. A known
         # bank or nest only suggests a scouting destination, never a target.
         known=set(self.seen)|set(self.visited)
@@ -99,15 +149,22 @@ class HuntBoard:
             for p in row.get("hunting_sites") or ():
                 if (not point(p) or p.get("world_id")!=world or p.get("kind") not in ("pond","tallbirdnest")):
                     continue
-                key=(p["kind"],int(p["x"]//12),int(p["z"]//12))
+                key=site_key(p["kind"],p)
                 if key in known:continue
                 known.add(key)
                 marks.append(dict(kind=p["kind"],x=p["x"],z=p["z"],age=120,remembered=True))
         if clock is not None:
             self.pond_windows={k:v for k,v in self.pond_windows.items() if v[0]-.01 <= clock < v[1]}
             for mark in marks:
-                wait=self.pond_windows.get((mark["kind"],int(mark["x"]//12),int(mark["z"]//12)))
-                if wait:mark["frog_recheck_days"]=round(wait[1]-clock,4)
+                wait=self.pond_windows.get(site_key(mark["kind"],mark))
+                if wait:mark["frog_recheck_days"]=max(.0001,round(wait[1]-clock,4))
+        frogs=[m for m in marks if m["kind"]=="frog" and m["age"]<20]
+        for m in marks:
+            seen_at=m.pop("frogs_seen_at",None)
+            if m["kind"]!="pond" or m.get("frog_recheck_days"):continue
+            if ((seen_at is not None and 0<=now-seen_at<35) or
+                    any(dist(m,f)<=12 for f in frogs)):
+                m["recent_frogs"]=True
         return marks
 
 def share(rows):
@@ -347,6 +404,56 @@ def guard_loot(row,restricted):
         return dict(type="inventory",prefab=p,count=bag.get(p,0)+1,pickup_guid=guid,allow_search=False)
 
 
+def blocked_hunt_step(row, live, restricted, previous=()):
+    """One local step around an obstructed bank, leaving the planner's hunt intact."""
+    from team_capabilities.perception.safety import danger
+    o=row["observation"]
+    b=o["buddy"]
+    pos=b.get("position")
+    if (not point(pos) or danger(o) or o.get("escape") or b.get("dead")
+            or b.get("freezing") or b.get("overheating") or frog_rain(o)
+            or any((b.get("inventory") or {}).get(p) for p in RATIONS)):
+        return
+    targets=[t["target"] for t in live]
+    if not all(t.get("type") in {"move_to","return_home","visit_building","explore","attack","inventory","eat"}
+               for t in targets):
+        return
+    loot=guard_loot(row,restricted)
+    if (loot and loot["prefab"] in MEAT
+            and all(t.get("pickup_guid") != loot["pickup_guid"] for t in targets)):
+        return loot
+    dest=next((t for t in targets if t["type"]=="move_to" and point(t)),None)
+    grid=o.get("perception") or {}
+    if (not dest or dist(pos,dest)<6 or grid.get("cell_size")!=4 or grid.get("hazards")
+            or "move" not in o.get("capabilities",()) or {"move","move_to"}.intersection(restricted)
+            or (b.get("health") or 0)<=.35*(b.get("health_max") or 200)):
+        return
+    choices=[p for p in grid.get("points") or () if 4<=dist(p,pos)<=16]
+    # Near water the native straight-line sampler can return zero legs.
+    # Request one orthogonal step on surveyed ground via normal MOVE, never
+    # a synthetic search point, diagonal across a corner or a distant jump.
+    if not grid.get("points") and grid.get("walkable_points")==0:
+        gx,gz=(math.floor(pos[k]/4+.5) for k in ("x","z"))
+        land={(c["gx"],c["gz"]) for c in grid.get("cells") or () if c.get("land") is True}
+        if (gx,gz) not in land:return
+        choices=[dict(x=x*4,z=z*4) for x,z in land if abs(x-gx)+abs(z-gz)==1]
+    candidates=[p for p in choices if dist(pos,p)>=3 and all(dist(p,old)>3 for old in previous)]
+    if candidates:
+        p=min(candidates,key=lambda p:(dist(p,dest),p["x"],p["z"]))
+        return dict(type="move_to",x=p["x"],z=p["z"],arrival_radius=2)
+
+
+# Companion E.arrived completes an ordinary move anywhere within 2.5 units.
+# Match that radius only for hunting waypoints, never for precise interactions.
+HUNT_ARRIVAL = 2.5
+
+
+def _close_approach(pos,prey,d):
+    # A 7-unit standoff still leaves the entire arrival disk inside 10.
+    return dict(type="move_to",arrival_radius=HUNT_ARRIVAL,
+                **{k:round(prey[k]+(pos[k]-prey[k])*7/d,2) for k in ("x","z")})
+
+
 def guard_quarry(o,local,tried,restricted):
     # A single live target per order. Do not pull a crowd or attack a nest.
     if not local or len({e.get("prefab") for e in local})!=1:return
@@ -370,6 +477,129 @@ def guard_quarry(o,local,tried,restricted):
                             z=round(prey["z"]+(pos["z"]-prey["z"])*12/d,2),arrival_radius=2)
             return
         return dict(type="attack",target_guid=prey["guid"],min_health_ratio=.5)
+
+
+def frog_bank(o):
+    """Only trust a current, local native spawner. A map marker cannot justify waiting."""
+    b=o["buddy"]; w=o["world"]; pos=b.get("position")
+    if (w.get("phase")!="day" or w.get("israining") or frog_rain(o)
+            or (w.get("seconds_until_next_phase") or 0)<55 or w.get("season")=="winter"
+            or (o.get("perception") or {}).get("hazards")
+            or any(e.get("hostile") or e.get("prefab") in GAME|SMALL_GAME for e in o.get("enemies") or ())
+            or any(e.get("product") in RATIONS for e in o.get("nearby") or ())):
+        return
+    banks=[]
+    for p in (o.get("perception") or {}).get("pois") or ():
+        if (p.get("prefab")!="pond" or p.get("frozen") or p.get("unsafe")
+                or p.get("world_id",w.get("world_id"))!=w.get("world_id")
+                or p.get("spawning") is not True or dist(pos,p)>20):
+            continue
+        delay=p.get("spawn_seconds")
+        if (p.get("frogs_out") or 0)>0:
+            seconds=3
+        elif ((p.get("frogs_in") or 0)>0 and type(delay) in (float,int) and 0<=delay<=10):
+            seconds=delay+2
+        else:
+            continue
+        banks.append((seconds,dist(pos,p),p))
+    if banks:return min(banks,key=lambda t:t[:2])
+
+
+def wait_for_frog(row,restricted,now,windows):
+    """Reserve a short idle scan, never an attack. Don't renew on a stalled timer."""
+    from team_capabilities.survival.buddy_evening import spectator
+    from team_capabilities.camp.buddy_foundation import survival_goal
+    from team_capabilities.perception.safety import danger
+    o=row["observation"]; b=o["buddy"]; c=row["interaction"]
+    if (not row.get("_independent_cook") or not guard_needs_protein(row)
+            or not spectator(row) or not survival_goal(row) or not o.get("bound")
+            or c.get("instruction") or c.get("messages") or row.get("paused") or row.get("active_task_id")
+            or (row.get("current_task_board") or {}).get("residence_constraint")
+            or (o.get("action") or {}).get("status")=="running" or danger(o) or o.get("escape")
+            or b.get("freezing") or b.get("overheating") or not 0<b.get("hunger",0)<=.35*b.get("hunger_max",120)
+            or b.get("health",0)<.65*b.get("health_max",200)
+            or not {"combat","equip"}<=set(o.get("capabilities") or ())
+            or {"attack","equip","work"}.intersection(restricted)
+            or not any(e.get("usable") and e.get("prefab") in {"spear","spear_wathgrithr","hambat","axe","goldenaxe","pickaxe","goldenpickaxe"}
+                       for e in o.get("equipment") or ())):
+        return False
+    bank=frog_bank(o)
+    if not bank:return False
+    seconds,d,p=bank
+    if d>11 or b["hunger"]<.2*(seconds+15):return False
+    key=site_key("pond",p)
+    for old in list(windows):
+        if now-windows[old][0]>=45:del windows[old]
+    if key not in windows:
+        if windows:return False
+        windows[key]=(now,now+seconds)
+    return now<windows[key][1]
+
+
+def meal_bank(o, marks, gear, left):
+    """Daylight scouting only. Re-check combat, path and availability after each leg."""
+    b=o["buddy"]; pos=b["position"]; bag=b.get("inventory") or {}
+    if (frog_rain(o) or o["world"].get("israining") or bag.get("log",0)<2 or bag.get("cutgrass",0)<3
+            or not gear.intersection({"spear","spear_wathgrithr","hambat","axe","goldenaxe","pickaxe","goldenpickaxe"})):
+        return
+    bank=frog_bank(o)
+    if bank and bank[1]>11:
+        _,d,p=bank
+        return _close_approach(pos,p,d)
+    shores=[m for m in marks if m.get("kind")=="pond" and point(m) and not m.get("frog_recheck_days")]
+    choices=[]
+    for m in marks:
+        frog=m.get("kind")=="frog" and m.get("age",99)<8
+        if not frog and m not in shores:continue
+        d=dist(m,pos)
+        # Reserve time to verify, engage and roast. Never pursue an isolated stale rumour far away.
+        group=any(2<dist(m,p)<=36 for p in shores)
+        # A cluster permits a staged approach with a fresh scan every 72 units.
+        # Budget four units per second only with enough hunger for the entire trip.
+        prepared = group and b["hunger"]/.17 >= d/4+40
+        daylight = (4 if prepared else 3)*(left-40)
+        if not 16<d<=min(320,daylight,4*(b["hunger"]/.2+b["health"]-.65*b["health_max"]-30)):continue
+        fresh=frog or m.get("recent_frogs")
+        if not fresh and not group and d>85:continue
+        if any(x.get("kind") not in {"pond","frog"}|SMALL_GAME and dist(m,x)<20 for x in marks):continue
+        # Do not turn back towards an unconfirmed isolated pond after each
+        # scouting leg if a reachable group still fits the food/light budget.
+        # A distant spawner report is not a sighting of a live target.
+        # Never turn back across the map for it ahead of a reachable cluster.
+        single_hint = not (prepared or fresh and (frog or d<=85))
+        choices.append((single_hint,d-(60 if fresh else 0)-(24 if group else 0),d,m))
+    if choices:
+        _,_,d,m=min(choices,key=lambda c:c[:2])
+        step=min(72,d-11)/d
+        return dict(type="move_to",arrival_radius=HUNT_ARRIVAL,**{k:round(pos[k]+(m[k]-pos[k])*step,2) for k in ("x","z")})
+
+
+def quarry_pair(rows):
+    """Share only a hunting site. Never follow an actor or attack from a report."""
+    w, g = rows.get("buddy1") or {}, rows.get("buddy4") or {}
+    w.pop("_quarry_hunt",None)
+    g.pop("_hunt_edge",None)
+    o = w.get("observation") or {}
+    b = o.get("buddy") or {}
+    go = g.get("observation") or {}
+    world = (o.get("world") or {}).get("world_id")
+    if not (w.get("_independent_cook") and g.get("_independent_cook") and world
+            and (go.get("world") or {}).get("world_id")==world and b.get("prefab")=="wendy"
+            and o.get("bound") and not b.get("dead") and guard_short(g) and guard_needs_protein(g)):
+        return
+    w["_quarry_hunt"]=True
+    if not o.get("sister_summoned") or not (o.get("sister_active") or o.get("sister_ready")):
+        return
+    attacks = {(t.get("target") or {}).get("target_guid")
+               for t in (w.get("current_task_board") or {}).get("tasks") or ()
+               if t.get("status") in ("ready","in_progress") and (t.get("target") or {}).get("type")=="attack"}
+    enemies = [e for e in o.get("enemies") or () if e.get("health",1)>0
+               and (e.get("hostile") or e.get("prefab") in GAME)]
+    if len(enemies)==1 and enemies[0].get("prefab")=="tallbird":
+        bird=enemies[0]
+        if (point(bird) and bird.get("guid") and bird["guid"] in attacks
+                and dist(b.get("position"),bird)<=16):
+            g["_hunt_edge"]=dict(x=bird["x"],z=bird["z"])
 
 
 def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),silk_run=False):
@@ -428,10 +658,19 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
             and w.get("phase")=="day" and left>70+distance/3):
         return  # keep the meal on hand while completing field equipment
     if not continue_hunt and any(inv.get(p,0)>(returned or {}).get(p,0) for p in cargo):
+        if guard and distance>8 and b.get("hunger",0)<=.45*(b.get("hunger_max") or 120):
+            from team_capabilities.survival.buddy_ration20 import cooking_step
+            if cooking_step(row,slot,restricted):
+                return  # survival_step owns the local fire and its bounded search budget
         if distance>8 and b.get("hunger",0)>20 and home.get("id") and left>10+distance/3 and "home" in caps and "return_home" not in restricted:
             return dict(type="return_home",home_id=home["id"])
         return
-    if (w["phase"]!="day" or left<55 or not b.get("hunger_max")
+    # Spend late daylight on an actual nearby frog, not a speculative walk.
+    late = w["phase"]!="day" or left<55
+    if ((late and not (guard and row.get("_independent_cook") and guard_needs_protein(row)
+                       and left >= (30 if w["phase"]=="day" else 55)
+                       and not w.get("israining")))
+            or not b.get("hunger_max")
             or w.get("issnowing")
             or any(x.get("targeting_buddy") or x.get("targeting_owner") for x in o.get("enemies") or [])):return
     ratio=b.get("hunger",0)/b["hunger_max"]
@@ -449,6 +688,9 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                 and (b.get("health") or 0)>=.65*(b.get("health_max") or 150)
                 and ratio>=.35)
     local=[e for e in o.get("enemies") or () if e.get("health",1)>0 and (e.get("hostile") or e.get("prefab") in GAME)]
+    if late and (not local or any(e.get("prefab")!="frog" for e in local)
+                 or not any(dist(e,pos)<=10 for e in local)):
+        return
     # Clear an immediately visible lone Tallbird (e.g. guarding quarry gold) even when
     # Abigail is already engaging it, bag has 12-14 stacks, or hunger is 35%-50%:
     # killing it yields 2x big meat + tallbirdegg and clears safe mining access.
@@ -481,14 +723,19 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
             prey=min(frogs,key=lambda p:dist(p,pos))
             d=dist(prey,pos)
             if 10<d<=20:
-                return dict(type="move_to",x=round(prey["x"]+(pos["x"]-prey["x"])*8/d,2),
-                            z=round(prey["z"]+(pos["z"]-prey["z"])*8/d,2),arrival_radius=1)
-    if len(inv)>=12:return
+                return _close_approach(pos,prey,d)
     critical = guard and ratio <= .25
+    # With fuel and a free slot, use productive banks before hunger becomes critical.
+    staged = (guard and ratio <= .35 and row.get("_independent_cook") and guard_needs_protein(row)
+              and b.get("health",0) >= .65*b["health_max"] and w["phase"]=="day"
+              and combat and {"move","search","equip"}<=caps and not {"move","move_to","search"}.intersection(restricted))
+    if len(inv)>=12 and not ((staged or critical and row.get("_independent_cook"))
+                             and b.get("free_slots",15-len(inv))>0):return
     if critical and (not guard_needs_protein(row) or (b.get("health") or 0)<.65*b["health_max"]):
         return
     if not guard and ratio<.50:return
-    shortage=row.get("_guard_needs_meat") and need_legs
+    partner = bool(wendy_bird and row.get("_quarry_hunt") and not silk_run)
+    shortage=partner or (row.get("_guard_needs_meat") and need_legs)
     # Aggressive stance does not imply an active fight. While supplying a
     # hungry guard the native sister can follow Wendy to the next shoreline.
     if not guard and (not o.get("sister_ready") or o.get("sister_target")
@@ -501,6 +748,15 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
             spear=gear.intersection({"spear","spear_wathgrithr","hambat"})
             if not spear and not gear.intersection({"axe","goldenaxe","pickaxe","goldenpickaxe"}):return
             if critical or not spear:
+                if (row.get("_independent_cook") and not any(dist(e,pos)<=10 for e in local)
+                        and not any(h.get("prefab")!="frog" for h in (o.get("perception") or {}).get("hazards") or ())
+                        and "move" in caps and "move_to" not in restricted):
+                    near=[e for e in local if 10<dist(e,pos)<=20 and 0<e.get("distance",99)<=20
+                          and e.get("guid") not in tried and not e.get("leader") and not e.get("follower")]
+                    if near:
+                        prey=min(near,key=lambda e:dist(e,pos))
+                        d=dist(prey,pos)
+                        return _close_approach(pos,prey,d)
                 local=[e for e in local if e.get("distance",99)<=10 and dist(e,pos)<=10.1]
             return guard_quarry(o,local,tried,restricted)
         if critical:return  # No new long approach with an empty stomach.
@@ -513,8 +769,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
             prey=min(local,key=lambda e:dist(e,pos))
             d=dist(prey,pos)
             if 10<d<=20:
-                return dict(type="move_to",x=round(prey["x"]+(pos["x"]-prey["x"])*7/d,2),
-                            z=round(prey["z"]+(pos["z"]-prey["z"])*7/d,2),arrival_radius=2)
+                return _close_approach(pos,prey,d)
         bird=local[0]
         if ((armed or wendy_bird) and len(local)==1 and bird.get("prefab")=="tallbird"
                 and type(bird.get("guid")) is int and bird["guid"]>0 and bird.get("health",0)>0
@@ -534,20 +789,23 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     # report or swing a lit torch. Keep the guard free for defence after a miss.
     if (combat and len(tried)<2 and (b.get("health") or 0)>=.55*(b.get("health_max") or 200)
             and not any(i.get("equipped") and i.get("prefab")=="torch" for i in o.get("equipment") or ())):
+        opportunistic_only=guard and row.get("_independent_cook")
         rabbits=[e for e in o.get("enemies") or () if e.get("prefab") in SMALL_GAME
+                 and not (opportunistic_only and e["prefab"]=="rabbit" and dist(e,pos)>2)
                  and type(e.get("guid")) is int and e["guid"]>0 and e["guid"] not in tried
                  and (e.get("health") or 0)>0 and not e.get("leader") and not e.get("follower")
                  and 0<=e.get("distance",99)<=8 and dist(e,pos)<=8]
         if rabbits:
             return dict(type="attack",target_guid=min(rabbits,key=lambda e:e["distance"])["guid"],min_health_ratio=.50)
-        if "move" in caps and "move_to" not in restricted:
-            if critical:return
+        if not critical and "move" in caps and "move_to" not in restricted:
             # Local prey beyond striking distance may not yet be on the team board.
             visible=[e for e in o.get("enemies") or () if e.get("prefab") in SMALL_GAME
+                     and not (opportunistic_only and e["prefab"]=="rabbit")
                      and type(e.get("guid")) is int and e["guid"]>0 and e["guid"] not in tried
                      and (e.get("health") or 0)>0 and not e.get("leader") and not e.get("follower")
                      and 8<e.get("distance",99)<=18 and 8<dist(e,pos)<=18]
             near=[m for m in hh["hunt_marks"] if m["kind"] in SMALL_GAME and m["age"]<8 and m.get("by")!=slot
+                  and not (opportunistic_only and m["kind"]=="rabbit")
                   and 8<dist(m,pos)<=(32 if "search" in caps and not short else 18)
                   ]
             near=[m for m in visible+near if dist(m,pos)+dist(m,home)<3*(left-20)
@@ -556,7 +814,23 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                 m=min(near,key=lambda p:dist(p,pos))
                 return dict(type="move_to",x=m["x"],z=m["z"],arrival_radius=3)
 
-    if critical:return
+    # A short approach to the edge of an active hunt; the next scan must
+    # confirm loose meat before picking it up. No waiting or delivery order.
+    edge = row.get("_hunt_edge")
+    if (guard and edge and guard_needs_protein(row) and left>=70 and "move" in caps
+            and not {"move","move_to"}.intersection(restricted) and b["health"]>=.65*b["health_max"]):
+        d=dist(pos,edge)
+        if 22<d<=min(75,3*(b["hunger"]/.2-30)) and not any(
+                x.get("kind") not in SMALL_GAME|{"pond","tallbirdnest","tallbird"}
+                and dist(edge,x)<20 for x in hh["hunt_marks"]):
+            return dict(type="move_to",x=round(edge["x"]+(pos["x"]-edge["x"])*18/d,2),
+                        z=round(edge["z"]+(pos["z"]-edge["z"])*18/d,2),arrival_radius=2)
+    if staged:
+        bank = meal_bank(o,hh["hunt_marks"],gear,left)
+        if bank:
+            return bank
+    if critical or len(inv)>=12:
+        return
     types=POND_HUNT|{"tallbird","tallbirdnest"} if (armed or wendy_bird) else POND_HUNT
     if silk_run:
         types={"spider","spiderden"}
@@ -567,25 +841,50 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
         candidates=[]
         for m in hh["hunt_marks"]:
             if m["kind"] not in types or m.get("frog_recheck_days"):continue
+            ready_bank=(guard and row.get("_independent_cook") and m["kind"]=="pond"
+                        and guard_needs_protein(row) and short and not frog_rain(o)
+                        and not w.get("israining") and left>=150
+                        and inv.get("log",0)>=2 and inv.get("cutgrass",0)>=3)
+            # A near-home bank is a scouting waypoint, never a remote attack.
+            home_bank=ready_bank and dist(m,home)<=100
+            if (m["kind"]=="pond" and m.get("remembered") and guard and row.get("_independent_cook")
+                    and not home_bank and not m.get("recent_frogs")
+                    and not gear.intersection({"spear_wathgrithr","spear","hambat"})
+                    and inv.get("goldnugget",0)<2 and gear.intersection({"pickaxe","goldenpickaxe"})
+                    and ratio>.35 and left>=120 and inv.get("log",0)>=2 and inv.get("cutgrass",0)>=3):
+                continue  # Leave the morning prospecting window to the equipment planner.
             if light_hunt and m["kind"] not in ("pond","frog"):continue
             d=dist(m,pos)
             # A half-fed hunter can cover a short known route before starving.
             # A pond on cooldown and an unconfirmed distant bird are not food.
             reach=20 if short else 100
+            if partner and m["kind"] in ("tallbird","tallbirdnest") and not short:
+                reach=180
+            if partner and m["kind"] in POND_HUNT and not m.get("recent_frogs") and m["kind"]!="frog":
+                continue
             if (short and guard and row.get("_independent_cook") and guard_needs_protein(row)
                     and m["kind"] in ("frog","pond") and left>=90):
-                reach=min(100, max(20, 3*(b["hunger"]/.2-65)))
+                # An observed bank is worth a daylight approach across two legs.
+                # Keep time for a failed search, cooking, and the trip home.
+                prepared=(m["kind"]=="pond" and left>=150 and not w.get("israining")
+                          and not w.get("frog_rain") and inv.get("log",0)>=2 and inv.get("cutgrass",0)>=3)
+                reach=min(200 if prepared else 100, max(20, 3*(b["hunger"]/.2-65)))
             if d<=(16 if guard else 10) or d>reach or (d>20 and "search" not in caps):continue
             if d+dist(m,home)>3*(left-55):continue
             family=POND_HUNT if m["kind"] in POND_HUNT else {"tallbird","tallbirdnest"}
             if any(not x.get("remembered") and x["kind"] not in family|SMALL_GAME and dist(m,x)<18 for x in hh["hunt_marks"]):continue
             # Silk is useful, but a spider is not a source of edible frog legs.
             rank=int((guard or need_legs) and m["kind"] not in ("frog","pond"))
+            if ready_bank and m.get("recent_frogs"):rank=-3
+            elif home_bank and m.get("remembered"):rank=-1
+            if guard and m["kind"]=="frog" and m["age"]<8:rank=-4
             if (guard or wendy_bird) and m["kind"] not in POND_HUNT:
                 # A recent single sighting beats a speculative pond visit.
                 # A nest alone never authorizes combat or harvesting.
                 if any(x is not m and x["kind"]=="tallbird" and dist(m,x)<18 for x in hh["hunt_marks"]):continue
                 rank=-1 if m["kind"]=="tallbird" and m["age"]<8 else 2
+                if partner:
+                    rank=-5 if m["kind"]=="tallbird" else -2
                 if armed and row.get("_independent_cook") and guard_needs_protein(row) and ratio>=.6:
                     rank=-3 if m["kind"]=="tallbird" and m["age"]<8 else -1
             if (armed and m["kind"]=="frog" and m["age"]<8
@@ -594,13 +893,18 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
             candidates.append((rank,d+(16 if m["kind"] in POIS else 0)+m["age"]*.3,m,d))
         if candidates:
             _,_,m,d=min(candidates,key=lambda item:item[:2])
-            stop=12 if guard else 7
+            stop=12 if guard or partner else 7
+            if d>100:
+                stop=d-85  # Re-evaluate the pond and food budget on approach.
             return dict(type="move_to",x=round(m["x"]+(pos["x"]-m["x"])*stop/d,2),
-                        z=round(m["z"]+(pos["z"]-m["z"])*stop/d,2),arrival_radius=2)
+                        z=round(m["z"]+(pos["z"]-m["z"])*stop/d,2),
+                        arrival_radius=HUNT_ARRIVAL if m["kind"] in ("pond","frog") else 2)
     # A guard may already be far out when she finishes her first torch.
     # Budget the trip in daylight. Unarmed scouts still look for loose meat.
     limit=6 if (guard or shortage) and not short else 3
-    radius=220 if guard else 120
+    # Wendy may already be out at the quarry. Keep the time-to-home
+    # budget even when scouting beyond the normal camp radius.
+    radius=220 if guard else (320 if partner and not short else 120)
     if (not scouted and 0<=attempt<limit and distance<=min(radius,3*(left-35))
             and "search" in caps and "explore" not in restricted and (o.get("perception") or {}).get("points")):
         # A visible, exhausted site would complete an explore task without a step.
@@ -614,6 +918,13 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
         # Keep both discovery stops when scouting unexplored ground.
         stops=[p for p in sites if p not in visible]
         direction=_guard_bearing(o["perception"],pos,attempt) if guard else ("east","ne","se","north","west","south")[attempt]
+        if partner and not short:
+            stops=["tallbirdnest"] if "tallbirdnest" not in visible else []
+            ores=[s for s in hh.get("gold_sites") or () if 16<dist(pos,s)<3*(left-55)]
+            if ores and attempt<2:
+                p=min(ores,key=lambda m:dist(pos,m))
+                direction=("east","ne","north","nw","west","sw","south","se")[
+                    round(math.atan2(p["z"]-pos["z"],p["x"]-pos["x"])*4/math.pi)%8]
         products=[*HUNT_DROPS,"cookedmeat","cookedsmallmeat"] if guard else list(HUNT_DROPS)
         if silk_run:
             products=["silk"]

@@ -72,7 +72,7 @@ def safe_window(row, *, stack_limit=14):
             and b.get("sanity",0)>.35*b.get("sanity_max",1))
 
 
-def safe_mining_window(row, *, stack_limit=14, min_food=.50):
+def safe_mining_window(row, *, stack_limit=14, min_food=.50, guard_trip=False):
     """Safe-area mining/gathering window: separates passive work from combat and counts carried rations."""
     from team_capabilities.camp.buddy_supply import hunger_ready
     o = row["observation"]
@@ -84,7 +84,11 @@ def safe_mining_window(row, *, stack_limit=14, min_food=.50):
             or row.get("review_reason") in ("return_at_risk", "return_deadline_missed")
             or row.get("_urgent_offers")):
         return False
-    return (safe_work_health(b)
+    # Safe spear preparation already passed first_guard's health and threat checks.
+    # Do not apply the general worker percentage to a revived Wigfrid a second time.
+    revived = (guard_trip and row.get("_independent_cook") and b.get("prefab")=="wathgrithr"
+               and w.get("phase")=="day" and b.get("health",0)>=40)
+    return ((revived or safe_work_health(b))
             and hunger_ready(o, min_food, min_raw=0.35, row=row)
             and b.get("sanity", 0) > 0.35 * b.get("sanity_max", 1))
 

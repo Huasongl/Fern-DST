@@ -79,6 +79,58 @@ c.hunger.current=13.5
 eat:finish()
 local status,why=A.progress(a,q,r)
 assert(status=="completed" and why=="food_eaten" and q.receipt.count==1,"one confirmed meal")
+assert(not a._jev_guard_fed,"roasting a frog leg does not establish pot meals")
+do
+    r.guard_enemy=nil  -- prior guard_fight fixture left a hound selected
+    local enemy=item("knight",25)
+    enemy.components.health={IsDead=no}
+    enemy.components.combat={target=a}
+    enemy.Transform={GetWorldPosition=function() return 4,0,0 end}
+    a._jev_companion_owner="test"
+    c.combat.CanTarget=yes
+    c.hunger.max=120
+    c.hunger.current=80
+    c.health.GetPercent=function() return .93 end
+    nearby={enemy}
+    assert(not E.guard_target(r,10) and #E.threats(a,r)==1,"knight remains visible to evade")
+    local helmet=item("wathgrithrhat",26)
+    helmet.components.armor={GetPercent=function() return .9 end}
+    local meal=item("meatballs",27)
+    meal.components.edible={}
+    inv.items={meal,helmet,spear}
+    local pot=item("cookpot",28)
+    pot.components.stewer={IsDone=no,IsCooking=no}
+    G.Ents[28]=pot
+    A.camp_work(a,{pot})
+    nearby={hound}
+    hound.components.combat={}
+    hound.components.health={IsDead=no}
+    assert(not E.guard_target(r,11),"having a pot and gear alone is not enough")
+    local job={op="eat",args={prefab="meatballs",total_count=1,task_key="guardmeal"}}
+    assert(A.start(a,job,r))
+    assert(not E.guard_target(r,12),"a queued meal does not count")
+    c.hunger.current=115
+    pushed[#pushed]:finish()
+    assert(E.guard_target(r,13)==hound,"fed equipped guard can defend")
+    c.health.GetPercent=function() return .25 end
+    assert(not E.guard_target(r,14),"recently revived")
+    c.health.GetPercent=function() return .9 end
+    c.hunger.current=30
+    assert(not E.guard_target(r,15),"hungry")
+    c.hunger.current=90
+    inv.items={spear}
+    assert(not E.guard_target(r,16),"no helmet")
+    inv.items={helmet,spear}
+    nearby={enemy}
+    assert(not E.guard_target(r,17) and #E.threats(a,r)==1,"self pursuit goes to evasion")
+    nearby={hound}
+    G.Ents[28]=nil
+    assert(not E.guard_target(r,18),"lost pot")
+    a._jev_guard_fed=nil
+    a._jev_guard_pot=nil
+    a._jev_companion_owner=nil
+    inv.items={meat}
+end
 print("guard and meal checks passed")
 nearby={pit}
 local scanned=A.fire_scan(a,{},15)

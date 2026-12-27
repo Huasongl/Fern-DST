@@ -1366,6 +1366,14 @@ class CompanionTasks:
 
     def note_action(self, task, op, args):
         self.goals.pause_accounting()
+        record = self.goals.records.get(task["id"])
+        if record and op == "collect":
+            if self.search.position:
+                record["gather_origin"] = self.search.position
+            target = task.get("target") or {}
+            if (target.get("type") == "inventory" and target.get("prefab") == "log"
+                    and not target.get("pickup_guid") and args.get("target_guid")):
+                record["log_attempt"] = args["target_guid"]
         if op == "craft" and args.get("recipe_id") == "backpack":
             self.goals.records[task["id"]]["pack_craft_pending"] = True
         if op == "unequip" and task["target"].get("recipe_id") == "backpack":
@@ -1382,12 +1390,17 @@ class CompanionTasks:
             self.search.break_supply_run()
         if op == "search":
             self.search.start_leg(task["id"], args, target=task.get("target"))
-            if self.search.strategy in {"known_source", "waypoint"}:
+            # Following a waypoint while looking for products is still a search.
+            # Explicit travel and approaches to known sources retain their own rules.
+            survey = task["target"]["type"] == "explore" and task["target"].get("stop_on_products")
+            if self.search.strategy == "known_source" or (self.search.strategy == "waypoint" and not survey):
                 self.goals.selected, self.goals.navigation, self.goals.navigation_mode = task["id"], False, self.search.strategy
             else:
                 self.goals.selected, self.goals.navigation, self.goals.navigation_mode = task["id"], True, "search"
 
     def on_result(self, task_id, action, observed):
+        record = self.goals.records.get(task_id)
+        log_guid = record.pop("log_attempt", None) if record else None
         if action.get("reason") == "enemy_targeting":
             self.search.release_area()
             self.search.break_supply_run()
@@ -1396,8 +1409,24 @@ class CompanionTasks:
                 self.search.inflight = None
                 self.goals.pause_accounting()
             return True
-        record = self.goals.records.get(task_id)
         data = action.get("data") or {}
+        origin = record.pop("gather_origin", None) if record else None
+        if log_guid and action.get("status") == "completed":
+            record.pop("missing_logs", None)
+        if log_guid and action.get("status") == "failed" and action.get("reason") == "target_unavailable":
+            # The receipt may precede the new ground stacks. Recheck on the next observation.
+            missed = record.setdefault("missing_logs", [])
+            if len(missed) < 2 and log_guid not in missed:
+                missed.append(log_guid)
+                return True
+        if origin and action.get("reason") == "action_timeout":
+            self.search.observe(observed)
+            if self.search.position and math.dist(origin, self.search.position) < 1:
+                old = self.search.stalls.get("@gather")
+                count = old[3]+1 if old and math.dist(old[1],origin)<1 else 1
+                self.search.stalls["@gather"] = (self.clock()+45,origin,0,count)
+        elif origin and action.get("status") == "completed":
+            self.search.stalls.pop("@gather",None)
         task = next((t for t in (self.plan or {}).get("tasks", []) if t["id"] == task_id), None)
         if (record and record.pop("pack_craft_pending",False) and task
                 and task["target"].get("recipe_id") == "backpack"
@@ -1723,6 +1752,10 @@ class CompanionTasks:
 
     def next_action(self, observed):
         task, op, args = self._select_action(observed)
+        if op == "collect" and "move" in capabilities(observed) and self.search.retry_deferred("@gather"):
+            step = self.search.leave_pond_edge(observed)
+            if step:
+                return task, "move", step
         if op != "visit_building" or "search" not in capabilities(observed):
             return task, op, args
         # A building visit can run for 300s, but the client drops an RPC after
@@ -1741,8 +1774,11 @@ class CompanionTasks:
         shore=self.search.shore_check(x,z)
         if distance <= 20 and not shore:
             return task, op, args
-        leg = self.search.select_waypoint(x,z,observed,connected_only=bool(shore))
-        if leg is None and not shore:
+        self.search.observe(observed)
+        stuck = self.search.building_stuck()
+        leg = (self.search.building_exit(x,z,observed) if stuck else
+               self.search.select_waypoint(x,z,observed,connected_only=bool(shore)))
+        if leg is None and not shore and not stuck:
             # The shared region graph may not yet cover a remembered lab.
             # Use only points in the current scan and require forward progress.
             leg = self.search.approach_waypoint(x,z,observed)
@@ -1785,6 +1821,12 @@ class CompanionTasks:
             )
             if has_local or has_work or has_known:
                 resumed = self.goals.resume_local_work(task["id"]) or resumed
+            # A replacement tool can arrive through another board task. Reconsider
+            # the original goal only if the matching work (or its drop) is here.
+            if (reason == record["blocked"] and reason.startswith("tool_required:")
+                    and (has_local or (has_work and reason.split(":", 1)[1] in tools))):
+                self.clear_task_deferrals(task["id"])
+                resumed = True
             if reason == record["blocked"] and (
                     reason == "no_safe_unsearched_frontier" or reason.startswith("no_nearby_source_for_")):
                 if (has_local or has_work or has_known or (
@@ -2135,6 +2177,19 @@ class CompanionTasks:
                     return not self.search.shore_check(r.get("x"), r.get("z"))
                 candidates = [r for r in visible if accessible(r)]
                 works = [r for r in workable if accessible(r)]
+                missed = self.goals.records[task["id"]].get("missing_logs") if target["prefab"] == "log" else None
+                if missed:
+                    # Only retry an actual ground pickup within reach. Never switch to
+                    # another tree or take a teammate's stack as a recovery action.
+                    blocked = set(observed.get("_team_claimed_guids") or ())
+                    candidates = [r for r in candidates if r.get("kind") == "pickup"
+                                  and r.get("guid") and r["guid"] not in missed and r["guid"] not in blocked
+                                  and r.get("can_take") is True and number(r.get("distance")) and 0 <= r["distance"] <= 9
+                                  and not any(r.get(k) for k in ("container_guid","owner","owner_guid","private","reserved"))]
+                    if (not candidates or observed.get("escape") or observed.get("guarding")
+                            or "log" in (observed.get("_unsafe_products") or ())
+                            or "log" in (observed.get("_team_claimed_products") or ())):
+                        return task, "needs_replan", {"reason":"recovery_item_unavailable"}
                 if target.get("recipe_id") == "backpack" and self.goals.records[task["id"]].get("recover_pack"):
                     pack = ground_pack(observed)
                     if (not pack or not accessible(pack) or "collect" not in capabilities(observed)

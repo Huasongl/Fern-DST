@@ -76,6 +76,28 @@ class NativeBridgeTests(unittest.TestCase):
 
 
 class NativeTaskTests(unittest.TestCase):
+    def test_field_roast_uses_original_eat_receipt_and_unlocks_next_job(self):
+        from executor.team_runner import _field_meal_task
+        observed = snapshot()
+        observed["capabilities"] += ["eat"]
+        observed["buddy"]["inventory"]["froglegs"] = 1
+        runtime = CompanionTasks()
+        runtime.adopt(board(dict(type="eat",prefab="froglegs",count=1),
+                            dict(type="inventory",prefab="log",count=9)), observed)
+        record = runtime.goals.records["t0"]
+        record["transfer_key"] = "original"
+        runtime.defer_task("t0","action_failed:need_lit_fire")
+        args = dict(roast_nearby=True, total_count=1, task_key="new", prefab="meat")
+        self.assertIsNone(_field_meal_task(runtime,args))
+        args["prefab"] = "froglegs"
+        self.assertEqual(_field_meal_task(runtime,args),"t0")
+        self.assertEqual(args["task_key"],"original")
+        runtime.clear_task_deferrals("t0")
+        runtime.on_result("t0",dict(status="completed",reason="food_eaten",
+                          data=dict(task_key=args["task_key"],count=1)),observed)
+        self.assertEqual(runtime.next_action(observed)[0]["id"],"t1")
+        self.assertIsNone(_field_meal_task(runtime,args))
+
     def test_log_goal_equips_then_chops_then_collects_before_completion(self):
         observed = snapshot();observed["equipment"] = [{"guid": 80, "prefab": "axe", "tools": ["CHOP"], "usable": True, "equipped": False}]
         runtime = CompanionTasks();runtime.adopt(board({"type": "inventory", "prefab": "log", "count": 2}), observed)
@@ -86,6 +108,47 @@ class NativeTaskTests(unittest.TestCase):
         self.assertEqual(runtime.next_action(observed)[1], "collect")
         observed["buddy"]["inventory"]["log"] = 2
         self.assertEqual(runtime.next_action(observed)[1], "completed")
+
+    def test_lost_log_reselects_fresh_unclaimed_stack_before_chopping(self):
+        o = snapshot()
+        o["buddy"]["hunger"] = 0
+        o["buddy"]["position"] = dict(x=0,z=0)
+        row = dict(kind="pickup",guid=101,product="log",prefab="log",distance=1,can_take=True,x=1,z=0)
+        o["nearby"] = [row]
+        runtime = CompanionTasks()
+        runtime.adopt(board(dict(type="inventory",prefab="log",count=2)), o)
+        failed = dict(status="failed", reason="target_unavailable")
+        task, op, args = runtime.next_action(o)
+        self.assertEqual((op,args), ("collect",dict(target_guid=101)))
+        runtime.note_action(task, op, args)
+        self.assertTrue(runtime.on_result("t0",failed,o))
+        o["nearby"].extend([dict(row,guid=102),dict(row,guid=103,distance=2)])
+        o["_team_claimed_guids"] = [102]
+        task, op, args = runtime.next_action(o)
+        self.assertEqual((op,args), ("collect",dict(target_guid=103)))
+        runtime.note_action(task, op, args)
+        self.assertTrue(runtime.on_result("t0",failed,o))
+        self.assertEqual(runtime.next_action(o)[1], "needs_replan")
+
+    def test_replace_broken_axe_resumes_local_log_goal(self):
+        observed = snapshot()
+        runtime = CompanionTasks()
+        observed["buddy"]["inventory"]["log"] = 2
+        runtime.adopt(board({"type": "inventory", "prefab": "log", "count": 4, "allow_search": False}), observed)
+        task, op, args = runtime.next_action(observed)
+        self.assertEqual((op, args["reason"]), ("needs_replan", "tool_required:CHOP"))
+        runtime.defer_task(task["id"], args["reason"])
+        tool = {"guid": 83, "prefab": "axe", "tools": ["CHOP"], "usable": False, "equipped": False}
+        observed["equipment"] = [tool]
+        runtime.next_action(observed)
+        self.assertEqual(runtime.goals.records[task["id"]]["blocked"], "tool_required:CHOP")
+        tool["usable"] = True
+        self.assertEqual(runtime.next_action(observed)[1:], ("equip", {"item_guid": 83}))
+        tool["equipped"] = True
+        self.assertEqual(runtime.next_action(observed)[1:], ("work", {"target_guid": 100, "work": "CHOP"}))
+        runtime.defer_task(task["id"], "path_blocked")
+        runtime.next_action(observed)
+        self.assertEqual(runtime.goals.records[task["id"]]["blocked"], "path_blocked")
 
     def test_missing_tools_and_materials_request_prerequisite_planning(self):
         observed = snapshot();runtime = CompanionTasks()

@@ -90,12 +90,14 @@ test("delete clears a dead or released actor, leaves other slots, and rejects a 
     w.client:delete(released)
     assert(not second:IsValid() and drops==1 and replacement:IsValid())
 end)
-test("two named summons create two real actors and repeated summons reuse their exact slots",function()
+test("named summons fill the four available slots and repeated summons reuse their exact slots",function()
     local w=fixture();w.client:command("summon 小威");w.client:command("summon 二号")
     assert(w.spawns==2 and w:record("buddy1").buddy~=w:record("buddy2").buddy)
     assert(w:record("buddy1").buddy.displayed_name=="小威" and w:record("buddy2").buddy.displayed_name=="二号")
     w.client:command("summon 小威");assert(w.spawns==2)
-    w.client:command("summon 第三位");assert(w.spawns==2)
+    w.client:command("summon 第三位");assert(w.spawns==3 and w:record("buddy3").buddy.displayed_name=="第三位")
+    w.client:command("summon 第四位");assert(w.spawns==4 and w:record("buddy4").buddy.displayed_name=="第四位")
+    w.client:command("summon 第五位");assert(w.spawns==4)
     assert(w.client.children.buddy1.token and w.client.children.buddy2.token)
 end)
 test("world save restores named companions, ghost state, inventory references and owner reservations",function()
@@ -165,6 +167,22 @@ test("world save restores named companions, ghost state, inventory references an
     w.client:delete(w.client:panel_state().roster[2])
     assert(not restored_ghost:IsValid())
     assert(#reloaded:save().buddies==1)
+end)
+test("distant saved NPCs stay awake until binding without changing actual players",function()
+    local adapter=World.new({SpawnSaveRecord=function(r) return r end})
+    local function restore(userid)
+        local a={userid=userid,entity={},IsValid=function() return true end}
+        function a.entity:SetCanSleep(value) self.allowed=value end
+        function a:DoTaskInTime(t,f) assert(t==30);self.timeout=f end
+        assert(adapter.load_buddy(a,{})==a)
+        return a
+    end
+    local bound,orphan,player=restore(""),restore(nil),restore("player")
+    assert(bound.entity.allowed==false and orphan.entity.allowed==false)
+    bound._jev_companion_keepawake=true
+    bound:timeout();orphan:timeout()
+    assert(bound.entity.allowed==false and orphan.entity.allowed==true)
+    assert(player.entity.allowed==nil and not player.timeout)
 end)
 test("rapid summons are serialized against the authoritative roster even when RPC replies are delayed",function()
     local w=fixture();w.delay=true

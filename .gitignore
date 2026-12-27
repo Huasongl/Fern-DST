@@ -32,3 +32,4 @@ cli.txt
 
 # per-machine voice settings (Setup.cmd writes enabled=false)
 voice.json
+**/jev_local_review_settings.lua

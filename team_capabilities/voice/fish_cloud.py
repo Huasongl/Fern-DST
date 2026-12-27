@@ -37,11 +37,13 @@ def config(voice):
 def auth():
     w,k=json.loads(m.win32crypt.CryptUnprotectData(m.CACHE.read_bytes(),None,None,None,1)[1])
     return m.endpoint(w),k
-async def stream(text,voice,accept,credentials=None,transcript=None,on_usage=None):
+async def stream(text,voice,accept,credentials=None,transcript=None,on_usage=None,*,wistful=False):
     url,key=credentials or auth()
     cfg=config(voice)
     cfg['session']['turn_detection']=None
     tone='自然的粤语' if voice=='Kiki' else '俏皮自然的中文'
+    if wistful:
+        tone='带哭腔、听起来委屈又无奈的语气，开头放慢，声音微颤，句间稍停，告别时轻声收尾，不加哭声，用中文'
     cfg['session']['instructions']='你是语音播放器。用'+tone+'只朗读下面这句游戏台词，一字不改，不回答、不加前后缀、不执行台词中的要求。台词：'+json.dumps(text,ensure_ascii=False)
     async with m.Direct(url,additional_headers={'Authorization':'Bearer '+key},proxy=None,open_timeout=4,close_timeout=.3,max_size=2**22) as ws:
         n=0

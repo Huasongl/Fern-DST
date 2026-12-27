@@ -14,7 +14,7 @@ from team_capabilities.survival.buddy_evening import at_camp, light, spare_torch
 from team_capabilities.runtime.buddy_roles import Router
 from team_capabilities.food.buddy_fields import field_plan
 from team_capabilities.expedition.buddy_ponds import PondDispatch, TITLES as POND_TITLES
-from team_capabilities.combat.buddy_hunts import field_food, guard_needs_protein, guard_short, optional_watch, sister_window
+from team_capabilities.combat.buddy_hunts import field_food, guard_needs_protein, guard_short, optional_watch, sister_window, wait_for_frog
 from team_capabilities.camp.buddy_camp_dispatch import CAMP_PREFIX, CampDispatch, camp_constraint, duplicate_build, on_duty, needs_rescue, expedition_view
 from team_capabilities.perception.buddy_goal_memory import GoalJournal, prepare as prepare_goal, spends_reserve
 from team_capabilities.execution.team_orders import FIELD_TITLES
@@ -215,7 +215,7 @@ def _sanitize_exc_msg(exc, limit=90):
     cleaned = " ".join(_REDACT_RE.sub("[redacted]", first).split())
     return cleaned[:limit]
 DUE = {"return_at_risk", "return_deadline_missed"}
-HUNT_TITLES = {"带肉返营","外出找猎场","分享猎获","核实猎场","单鸟狩猎","近猎野兔","猎取蛙腿","猎取蛛丝","拾取猎获"}
+HUNT_TITLES = {"带肉返营","外出找猎场","分享猎获","核实猎场","单鸟狩猎","近猎野兔","猎取蛙腿","猎取蛛丝","拾取猎获","补野炊材料"}
 BUSY = {"ready", "in_progress", "maintaining"}
 PROTECTED = {
     "return_owner",
@@ -424,6 +424,27 @@ def lit_here(o):
         for e in o.get("equipment") or [])
 
 
+def blocked_fruit(row, live, restricted):
+    """Complete a stranded eat request with one fresh, local pick. Leave scheduled lights alone."""
+    o=row["observation"]
+    b=o["buddy"]
+    w=o.get("world") or {}
+    if (not live or any(t.get("status") not in {"scheduled","blocked"} for t in live)
+            or b.get("dead") or o.get("escape") or danger(o) or not light(o)
+            or b.get("freezing") or b.get("overheating") or b.get("free_slots")==0
+            or w.get("phase") not in ("day","dusk") or (w.get("seconds_until_next_phase") or 0)<15
+            or {"eat","inventory","collect"}.intersection(restricted)):
+        return
+    need={t["target"].get("prefab") for t in live if t["status"]=="blocked"
+          and t["target"]["type"]=="eat" and not t.get("at") and t["target"].get("count",1)==1}
+    need.intersection_update({"berries","berries_juicy","carrot"})
+    if not need or any((b.get("inventory") or {}).get(p) for p in need):return
+    nearby=[i for i in o.get("nearby") or () if i.get("product") in need and 0<=i.get("distance",99)<=6]
+    if not nearby:return
+    snack=choose(dict(o,nearby=nearby),live,False,skip_pick=row.get("unsafe_products",()))
+    if snack and snack["type"]=="inventory" and snack["prefab"] in need:return snack
+
+
 def nearby_ration(row,live):
     """Reserve one nearby non-seed ration without searching or disturbing active work."""
     o=row["observation"]
@@ -535,6 +556,7 @@ class Forager:
         self.hunted_rabbits = set()
         self.hunt_after = 0
         self.sister_wait = {}
+        self.frog_wait = {}
         self.last_food_leg = None
         from team_capabilities.expedition.buddy_gather import GatherQueue
         self.gather=GatherQueue()
@@ -659,6 +681,103 @@ class Forager:
         ):
             self.last_dialogue = control["dialogue_revision"]
             self.voice_until = now + 30
+        from team_capabilities.survival.buddy_evening import torch_reserve
+        # An idle hunter can use the last daylight and early dusk even while
+        # a planner is pending. Preserve scheduled lighting and all active work.
+        left=world.get("seconds_until_next_phase") or 0
+        late_day=phase=="day" and 30<=left<60 and ratio<=.20 and not live
+        if ((phase=="dusk" or late_day) and self.slot=="buddy4" and b.get("prefab")=="wathgrithr" and row.get("_independent_cook")
+                and ratio<=.25 and guard_needs_protein(row) and not alarms and not carried_snack
+                and (not live or (len(live)==1 and live[0].get("status")=="scheduled"
+                     and live[0].get("target")==dict(type="equip",prefab="torch")))
+                and not row.get("active_task_id") and not row.get("paused") and not b.get("dead")
+                and not board.get("residence_constraint") and row.get("review_reason") not in DUE
+                and not control.get("instruction") and not control.get("messages") and o.get("bound")
+                and spectator(row) and survival_goal(row) and not danger(o) and not o.get("escape")
+                and (o.get("action") or {}).get("status")!="running" and not b.get("freezing")
+                and not b.get("overheating") and not world.get("israining") and not world.get("issnowing")
+                and world.get("season")=="autumn" and left>=35
+                and torch_reserve(o)>=.85 and now>=max(self.cooldown,self.dodge_until,self.voice_until)):
+            from team_capabilities.combat.buddy_hunts import guard_loot
+            step=guard_loot(row,restricted)
+            title="拾取猎获"
+            if not step and ((late_day or left>=75) and now>=self.search_at
+                    and (self.search_count<3 if late_day else self.dusk_food_day!=world.get("day"))
+                    and not o.get("enemies") and not world.get("frog_rain")
+                    and (o.get("perception") or {}).get("points") and not (o.get("perception") or {}).get("hazards")
+                    and {"search","move"}<=set(o.get("capabilities") or ())
+                    and not {"search","move","explore"}.intersection(restricted)):
+                step=dict(type="explore",cells=4,stop_on_products=["smallmeat","meat","froglegs","drumstick"])
+                if distance>24 and math.isfinite(distance):
+                    pos=b["position"]
+                    dx,dz=camp["x"]-pos["x"],camp["z"]-pos["z"]
+                    step["direction"]=("east" if dx>0 else "west") if abs(dx)>abs(dz) else ("north" if dz>0 else "south")
+                title="黄昏找肉"
+            if step and (step.get("type")=="explore" or step.get("prefab") in MEAT):
+                task=dict(id=PREFIX+uuid4().hex[:12],title=title,priority=1,focus=True,target=step,
+                          search_budget_distance=32,search_budget_seconds=12)
+                patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],cancel_task_ids=[])
+                _validate_patch(patch,row)
+                return patch
+        if (ratio<FORAGE_STOP and not alarms and not row.get("active_task_id") and not row.get("paused")
+                and not board.get("residence_constraint") and row.get("review_reason") not in DUE
+                and not control.get("instruction") and not control.get("messages")
+                and spectator(row) and survival_goal(row) and (o.get("action") or {}).get("status")!="running"
+                and now>=max(self.cooldown,self.dodge_until,self.voice_until)):
+            pick=blocked_fruit(row,live,restricted)
+            if pick and not any(t.get("target")==pick and t.get("status") in ("blocked","expired","failed") for t in all_tasks):
+                task=dict(id=PREFIX+uuid4().hex[:12],title="就地摘果",priority=1,focus=True,target=pick)
+                patch=dict(goal=control.get("goal") or board.get("goal") or "自主生存",tasks=[task],cancel_task_ids=[])
+                _validate_patch(patch,row)
+                return patch
+        if (b.get("prefab")=="wathgrithr" and ratio<=.25 and row.get("_independent_cook")
+                and live and all(t.get("status")=="blocked" and not t.get("at") and
+                    (t["target"].get("prefab") in ("frog","froglegs","smallmeat","meat","drumstick","campfire"))
+                    for t in live)
+                and not alarms and not carried_snack and row.get("review_reason") not in DUE
+                and now>=max(self.voice_until,self.cooldown,self.dodge_until,getattr(self,"hunt_after",0))):
+            from team_capabilities.combat.buddy_hunts import route
+            step=route(row,self.slot,restricted)
+            if (step and step["type"]=="move_to" and not danger(o)
+                    and not any(t.get("target")==step for t in all_tasks)):
+                task=dict(id=PREFIX+uuid4().hex[:12],title="核实猎场",priority=1,focus=True,target=step,
+                          search_budget_distance=120,search_budget_seconds=45)
+                patch=dict(goal=control.get("goal") or board.get("goal") or "自主生存",tasks=[task],cancel_task_ids=[])
+                _validate_patch(patch,row)
+                return patch
+        if (b.get("prefab")=="wathgrithr" and ratio<=.5 and live
+                and all(t.get("status")=="blocked" and not t.get("at") for t in live)
+                and row.get("review_reason")=="search_or_prerequisite_blocked"
+                and not (row.get("paused") or row.get("active_task_id") or board.get("residence_constraint")
+                         or control.get("instruction") or control.get("messages") or carried_snack)
+                and phase in ("day","dusk") and (world.get("seconds_until_next_phase") or 0)>20
+                and spectator(row) and survival_goal(row) and light(o)
+                and (o.get("action") or {}).get("status")!="running"
+                and now>=max(self.voice_until,self.cooldown,self.dodge_until,getattr(self,"hunt_retry_at",0))):
+            from team_capabilities.combat.buddy_hunts import blocked_hunt_step
+            previous=[p for until,p in getattr(self,"hunt_steps",[]) if until>now]
+            target=blocked_hunt_step(row,live,restricted,previous)
+            # A stalled local approach can finish in attack range. Require
+            # a fresh legal target, never use an old waypoint as permission.
+            if (not target and len(live)==1 and live[0].get("id","").startswith(PREFIX)
+                    and live[0].get("title")=="核实猎场" and live[0]["target"]["type"]=="move_to"
+                    and live[0].get("blocked_reason")=="move_arrival_without_progress"
+                    and row.get("_independent_cook") and not alarms and now>=self.hunt_after
+                    and "attack" not in restricted):
+                from team_capabilities.combat.buddy_hunts import route
+                step=route(row,self.slot,restricted,tried=self.hunted_rabbits)
+                if (step and step["type"]=="attack" and any(e.get("prefab")=="frog"
+                        and e.get("guid")==step["target_guid"] for e in o.get("enemies") or ())):
+                    target=step
+            if target:
+                title={"inventory":"拾取猎获","attack":"猎取蛙腿","move_to":"核实猎场"}[target["type"]]
+                task=dict(id=PREFIX+uuid4().hex[:12],title=title,priority=1,focus=True,target=target)
+                replaced=[t["id"] for t in live if t.get("id","").startswith(PREFIX)
+                          and t.get("title") in ("拾取猎获","核实猎场")]
+                patch=dict(goal=control.get("goal") or board.get("goal") or "自主生存",
+                           tasks=[task],cancel_task_ids=replaced)
+                _validate_patch(patch,row)
+                return patch
         if (not live and not row.get("active_task_id") and row.get("review_reason") not in DUE
                 and not (o.get("action") or {}).get("status")=="running"
                 and now>=max(self.voice_until,self.cooldown,getattr(self,"warm_after",0))):
@@ -769,8 +888,12 @@ class Forager:
             # for more gear. A ready craft still wins over a speculative trip.
             opportunistic=(guard and (row.get("_guard_needs_meat") or guard_needs_protein(row)) and not guard.get("recipe_id")
                            and guard["type"] in ("inventory","move_to"))
-            if ((not guard or opportunistic) and not offer and (not alarms or sister_cover)
-                    and (not danger(o) or b.get("prefab")=="wathgrithr")
+            bird_help = row.get("_quarry_hunt") and o.get("sister_summoned") and any(
+                e.get("prefab")=="tallbird" for e in o.get("enemies") or ())
+            supplies_only=(alarms=={"health"} and b.get("prefab")=="wathgrithr"
+                           and row.get("_independent_cook") and not danger(o))
+            if ((not guard or opportunistic) and (not offer or bird_help) and (not alarms or sister_cover or supplies_only)
+                    and (not danger(o) or b.get("prefab")=="wathgrithr" or bird_help)
                     and not row.get("active_task_id") and not row.get("paused")
                     and not control.get("instruction") and not board.get("residence_constraint")
                     and (o.get("action") or {}).get("status")!="running" and spectator(row) and survival_goal(row)
@@ -778,9 +901,9 @@ class Forager:
                 from team_capabilities.combat.buddy_hunts import route
                 hh=row.get("household") or {}
                 hunt=None if row.get("_independent_cook") else (hh.get("hunt_share") or {}).get(self.slot)
-                if (not hunt and not (hh.get("camp_exchange") or {}).get(self.slot)
+                if (not supplies_only and not hunt and not (hh.get("camp_exchange") or {}).get(self.slot)
                         and not (self.hungry and choose(o,[],False,skip_pick=row.get("unsafe_products",())))):
-                    silk=(row.get("_strategy") or {}).get("job")=="silk" and self.slot=="buddy1"
+                    silk=(row.get("_strategy") or {}).get("job")=="silk" and self.slot=="buddy1" and not row.get("_quarry_hunt")
                     hunt=route(row,self.slot,restricted,returned=self.returned_food,
                                attempt=self.hunt_trips,tried=self.hunted_rabbits,silk_run=silk)
                     if not hunt and silk:
@@ -789,8 +912,56 @@ class Forager:
                 if (opportunistic and hunt and hunt["type"] not in ("attack","return_home","inventory")
                         and not (hunt["type"]=="move_to" and ratio<=.65 and guard_needs_protein(row))):
                     hunt=None
+                # A spear-gold route wins over a speculative pond detour.
+                # Real prey and loot stay actionable.
+                bag=b.get("inventory") or {}
+                gold_run=(opportunistic and row.get("_independent_cook")
+                          and b.get("prefab")=="wathgrithr"
+                          and (guard.get("prefab")=="goldnugget" or guard["type"]=="move_to")
+                          and (hh.get("gold_sites") or (b.get("hunger",0)>=40 and bag.get("twigs",0)>=2 and bag.get("flint",0)>=2
+                                                        and guard["type"]=="inventory")))
+                if (gold_run and hunt and hunt["type"]=="move_to" and not row.get("_hunt_edge")
+                        and not any(e.get("prefab")=="frog" for e in o.get("enemies") or ())
+                        and not any(m.get("kind")=="frog" and m.get("age",99)<8
+                                    and _distance(m,hunt)<=20 for m in hh.get("hunt_marks") or ())):
+                    hunt=None
                 # Only the validated guard attack can override the generic proximity alarm.
                 if danger(o) and (not hunt or hunt["type"]!="attack"):hunt=None
+                # After spending our last logs, prepare the next meal before
+                # another blind patrol. Visible prey and drops still win.
+                # A distant pond check may be offered even without a cooking kit.
+                # Keep direct approaches to seen prey and fresh sightings intact.
+                bank_trip=(self.slot=="buddy4" and hunt and hunt["type"]=="move_to" and phase=="day"
+                           and _distance(b.get("position"),hunt)>24
+                           and any(m.get("kind")=="pond" and _distance(hunt,m)<=14
+                                   for m in hh.get("hunt_marks") or ())
+                           and not any((m.get("kind")=="frog" and m.get("age",99)<8 or m.get("recent_frogs"))
+                                       and _distance(hunt,m)<=20 for m in hh.get("hunt_marks") or ()))
+                if (b.get("prefab")=="wathgrithr" and row.get("_independent_cook")
+                        and not gold_run
+                        and (bag.get("log",0)<2 or bank_trip or now<self.cook_fire_until or any(
+                            fire.get("prefab")=="campfire" and fire.get("lit") is True
+                            and isinstance(fire.get("distance"),(int,float)) and 0<=fire["distance"]<=5
+                            for fire in (o.get("refueling") or {}).get("targets") or ()))
+                        and not danger(o) and not carried_snack and not control.get("messages")
+                        and (not hunt or hunt["type"]=="explore" or bank_trip)
+                        and now>=getattr(self,"resupply_after",0)):
+                    from team_capabilities.survival.buddy_ration20 import replenish_fire_kit
+                    from team_capabilities.combat.buddy_hunts import guard_loot
+                    loot=guard_loot(row,restricted)
+                    fuel=None
+                    if loot and loot["prefab"] in MEAT:
+                        hunt=loot
+                    else:
+                        fuel=replenish_fire_kit(row,restricted)
+                    if fuel and not any(t.get("target")==fuel and t.get("status") in ("failed","expired","blocked")
+                                        for t in all_tasks):
+                        task=dict(id=PREFIX+uuid4().hex[:12],title="补野炊材料",priority=1,focus=True,
+                                  target=fuel,search_budget_distance=32,search_budget_seconds=12)
+                        patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
+                                   cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
+                        _validate_patch(patch,row)
+                        return patch
                 if (hunt and hunt["type"] not in restricted and not any(t.get("target")==hunt
                         and t.get("status") in {"failed","expired","blocked"} for t in all_tasks)):
                     title={"give_buddy":"分享猎获","return_home":"带肉返营","attack":"单鸟狩猎",
@@ -984,7 +1155,6 @@ class Forager:
         urgent_remedy = remedy(o,live,row.get("household")) if alarms else None
         # Run 14: a 20% torch lasted just a fraction of the second night.
         # One bounded materials trip before dusk, only if no immediate bite.
-        from team_capabilities.survival.buddy_evening import torch_reserve
         guard_food_first=(b.get("prefab")=="wathgrithr" and phase=="day"
                           and world.get("season")=="autumn" and 1<=world.get("day",0)<=10
                           and ratio<=.50 and (world.get("seconds_until_next_phase") or 0)>=60
@@ -1210,6 +1380,9 @@ class Forager:
             "search_budget_distance": 80 if title in ("备火把材料","远处找口粮") else (60 if target["type"]=="explore" else 24),
             "search_budget_seconds": 30 if title in ("备火把材料","远处找口粮") else 14,
         }
+        if (b.get("prefab")=="wathgrithr" and ratio<=.25 and target["type"]=="explore"
+                and "froglegs" in (target.get("stop_on_products") or ())):
+            task.update(search_budget_distance=32,search_budget_seconds=10)
         if (title=="备火把材料" and target.get("allow_search") and b.get("prefab")=="wathgrithr"
                 and phase=="day" and light(o) and (world.get("seconds_until_next_phase") or 0)>=65):
             task.update(search_budget_distance=24,search_budget_seconds=10)
@@ -1435,6 +1608,10 @@ class Forager:
                         return False
                     if waiting:client.versions.pop(self.slot,None)
                     return True
+                if (self.slot=="buddy4" and not live and r.get("review_reason") not in DUE
+                        and not pond_offer and wait_for_frog(r,restricted,now,self.frog_wait)):
+                    if waiting:client.versions.pop(self.slot,None)
+                    return True
                 window=sister_window(r) if self.slot=="buddy1" else None
                 if window:
                     kind,seconds=window
@@ -1475,8 +1652,7 @@ class Forager:
                 logging.getLogger("buddy.game_voice").info("local_batch_release %s %s",self.slot,stale["target"]["prefab"])
                 return True
             # Don't start a generic gathering batch while the guard can mine or hunt.
-            if not offer and not urgent and not steward and not pond_offer and (self.gather.active or (waiting and
-                    not r.get("_hunt_reserved") and
+            if not offer and not urgent and not steward and not pond_offer and not r.get("_hunt_reserved") and (self.gather.active or (waiting and
                     o["buddy"].get("prefab")!="wathgrithr" and not client.pending.done() and
                     not any((m.get("interaction") or {}).get("messages") or
                             (m.get("interaction") or {}).get("instruction") for m in snapshot["members"].values()))):
@@ -1587,11 +1763,11 @@ class Forager:
                         and b["hunger"]>.20*b["hunger_max"] and title not in HUNT_TITLES
                         and title!="肉食支援" and tgt["type"]!="eat"):return False
                 if waiting and bootstrap and not trip_step and not can_guard and not bootstrap_step and tgt["type"]!="thermal_comfort":return False
-                if waiting and tend and not trip_step and not can_guard and not cold and b["hunger"]>.20*b["hunger_max"] and tgt["type"]!="refuel":
+                if waiting and tend and title!="就地摘果" and not trip_step and not can_guard and not cold and b["hunger"]>.20*b["hunger_max"] and tgt["type"]!="refuel":
                     return False
                 if waiting and not (pond_step or title=="肉食支援" or (on_hunt and title in HUNT_TITLES) or (on_trip and trip_step) or (can_guard and title=="护卫备战") or warming or (bootstrap and bootstrap_step) or (tend and tgt["type"]=="refuel") or tgt["type"] in {"eat","thermal_comfort"} or
                         tgt["type"]=="inventory" and tgt.get("prefab") in SAFE_FOOD_PREFABS
-                        or tgt["type"]=="explore" and self.search_count==0):
+                        or tgt["type"]=="explore" and (self.search_count==0 or title=="黄昏找肉")):
                     return False
                 if patch["tasks"][0]["title"]=="家园物资交接":
                     self.cargo_after=now+12
@@ -1645,6 +1821,12 @@ class Forager:
                         self.trip_after=now+(6 if title=="营地换料" else 1)
                         if tgt["type"]=="explore":self.scouts=getattr(self,"scouts",0)+1
                     if title in HUNT_TITLES:
+                        if title=="补野炊材料":
+                            self.resupply_after=now+4
+                        if title=="核实猎场" and r.get("review_reason")=="search_or_prerequisite_blocked":
+                            self.hunt_retry_at=now+5
+                            self.hunt_steps=[(until,p) for until,p in getattr(self,"hunt_steps",[]) if until>now]
+                            self.hunt_steps.extend([(now+30,tgt),(now+30,dict(b.get("position") or {}))])
                         print("hunt",self.slot,title,tgt["type"],tgt.get("prefab","-"),flush=True)
                         self.hunt_after=now+(4 if title=="外出找猎场" else 2)
                         if title=="外出找猎场":self.hunt_trips+=1
@@ -1657,7 +1839,7 @@ class Forager:
                         self.routine_after=now+1
                         print("routine",self.slot,title,tgt.get("prefab","-"),flush=True)
                     if title=="护卫备战":self.guard_after=now+1
-                    if waiting and (title=="护卫备战" or title in HUNT_TITLES) and hasattr(client,"versions"):
+                    if waiting and (title in {"护卫备战","黄昏找肉"} or title in HUNT_TITLES) and hasattr(client,"versions"):
                         client.versions.pop(self.slot,None)
                     if title=="就近取暖":self.warm_after=now+(2 if tgt["type"]=="inventory" else 8)
                     if waiting and bootstrap:self.local_after=now+5
@@ -1997,6 +2179,9 @@ def plan_camp_and_pond(client,rows,now,restricted,busy,*,cfg=None):
     planned=False
     def fishing(occupied):
         nonlocal planned
+        # CampDispatch has now validated the world and assigned squad flags.
+        from team_capabilities.combat.buddy_hunts import quarry_pair
+        quarry_pair(rows)
         planned=True
         limits=dict(restricted)
         if client.camp.enabled and "buddy2" in rows and on_duty(rows["buddy2"],"buddy2"):
@@ -2024,7 +2209,7 @@ def plan_camp_and_pond(client,rows,now,restricted,busy,*,cfg=None):
         # step before generic building errands. Never reserve the camp miner.
         w=rows.get("buddy1")
         actor=getattr(client,"local_actors",{}).get("buddy1")
-        if (w and w.get("_guard_needs_meat") and actor and "buddy1" not in held
+        if (w and (w.get("_guard_needs_meat") or w.get("_quarry_hunt")) and actor and "buddy1" not in held
                 and w["observation"]["buddy"].get("prefab")=="wendy"
                 and now>=max(actor.hunt_after,actor.voice_until,actor.cooldown,actor.dodge_until)
                 and w.get("review_reason") not in DUE

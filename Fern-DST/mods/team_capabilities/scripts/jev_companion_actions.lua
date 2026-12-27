@@ -395,6 +395,8 @@ function M.new(G,E)
         return r.is_self and r.host_return and not r.lease_expired and a==r.buddy and a==r.player
             and slot and slot.host_manager and E.is_host_manager and E.is_host_manager(a)
     end
+    local guard_meals={meatballs=true,perogies=true,baconeggs=true,bonestew=true,
+        honeyham=true,honeynuggets=true,frogglebunwich=true,talleggs=true}
     local function eat(a,q,r)
         local args=q.args
         if args.container_guid~=nil then return false,"invalid_food_target" end
@@ -439,6 +441,10 @@ function M.new(G,E)
                 return
             end
             Storage.record_items(r,q,1)
+            -- A cooking plan, another actor's meal or a replayed receipt is not a meal here.
+            if a.prefab=="wathgrithr" and guard_meals[args.prefab] and before and hunger.current>before then
+                a._jev_guard_fed=true
+            end
             q.eat_complete=true
         end)
         return push(a,q,action)
@@ -563,6 +569,9 @@ function M.new(G,E)
                                 items[#items+1]={slot=slot,guid=item.GUID,prefab=item.prefab,count=stack and stack:StackSize() or 1}
                             end
                         end
+                    end
+                    if a.prefab=="wathgrithr" and stewer and phase~="burnt" then
+                        a._jev_guard_pot=e.GUID
                     end
                     fixtures[#fixtures+1]={building_id="building:"..tostring(e.GUID),guid=e.GUID,prefab="cookpot",
                         phase=phase,contents_known=known,items=items,product=stewer and stewer.product or nil}

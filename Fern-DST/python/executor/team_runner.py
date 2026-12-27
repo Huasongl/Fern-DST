@@ -743,6 +743,21 @@ def field_meal(o, tasks, now, last_build, retry):
     return "eat",args
 
 
+def _field_meal_task(runtime, args):
+    """Reuse the failed single roast's receipt key so dependent tasks can run."""
+    if not args.get("roast_nearby") or args.get("total_count") != 1:
+        return
+    for task in (runtime.plan or {}).get("tasks", ()):
+        target = task.get("target") or {}
+        record = runtime.goals.records.get(task["id"]) or {}
+        if (target.get("type") == "eat" and target.get("prefab") == args.get("prefab")
+                and target.get("count") == 1 and record.get("transfer_key")
+                and record.get("blocked") == record.get("companion_deferred") == "action_failed:need_lit_fire"
+                and not record.get("camp_count")):
+            args["task_key"] = record["transfer_key"]
+            return task["id"]
+
+
 class ActorRunner:
     def __init__(self, client, planner, *, execute=False, log_path=None, buddy_id=None, external_board=False,
                  world_graph=None, team_completed_provider=None, team_positions_provider=None):
@@ -1182,10 +1197,13 @@ class ActorRunner:
             if meal:
                 op,args=meal
                 self.meal_retry=self.task_time()+3
+                resume = _field_meal_task(self.tasks, args) if op == "eat" else None
                 action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
-                self.active=(action["id"],"field_meal","loose_pickup")
+                if resume:
+                    self.tasks.clear_task_deferrals(resume)
+                self.active=(action["id"],resume or "field_meal","eat" if resume else "loose_pickup")
                 if op=="place":self.build_action=action["id"]
-                self.trace("action_queued",action_id=action["id"],task_id="field_meal",op=op,args=args)
+                self.trace("action_queued",action_id=action["id"],task_id=resume or "field_meal",op=op,args=args)
                 return
             now=self.task_time()
             if self.execute and control.get("enabled") and now>=self.heat_retry:
@@ -1613,8 +1631,10 @@ class ActorRunner:
                     if op=="work" and args.get("work") in ("MINE","CHOP"):
                         args=dict(args,continuous=True)
                     elif op=="collect" and not (self.plan or {}).get("residence_constraint"):
-                        args=gather_batch(observed,args,exposed_resources(observed) |
-                                          set(observed.get("_team_claimed_guids") or ()),target=task["target"])
+                        missed = (self.tasks.goals.records.get(task["id"]) or {}).get("missing_logs")
+                        if not missed:
+                            args=gather_batch(observed,args,exposed_resources(observed) |
+                                              set(observed.get("_team_claimed_guids") or ()),target=task["target"])
                 action = await self.rpc("buddy_action", op=op, observation_id=packet["observation_id"], args=args)
                 if field_fire:self.build_action=action["id"]
                 if op in {"deposit", "withdraw"} and self.storage_wait_marker == (task["id"], args["container_guid"]):

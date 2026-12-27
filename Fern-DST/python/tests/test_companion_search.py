@@ -41,6 +41,93 @@ def board(*tasks):
 
 
 class SearchTasksTests(unittest.TestCase):
+    def test_stuck_collect_leaves_the_bank_before_repeating(self):
+        o=observation()
+        o["perception"]["pois"]=[dict(prefab="pond",x=-3,z=1)]
+        o["capabilities"].append("move")
+        o["nearby"]=[dict(guid=9,product="cutgrass",distance=5,x=-5,z=0)]
+        runtime=CompanionTasks()
+        runtime.adopt(board(),o)
+        for _ in range(2):
+            item,op,args=runtime.next_action(o)
+            self.assertEqual(op,"collect")
+            runtime.note_action(item,op,args)
+            runtime.on_result(item["id"],dict(status="failed",reason="action_timeout"),o)
+        _,op,args=runtime.next_action(o)
+        self.assertEqual((op,args),("move",dict(x=8,z=0)))
+        relocate(o,x=8)
+        runtime.view(o)
+        self.assertFalse(runtime.search.retry_deferred("@gather"))
+
+    def test_stalled_portal_visit_steps_sideways_then_yields(self):
+        o=observation()
+        s=ResourceSearch()
+        s.observe(o)
+        target=dict(type="visit_building",building_id="portal")
+        for x,z in [(-8,0),(-16,0)]:
+            s.start_leg("visit",dict(point_id=str(x),x=x,z=z,products=[]),target=target)
+            s.result("completed","search_leg_timeout")
+        self.assertTrue(s.building_stuck())
+        for _ in range(2):
+            leg=s.building_exit(-500,0,o)
+            self.assertNotEqual(leg["z"],0)
+            s.start_leg("visit",dict(point_id=leg["id"],x=leg["x"],z=leg["z"],products=[]),target=target)
+            s.result("completed","search_leg_timeout")
+        self.assertIsNone(s.building_exit(-500,0,o))
+        relocate(o,z=8)
+        s.observe(o)
+        self.assertFalse(s.building_stuck())
+
+    def test_avoid_clockwork_corridor_until_clear_even_after_task_change(self):
+        now=[0]
+        search=ResourceSearch(clock=lambda:now[0])
+        o=observation()
+        o["buddy_id"]="buddy2"
+        o["escape"]=dict(threat_prefab="knight")
+        o["perception"]["hazards"]=[dict(prefab="knight",x=12,z=0,radius=8)]
+        search.observe(o)
+        o.pop("escape")
+        relocate(o)
+        search.observe(o)
+        _,legs,_=search._offered_first_legs(o["perception"]["points"],20,relax_recent=True)
+        self.assertNotIn("4:0", legs)
+        self.assertIn("0:4",legs)
+        self.assertFalse(search._crosses_detour(dict(x=-8,z=0)))
+        self.assertTrue(search._crosses_detour(dict(x=28,z=0)))
+        other=ResourceSearch(graph=search.graph)
+        other.observe(o)
+        self.assertFalse(other._crosses_detour(dict(x=16,z=0)))
+        now[0]=60
+        search.observe(o)
+        self.assertFalse(search._crosses_detour(dict(x=16,z=0)))
+
+    def test_repeated_grass_sighting_with_no_pickup_skips_landing(self):
+        search = ResourceSearch(clock=lambda:100)
+        search.observe(observation())
+        search.watch_supply = True
+        search.strategy = "known_source"
+        for i in range(2):
+            search.start_leg("grass", dict(x=4, z=0, point_id="1:0", products=["cutgrass"]),
+                             target=task()["target"])
+            search.position = (.28*i, 0)
+            search.result("completed", "resource_found")
+        self.assertEqual(search.last_leg_result["decision"], "change_source")
+        self.assertEqual(search.paused["1:0"], 120)
+
+    def test_clockwork_buffer_allows_exiting_and_clears_on_world_change(self):
+        search=ResourceSearch()
+        o=observation()
+        o["escape"]=dict(threat_prefab="rook")
+        o["perception"]["hazards"]=[dict(prefab="rook",x=4,z=0,radius=8)]
+        search.observe(o)
+        self.assertTrue(search._crosses_detour(dict(x=16,z=0)))
+        self.assertFalse(search._crosses_detour(dict(x=0,z=16)))
+        o.pop("escape")
+        o["world"]={"world_id":"other"}
+        relocate(o)
+        search.observe(o)
+        self.assertFalse(search.detours)
+
     def test_empty_local_resources_search_but_an_explicit_local_only_goal_does_not(self):
         observed = observation();runtime = CompanionTasks();runtime.adopt(board(), observed)
         selected, op, args = runtime.next_action(observed)
@@ -79,6 +166,25 @@ class SearchTasksTests(unittest.TestCase):
         self.assertEqual(runtime.goals.records["grass"]["seconds"], 2)
         next_args = runtime.next_action(observed)[2]
         self.assertNotEqual(args["point_id"], next_args["point_id"])
+
+    def test_product_survey_counts_waypoints_in_search_budget(self):
+        clock = [0.]
+        observed = observation()
+        runtime = CompanionTasks(clock=lambda: clock[0])
+        runtime.adopt(board(dict(id="food", title="food", search_budget_distance=12,
+            target=dict(type="explore", cells=4, stop_on_products=["froglegs"]))), observed)
+        selected, op, args = runtime.next_action(observed)
+        self.assertEqual(op, "search")
+        runtime.search.strategy = "waypoint"
+        runtime.note_action(selected, op, args)
+        clock[0] = 3
+        # Travel through previously mapped ground, with no survey gain.
+        observed["buddy"]["position"] = {"x":12,"z":0}
+        observed["version"] += 1
+        runtime.on_result("food", {"status":"completed","reason":"search_leg_arrived"}, observed)
+        record = runtime.goals.records["food"]
+        self.assertEqual((record["distance"], record["seconds"]), (12, 3))
+        self.assertEqual(record["blocked"], "search_budget_exhausted")
 
     def test_focus_scope_excludes_unrelated_opportunistic_resources(self):
         observed = observation()
@@ -140,6 +246,22 @@ class SearchTasksTests(unittest.TestCase):
         self.assertEqual(search.strategy, "room_prior")
         self.assertEqual(search.select("seeds", observed)["id"], "2:0")
         self.assertEqual(search.strategy, "unknown_frontier")
+
+    def test_miner_uses_distant_known_rocky_frontier_only_on_connected_land(self):
+        for blocked, room, want in [(False, "Rocky", "east"), (True, "Rocky", "west"),
+                                    (False, "TallbirdNests", "west")]:
+            observed = observation()
+            observed["enemies"] = []
+            observed["equipment"] = [dict(usable=True,tools=["MINE"])]
+            grid=observed["perception"]
+            grid["cells"]=[dict(gx=x,gz=0,land=not (x==10 and blocked),
+                                 node_id="belt" if x>=85 else "plain",
+                                 room_type=room if x>=85 else "BGGrass") for x in range(-2,89)]
+            grid["points"]=[dict(id="east",x=16,z=0),dict(id="west",x=-8,z=0)]
+            search=ResourceSearch()
+            search.observe(observed)
+            search.graph.nodes["belt"]["products"].add("rocks")
+            self.assertEqual(search.select("rocks",observed)["id"],want,(blocked,room))
 
     def test_mining_priors_require_usable_tool_but_loose_flint_does_not(self):
         observed = observation()

@@ -195,6 +195,7 @@ def with_foraging(base, *, persist_goals=False):
                             owners[k]="model"
                 busy={k for k,v in owners.items() if v in ("player","model","executor")}
                 camp_light_only=set()
+                from team_capabilities.camp.buddy_camp_pantry import lit_camp_fire
                 for k,row in local.items():
                     actor=self.local_actors[k]
                     o=row.get("observation") or {}
@@ -203,7 +204,10 @@ def with_foraging(base, *, persist_goals=False):
                     if not b or danger(o) or now < max(actor.cooldown,actor.dodge_until,actor.voice_until):
                         busy.add(k)
                     if (w.get("phase")=="night" or w.get("phase")=="dusk" and (w.get("seconds_until_next_phase") or 0)<50):
-                        if not b or k in self.urgent_offers or not (light(o) or lit_here(o)):
+                        if not b or k in self.urgent_offers or not (light(o) or lit_here(o) or (
+                                cfg.get("independent_squad") and k=="buddy4" and b.get("hunger_max")
+                                and b.get("hunger",999)<=.2*b["hunger_max"]
+                                and lit_camp_fire(dict(row,_independent_cook=True)))):
                             busy.add(k)
                         elif not light(o):
                             # A lit pit allows rest and camp meals, not a trip into the dark.

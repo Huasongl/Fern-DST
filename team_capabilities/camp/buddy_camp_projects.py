@@ -7,7 +7,7 @@ from team_capabilities.survival.buddy_fire import hot, ready_pit
 from team_capabilities.camp.buddy_foundation import _distance, _placement_target, survival_goal
 from team_capabilities.expedition.buddy_gold19 import has_pick, mining_step, valid_tool
 from team_capabilities.combat.buddy_hunts import guard_short
-from team_capabilities.camp.buddy_production_shift import (Shift, isolated_tree, timber, opening_logs, opening_bill,
+from team_capabilities.camp.buddy_production_shift import (Shift, timber, opening_logs, opening_bill,
                                     batch_window, POT_MEAT, POT_FRUIT)
 from team_capabilities.perception.buddy_household import _counts, _qty, team_world, planning_sites, lost_site
 from team_capabilities.camp.buddy_supply import hunger_ready
@@ -94,6 +94,13 @@ def _builder(row, home, lab, projects, free, existing):
     recipes = o.get("recipes") or {}
     for name, recipe in projects:
         budget = _budget(row,name,free)
+        if (name=="firepit" and row.get("_independent_cook") and w.get("day",0)>=4
+                and w.get("phase")=="day" and w.get("season")=="autumn" and not recipe.get("buffered")
+                and any(p=="cookpot" and not rec.get("buffered") for p,rec in projects)):
+            # Leave a full set of bricks even when charcoal is still on its way.
+            from team_capabilities.camp.buddy_production_shift import kitchen_gap
+            if kitchen_gap(row).get("锅和石火坑合计还缺原石"):
+                continue
         if materials(recipe,recipes,budget):
             continue
         if name == "tent" and "researchlab2" not in existing and recipe.get("reason") == "technology_or_unlock_required":
@@ -236,6 +243,27 @@ def _mining(row, slot, denied, need, active, *, pit_first=False, local_only=Fals
         return min(options,key=lambda v:v[0])[1]
 
 
+def kitchen_stone(row, denied, shift):
+    """A separate stone run for the first kitchen while the burner works."""
+    from collections import Counter
+    from team_capabilities.camp.buddy_production_shift import kitchen_gap
+    o, hh = row["observation"], row.get("household") or {}
+    w = o["world"]
+    if (not row.get("_independent_cook") or w.get("day",0)<4 or w.get("phase")!="day"
+            or not _enabled(row) or not _idle(row,"buddy1",w.get("world_id"),allow_safe_work=True)
+            or _shift(row)!="travel" or not has_pick(o) or shift.skip("buddy1",row,"rocks")
+            or any(j.get("prefab") in ("rocks","goldnugget","cookpot") and j.get("status")!="blocked"
+                   for m in hh.get("members",{}).values() for j in m.get("jobs") or ())):
+        return
+    gap=kitchen_gap(row)
+    missing=gap.get("锅和石火坑合计还缺原石",0)
+    if not missing or "cookpot" not in gap["待建"]:
+        return
+    task=_mining(row,"buddy1",denied,Counter(rocks=missing),set(),pit_first=True)
+    if _allowed(row,task,denied):
+        return task
+
+
 def _enabled(row):
     return ((row.get("interaction") or {}).get("enabled") is not False
             and (row.get("observation") or {}).get("enabled") is not False
@@ -331,7 +359,7 @@ class CampProjects:
                 if (k=="buddy3" and r.get("_local_charcoal") and {"work","equip"}<=caps
                         and (hh.get("stock") or {}).get("goldnugget")
                         and now>=self.shift.fire_until and not any(j.get("kind")=="ignite_tree" for j in jobs)
-                        and take("charcoal",isolated_tree(r))):
+                        and take("charcoal",self.shift.squad_tree(r))):
                     continue
             if k=="buddy3" and not (hh.get("stock") or {}).get("goldnugget"):
                 continue
@@ -396,7 +424,7 @@ class CampProjects:
         kitchen_first = (any(name=="cookpot" for name,_ in projects)
                          and (any(m.get("verified") and any((m.get("stock") or {}).get(p)
                                  for p in POT_MEAT) for m in members.values())
-                              or (o.get("world",{}).get("day",0)>=4 and not urgent_bed)))
+                              or (o.get("world",{}).get("day",0)>=(2 if row.get("_independent_cook") else 4) and not urgent_bed)))
         if kitchen_first:
             projects.sort(key=lambda pair:pair[0]!="cookpot")
         elif urgent_bed:
@@ -633,7 +661,7 @@ class CampProjects:
                 and _shift(workers["buddy3"])=="travel" and workers["buddy3"].get("_local_charcoal")
                 and not {"work","equip","collect","inventory"}.intersection(restrictions.get("buddy3",()))
                 and not self.shift.skip("buddy3",workers["buddy3"],"charcoal")):
-            offer("buddy3",isolated_tree(workers["buddy3"]))
+            offer("buddy3",self.shift.squad_tree(workers["buddy3"]))
         # Prefer actual trees to speculative mineral scouting when a
         # builder is waiting on boards. Leave a visible vein for the miner.
         if need["log"] and "log" not in active:

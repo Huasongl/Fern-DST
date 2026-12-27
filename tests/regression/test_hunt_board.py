@@ -85,7 +85,10 @@ class HuntTests(unittest.TestCase):
         b["hunger"]=.4*b["hunger_max"]
         self.w["enemies"]=[dict(prefab="frog",x=pos["x"]+15,z=pos["z"],health=100,distance=15)]
         self.update()
-        self.assertEqual(self.task("buddy1")["x"],pos["x"]+7)
+        step=self.task("buddy1")
+        self.assertEqual(step["x"],pos["x"]+8)
+        self.assertEqual(step["arrival_radius"],2.5)
+        self.assertLessEqual(self.w["enemies"][0]["x"]-step["x"]+step["arrival_radius"],10)
         b["hunger"]=.2*b["hunger_max"]
         self.assertFalse(route(self.rows["buddy1"],"buddy1",()))
         b["hunger"]=.4*b["hunger_max"]
@@ -106,6 +109,14 @@ class HuntTests(unittest.TestCase):
         self.assertLess(mark()["frog_recheck_days"],.1)
         p["frogs_out"]=1
         self.assertNotIn("frog_recheck_days",mark())
+        o["perception"]["pois"].append(dict(p,x=66,frogs_out=0,spawn_seconds=22))
+        marks={m["x"]:m for m in board.update(o["world"]["world_id"],self.rows,11) if m["kind"]=="pond"}
+        self.assertGreater(marks[66]["frog_recheck_days"],0)
+        self.assertNotIn("frog_recheck_days",marks[70])
+        self.assertTrue(marks[70]["recent_frogs"])
+        self.assertNotIn("recent_frogs",marks[66])
+        o["perception"]["pois"]=[]
+        self.assertFalse(any(m.get("recent_frogs") for m in board.update(o["world"]["world_id"],self.rows,50)))
 
     def test_sister_approaches_just_out_of_range(self):
         pos=self.w["buddy"]["position"]

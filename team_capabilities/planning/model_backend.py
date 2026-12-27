@@ -481,13 +481,27 @@ def backend_class(api):
                 data["本局分工"]="只安排自己的任务，保持独立生存。共用营地、地图和物资信息。只避让已占用的具体设施和采集点，继续其他有用工作。营地派活是提议，自己按当前任务、装备、口粮和路程决定是否接手。缺装备或食物可先做自己的事，有余料再帮建一本。空闲有铲子可顺路直挖成熟野树苗、草和浆果丛，带回材料和苗。苗先攒同类四株，回营按规划方块批种，树木另区后补。给雪球机留位，避开火坑和通道。聊天可以求助、接话、调侃、分享真实线索，口头说送肉不等于派工。不要追队友坐标、等肉、专程送餐或抢占工作。只有在家碰面或顺路已经近身且双方空闲才分余粮。"
                 if self.local.cfg.get("independent_squad"):
                     for requester in context["request_ids"]:
-                        actor = ((context["members"][requester].get("observation") or {}).get("buddy") or {}).get("prefab")
+                        from team_capabilities.camp.buddy_production_shift import kitchen_gap
+                        member = context["members"][requester]
+                        actor = ((member.get("observation") or {}).get("buddy") or {}).get("prefab")
+                        gap = kitchen_gap(member)
+                        if gap:
+                            data.setdefault("厨房备料估算", {})[requester] = gap
+                            if "cookpot" in gap["待建"] and member["observation"]["world"].get("day",0)>=4:
+                                data["本局分工"] += "首锅为建家第一优先。第四夜前攒齐三石砖（九原石）、六炭、六树枝，另备石火坑十二原石。先把锅料交给营地建锅者，炭未齐也可先做石砖。生命口粮照明优先，缓种松果。"
+                                if actor=="wendy" and gap["锅和石火坑合计还缺原石"]:
+                                    data["本局分工"] += "肥鱼主采石，已有镐先向共享图岩区分段探矿，挖矿捡齐掉落后复查缺口，够了带回。阿吉同时烧树收炭。"
+                            if gap["锅和石火坑合计还缺原石"]:
+                                data["本局分工"] += "缺原石时，有镐且空闲可沿已知矿区找矿，优先挖金矿并捡齐石头，普通矿也能补石。已有散金不等于石料齐，避免重复派工。"
                         if actor == "winona":
                             data["本局分工"] += "首锅缺炭时提早备斧和火把，沿途在远离营地的林区交给本地安全点火，白天收炭，以六块实际入库为准。"
+                            if gap.get("首锅缺炭"):
+                                data["本局分工"] += "收完一处焦树就结束这段短计划，原地复查炭缺口，留给本地跟进安全点火。不要在后面排例行返营和补种松果。天黑、遇险、缺食或缺光可先自保。"
                         if actor == "wendy":
                             data["本局分工"] += "并行备锅和首锅肉丸，提前凑石砖、树枝及一肉三浆果。队友持肉不等于小妮已吃饱，就近共享，不强召回。"
                         if actor == "wathgrithr":
-                            data["本局分工"] += "小妮在矿区凑齐两金、两树枝、两燧石就地做战矛，再补两金两石做战盔，都不用一本。先保口粮和照明。装备齐且状态好才猎落单高脚鸟，取蛋另查守巢情况。缺肉主动找可用池塘，白天血量至少65%可持斧镐近打或持矛逐只猎蛙，不用等头盔，不因普通蛙数量换目标，遇蛙雨、混群或低血量先撤。寻找其他落单猎物，别重复搜索地面肉。缺金可去岩石区或高脚鸟巢外围侦察，见矿再挖，不把巢当金矿。饥饿时不送材料、不空手回营等人送肉。"
+                            data["本局分工"] += "小妮先保自身发育、采矿备装，找稳定的大肉来源，配合起锅做肉料理。亲自吃上肉料理、装备齐且状态好再考虑护卫，发条怪追自己先绕行。矿区凑齐两金、两树枝、两燧石就地做战矛，再补两金两石做战盔，都不用一本。先保口粮和照明。装备齐且状态好才猎落单高脚鸟，取蛋另查守巢情况。开局有镐时优先找金矿做战矛，未见矿就往未探索的岩地纵深分段找，草地和空塘不要来回跑。没存肉、不到半饱，先拿现成肉，白天优先去队友刚见过活蛙的安全岸边，带柴就地烤，再探矿。鼹鼠只打脚边能打到的，不去旧洞挖饵。兔子只在伸手能打时顺带打，禁止专门去旧兔点、兔洞找肉。池塘坐标和鱼量都不代表有蛙，遵循复查时间，不追空塘，白天血量至少65%可持斧镐近打或持矛逐只猎蛙，不用等头盔，不因普通蛙数量换目标，遇蛙雨、混群或低血量先撤。寻找其他落单猎物，别重复搜索地面肉。缺金可去岩石区或高脚鸟巢外围侦察，见矿再挖，不把巢当金矿。饥饿时不送材料、不空手回营等人送肉。带生肉先核实火源和距离，旧火堆不算着火。远离营地优先捡木头或就近补斧砍树、用草和木头生火烤肉，不专程赶去队友的临时火堆。"
+                            data["本局分工"] += "第一顿野炊后复查背包，再远行前顺手补够两木三草。不到四分之一饱食时不投石诱鼹鼠、不采浆果赌火鸡，近处无猎物则尽早分段核实有活蛙的岸边或连片池塘。缺斧及时采燧石和树枝，见到近处安全猎物先打。两手空空时不要接连奔向远处的猜测点。没火的重生门不能烤肉，提前准备下一顿的燃料。"
                         if actor == "wickerbottom":
                             data["本局分工"] += "小克安全近营半饱就可开田，无须额外口粮，与起锅并行。开田前优先备耕地机（3木板2绳2燧石），缺什么补什么，不做捕兔陷阱。捡种、钻地、锄地、播普通种筛选，及时浇水除草照料。春秋同田番茄土豆各四株，夏番茄冬土豆，巨大田禁催熟。缺种可用鸟笼换种。采芦苇造纸、留粪和多余普通种做园艺书，仅纯试种田读。"
                             member=context["members"][requester]
@@ -509,6 +523,11 @@ def backend_class(api):
                 row = context["members"].get(slot) or {}
                 obs = row.get("observation") or {}
                 world = obs.get("world") or {}
+                if (obs.get("buddy") or {}).get("prefab")=="wathgrithr":
+                    marks=(row.get("household") or {}).get("hunt_marks") or ()
+                    data["猎场复查"]=[dict(x=m["x"],z=m["z"],状态="等刷新" if m.get("frog_recheck_days") else "刚见过蛙，到岸复查" if m.get("recent_frogs") or m["kind"]=="frog" else "未确认有蛙",
+                        剩余天数=m.get("frog_recheck_days")) for m in marks
+                        if m.get("kind") in ("pond","frog") and "x" in m and "z" in m][:12]
                 frogs = nearby_frogs(obs)
                 if frogs or frog_rain(obs):
                     avoid = frog_rain(obs) or frogs >= FROG_SWARM_THRESHOLD
@@ -593,6 +612,8 @@ def backend_class(api):
                         if self.local.cfg.get("independent_squad") or self.local.cfg.get("duo_wendy"):
                             from team_capabilities.planning.food_handoff import check_sharing
                             check_sharing(entry["plan"], entry["buddy_id"], sub_ctx["members"])
+                            from team_capabilities.combat.buddy_hunts import check_hunting_trip
+                            check_hunting_trip(entry["plan"], member_row)
                         check_plan(entry["plan"], member_row)
                         if _advisor_bridge is not None:
                             _advisor_bridge.validate_plan_firewall(

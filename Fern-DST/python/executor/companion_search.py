@@ -14,6 +14,9 @@ from executor.world_graph import CELL, NEIGHBORS, MAX_SOURCES, WorldGraph, cell_
 
 LOCAL_ROUTE_LIMIT = 80
 KNOWN_ROUTE_LIMIT = 320
+CLOCKWORKS = frozenset(("knight","rook","bishop"))
+CLOCKWORK_BUFFER = 12
+CLOCKWORK_MEMORY = 45
 KNOWN_SOURCE_TTL = 900
 ORE_SOURCE_TTL = 1600
 EMPTY_AREA_TTL = 300
@@ -172,6 +175,8 @@ class ResourceSearch:
         self.cells = self.graph.cells
         self.sources = self.graph.sources
         self.paused = {}
+        self.detours = deque(maxlen=8)
+        self.detour_cells = set()
         # Separate per-actor history from the shared map. A failed approach
         # for one buddy does not invalidate another buddy's sighting.
         self.stalls = {}
@@ -217,6 +222,8 @@ class ResourceSearch:
                 self._area_lease = None
             self.last_version = self.position = self.inflight = None
             self.paused.clear()
+            self.detours.clear()
+            self.detour_cells.clear()
             self.stalls.clear()
             self._dry_route = self._dry_pause = None
             self._dry_patches.clear()
@@ -302,6 +309,7 @@ class ResourceSearch:
         position = (point["x"], point["z"])
         self.position = position
         now = self.clock()
+        self._observe_clockworks(observed, now)
         # A receipt may precede its updated inventory. Use the next observed
         # gain too, including gains from a teammate or a loose pickup.
         def expired(dry):
@@ -535,7 +543,7 @@ class ResourceSearch:
             claimed.update(guid for owner,(guid,until) in self.graph._food_claims.items()
                            if owner!=self.actor and tick<until)
         for row in self.sources.values():
-            if row.get("guid") in claimed:
+            if row.get("guid") in claimed or cell_at(row["x"],row["z"]) in self.detour_cells:
                 continue
             if (row["product"] != product or not _fresh_source(row,now)
                     or self.cells.get(cell_at(row["x"],row["z"]),{}).get("land") is False):
@@ -552,7 +560,7 @@ class ResourceSearch:
         if not matches and self.world_id and self.world_id == self.graph.world_id:
             for r in self.graph.regrowth.candidates(product, self.position):
                 point = r["x"], r["z"]
-                if (prefab_filter is not None and r["prefab"] not in prefab_filter
+                if (cell_at(*point) in self.detour_cells or prefab_filter is not None and r["prefab"] not in prefab_filter
                         or not self.cells.get(cell_at(*point), {}).get("land")
                         or any(math.dist(point, loc) <= 2*CELL for loc in avoided)):
                     continue
@@ -640,6 +648,42 @@ class ResourceSearch:
         entry = self.stalls.get(product)
         return bool(entry and entry[3] >= 2 and entry[0] > self.clock())
 
+    def _observe_clockworks(self, observed, now):
+        # A pursuit closes a local corridor for this actor only, not the shared map.
+        while self.detours and self.detours[0][0] <= now:
+            self.detours.popleft()
+        escape = observed.get("escape") or {}
+        kind = escape.get("threat_prefab") if isinstance(escape, dict) else None
+        if kind in CLOCKWORKS and not self._preview:
+            hazards = (observed.get("perception") or {}).get("hazards") or ()
+            threats = [h for h in hazards if h.get("prefab") in CLOCKWORKS
+                       and number(h.get("x")) and number(h.get("z"))]
+            centers = [(h["x"], h["z"]) for h in threats if math.dist(self.position,(h["x"],h["z"]))<=16]
+            if not centers and self.inflight:
+                centers = [self.position]
+            for center in centers:
+                if not any(math.dist(center, old)<CELL*2 for _,old in self.detours):
+                    self.detours.append((now+CLOCKWORK_MEMORY,center))
+        self.detour_cells.clear()
+        for _,(x,z) in self.detours:
+            gx,gz=cell_at(x,z)
+            for i,j in VISION:
+                if (CELL*(gx+i)-x)**2+(CELL*(gz+j)-z)**2 < CLOCKWORK_BUFFER**2:
+                    self.detour_cells.add((gx+i,gz+j))
+
+    def _crosses_detour(self, point):
+        if not self.detours or not self.position:return False
+        ax,az=self.position
+        dx,dz=point["x"]-ax,point["z"]-az
+        for _,(x,z) in self.detours:
+            rx,rz=ax-x,az-z
+            dot=rx*dx+rz*dz
+            # Allow an actor still inside the buffer to move out, including sideways.
+            if dot>=0:continue
+            t=min(1., -dot/(dx*dx+dz*dz))
+            if (rx+t*dx)**2+(rz+t*dz)**2<CLOCKWORK_BUFFER**2:return True
+        return False
+
     def point_paused(self, point):
         # The server normally uses cell IDs. A refreshed offer with another
         # ID at the same coordinates must not bypass the failed leg cooldown.
@@ -658,7 +702,8 @@ class ResourceSearch:
             identity = point.get("id")
             if (not isinstance(identity, str)
                     or (not relax_recent and self.recent_legs.get((origin, identity), -math.inf) > now)
-                    or not all(number(point.get(k)) for k in ("x", "z")) or self.point_paused(point)):
+                    or not all(number(point.get(k)) for k in ("x", "z")) or self.point_paused(point)
+                    or self._crosses_detour(point)):
                 continue
             distance = math.hypot(point["x"] - self.position[0], point["z"] - self.position[1])
             cell = cell_at(point["x"], point["z"])
@@ -698,7 +743,7 @@ class ResourceSearch:
                 gx, gz = cell
                 for dx, dz in NEIGHBORS:
                     ncell = (gx + dx, gz + dz)
-                    if ncell not in visited and self.cells.get(ncell, {}).get("land"):
+                    if ncell not in visited and ncell not in self.detour_cells and self.cells.get(ncell, {}).get("land"):
                         heapq.heappush(queue, (distance + CELL, first_distance, first, ncell))
         return first_legs.get(best_first)
 
@@ -717,6 +762,46 @@ class ResourceSearch:
             return "blocked_destination"
         if math.dist(self.position,(x,z))<=20 and self._crosses_water(x,z):
             return "shore_detour"
+
+    def leave_pond_edge(self, observed):
+        """Only try short, surveyed steps away from a pond after stationary timeouts."""
+        grid = observed.get("perception") or {}
+        if (not self.position or observed.get("escape") or grid.get("hazards")
+                or grid.get("cell_size") != CELL or (observed.get("world") or {}).get("phase") == "night"):
+            return None
+        def xy(p):
+            return p["x"],p["z"]
+        shores=[p for p in grid.get("pois") or () if p.get("prefab")=="pond"
+                and number(p.get("x")) and number(p.get("z")) and math.dist(xy(p),self.position)<=6]
+        if not shores:return None
+        _, legs, _ = self._offered_first_legs(grid.get("points", []), 10)
+        def clearance(p):
+            return min(math.dist(xy(p),xy(s)) for s in shores)
+        step=max(legs.values(),key=clearance,default=None)
+        if step and clearance(step)>=8:
+            return dict(x=step["x"],z=step["z"])
+
+    def building_stuck(self):
+        entry = self.stalls.get("@visit_building")
+        return bool(entry and entry[0] > self.clock() and entry[3] >= 2)
+
+    def building_exit(self, x, z, observed):
+        """Try at most two short side steps from the same blocked origin."""
+        grid = observed.get("perception") or {}
+        if (not self.position or not self.building_stuck() or self.stalls["@visit_building"][3] >= 4
+                or observed.get("escape") or grid.get("hazards") or grid.get("cell_size") != CELL):
+            return None
+        px, pz = self.position
+        dx, dz = x-px, z-pz
+        _, legs, _ = self._offered_first_legs(grid.get("points", []), 10)
+        choices = []
+        for leg in legs.values():
+            vx, vz = leg["x"]-px, leg["z"]-pz
+            if abs(vx*dz-vz*dx) >= abs(vx*dx+vz*dz):
+                choices.append(leg)
+        if choices:
+            self.strategy = "waypoint"
+            return min(choices, key=lambda p: math.hypot(p["x"]-px,p["z"]-pz))
 
     def select_waypoint(self, target_x, target_z, observed, *, max_distance=20, connected_only=False):
         """Two-level routing to any observed land coordinate (local grid <=320u, else region-graph portal)."""
@@ -745,7 +830,7 @@ class ResourceSearch:
                     gx, gz = cell
                     for dx, dz in NEIGHBORS:
                         ncell = (gx + dx, gz + dz)
-                        if ncell not in visited and self.cells.get(ncell, {}).get("land"):
+                        if ncell not in visited and ncell not in self.detour_cells and self.cells.get(ncell, {}).get("land"):
                             heapq.heappush(queue, (distance + CELL, first_distance, first, ncell))
         if connected_only:
             # A nearer point on the same shore may never reach the opposite bank.
@@ -1137,12 +1222,23 @@ class ResourceSearch:
         queue = self._rank_seeds(queue, landing_costs)
         wide = bool(products and self.quiet_scan and mode != "known_only")
         route_limit = KNOWN_ROUTE_LIMIT if source_cells or wide else LOCAL_ROUTE_LIMIT
+        # A dedicated equipped miner can follow walked land to the unexplored edge
+        # of a proven quarry. Historical room products never authorize a work action.
+        quarry = set()
+        if (wide and mode == "any" and not source_cells and not trail
+                and tuple(products) == ("rocks",) and sources.intersection({"rock1", "rock2"})):
+            for node_id in self.graph.product_nodes("rocks"):
+                node = self.graph.nodes[node_id]
+                if node["room_type"] in ("Rocky", "BGRocky", "GenericRockyNoThreat"):
+                    quarry.update(node["frontier"])
+            if quarry:
+                route_limit = max(route_limit, 420)
         priors = room_resources()
         visited = {origin}
         candidates = []
         while queue:
             distance, penalty, neg_first_dist, first, cell = heapq.heappop(queue)
-            if distance > LOCAL_ROUTE_LIMIT and candidates and not (source_cells or trail):
+            if distance > LOCAL_ROUTE_LIMIT and candidates and not (source_cells or trail or quarry):
                 break
             if cell in visited:
                 continue
@@ -1158,7 +1254,7 @@ class ResourceSearch:
                 candidates.append((first, cell, distance, -neg_first_dist, matches_prior))
             if distance + CELL <= route_limit:
                 for next_cell in neighbors:
-                    if next_cell not in visited and self.cells.get(next_cell, {}).get("land"):
+                    if next_cell not in visited and next_cell not in self.detour_cells and self.cells.get(next_cell, {}).get("land"):
                         heapq.heappush(queue, (distance + CELL, penalty, neg_first_dist, first, next_cell))
         if mode == "known_only":
             return None
@@ -1182,6 +1278,13 @@ class ResourceSearch:
             cost += landing_costs.get(first, 0.)
             return (first in dry, cost - long_bonus + dry.get(first,0), -first_len)
 
+        if quarry:
+            preferred = [item for item in candidates if item[1] in quarry and item[0] not in dry
+                         and item[3] > 0 and item[4] >= 31.0]
+            if preferred:
+                candidates = preferred
+            else:
+                candidates = [item for item in candidates if item[2] <= LOCAL_ROUTE_LIMIT] or candidates
         chosen_first, goal, _, _, matches_prior = min(candidates, key=score)
         self.frontier_choice = (chosen_first, goal)
         self.strategy = "room_prior" if matches_prior else "unknown_frontier"
@@ -1260,7 +1363,7 @@ class ResourceSearch:
                 frontiers.append((first, cell, distance, -neg_first_dist, matches_prior, on_road))
             if distance + CELL <= route_limit:
                 for next_cell in neighbors:
-                    if next_cell not in visited and self.cells.get(next_cell, {}).get("land"):
+                    if next_cell not in visited and next_cell not in self.detour_cells and self.cells.get(next_cell, {}).get("land"):
                         heapq.heappush(queue, (distance + CELL, penalty, neg_first_dist, first, next_cell))
         if trail:
             leg = self._fresh_frontier(frontiers, first_legs, trail, avoid_positions, landing_costs, survey if coastal else None)
@@ -1384,7 +1487,7 @@ class ResourceSearch:
         # ore stops or may have been muted by inventory_stops.
         kind = (target or {}).get("type")
         key = target.get("prefab") if kind == "inventory" else (
-            "@"+kind if kind in ("explore", "idle_supply") else None)
+            "@"+kind if kind in ("explore", "idle_supply", "visit_building") else None)
         self.inflight.update(_start=self.position, _objective=key, _stock=self._stocks.get(key, 0))
         if self.watch_supply and key and kind == "inventory":
             self.inflight["_supply_start"] = self.clock()
@@ -1430,6 +1533,10 @@ class ResourceSearch:
         if reason == "resource_found" and key in (leg.get("products") or ()):
             dry["hits"] += 1
             if dry["last_hit"] and math.dist(self.position, dry["last_hit"]) <= CELL:
+                # A short stop may mean a visible but unsafe source. Cool down the actual
+                # landing as well as the sighting, even if another leg resets recent_legs.
+                if leg.get("strategy")=="known_source" and report["displacement"]<1:
+                    self.paused[leg["point_id"]]=now+20
                 self._dry_patches.append(dict(actor=self.actor, product=key, stock=leg["_stock"],
                                               origin=self.position, until=now+20))
                 source = leg.get("_source_pos")

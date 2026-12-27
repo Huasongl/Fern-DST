@@ -92,6 +92,25 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.plan()["buddy2"]["prefab"],"treasurechest")
         self.assertEqual(self.native("buddy2")[0],"craft")
 
+    def test_hold_pot_stone_until_enough_for_both(self):
+        from team_capabilities.camp.buddy_camp_projects import _builder
+        from team_capabilities.perception.buddy_household import _counts
+        s=self.s
+        o=s.o
+        o["world"].update(day=4,season="autumn",phase="day")
+        o["recipes"]["cookpot"]=recipe("cookpot",dict(cutstone=3,charcoal=6,twigs=6),placement=True)
+        o["recipes"]["cutstone"]=recipe("cutstone",dict(rocks=3),ready=True)
+        s.b.update(hunger=135)
+        def build(n):
+            s.b["inventory"].update(log=12,rocks=n,twigs=12)
+            sync_household(s.team,100)
+            row=s.team["buddy2"]
+            row["_independent_cook"]=True
+            projects=[(k,o["recipes"][k]) for k in ("cookpot","firepit")]
+            return _builder(row,o["places"]["home"],{},projects,_counts(s.b["inventory"]),set())
+        self.assertIsNone(build(12))
+        self.assertEqual(build(21)["prefab"],"firepit")
+
     def test_pot_then_tent(self):
         s=self.s
         s.o["farm"]["has_supplies_bin"]=True

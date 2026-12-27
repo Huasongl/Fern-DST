@@ -273,7 +273,7 @@ function M.new(G,E)
             growth=growth,growth_radius=complete_radius,map_edge=cache.map_edge,
             hazards=dangers,nearby_frogs=frogs,walkable_points=walkable,pois=pois}
     end
-    function P.escape_point(a,threats,entities)
+    function P.escape_point(a,threats,entities,escape)
         local data=P.observe(a,entities)
         if not data then return end
         local included={}
@@ -287,14 +287,38 @@ function M.new(G,E)
             return distance_sq
         end
         local x,z=E.position(a)
-        local best,score=nil,clearance(x,z)
-        for _,point in ipairs(a._jev_companion_terrain.points) do
-            local distance=clearance(point.x,point.z)
-            if distance>score and segment(a,point.x,point.z,data.hazards,true) then
-                best,score=point,distance
+        local start=clearance(x,z)
+        local best,score=nil,start
+        local goal=escape and escape.goal
+        local detour,value,side
+        local dx,dz,length
+        if goal then
+            for _,h in ipairs(threats) do
+                if h.prefab~="knight" and h.prefab~="rook" and h.prefab~="bishop" then goal=nil;break end
             end
         end
-        return best
+        if goal then
+            dx,dz=goal.x-x,goal.z-z
+            length=math.sqrt(dx*dx+dz*dz)
+        end
+        for _,point in ipairs(a._jev_companion_terrain.points) do
+            local distance=clearance(point.x,point.z)
+            if distance>start and segment(a,point.x,point.z,data.hazards,true) then
+                if distance>score then best,score=point,distance end
+                -- Clear the eight-unit threat zone with a margin before preferring progress.
+                if goal and length>ARRIVAL_RADIUS and distance>=12^2 then
+                    local px,pz=point.x-x,point.z-z
+                    local cross=dx*pz-dz*px
+                    local turn=cross>0 and 1 or (cross<0 and -1 or 0)
+                    local progress=length-math.sqrt((dx-px)^2+(dz-pz)^2)
+                    local rank=progress+.25*math.min(20,math.sqrt(distance))
+                    if escape.side and turn==-escape.side then rank=rank-4 end
+                    if not value or rank>value then detour,value,side=point,rank,turn end
+                end
+            end
+        end
+        if detour and side~=0 then escape.side=side end
+        return detour or best
     end
     function P.arrived(a,x,z)
         local ax,az=E.position(a)

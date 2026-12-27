@@ -100,6 +100,34 @@ class Trials(unittest.TestCase):
         self.o["nearby"][0].update(x=43,distance=43)
         self.assertNotIn("pickup_guid", self.orders().get("buddy2",{}))
 
+    def test_third_day_nearby_charcoal_before_long_food_search(self):
+        o = self.rows["buddy3"]["observation"]
+        o["equipment"]=[dict(prefab="torch",guid=50,usable=True,equipped=True,fuel_percent=1),
+                        dict(prefab="axe",guid=51,usable=True,tools=["CHOP"])]
+        o["capabilities"]+=["ignite_tree","work","collect","move","search"]
+        b=o["buddy"]
+        b.update(position=dict(x=75,z=0),in_light=True,health=150,health_max=150,
+                 hunger=63,hunger_max=150,sanity=149,sanity_max=200,inventory=dict(axe=1,torch=1,log=5))
+        o["foods"]=[]
+        o["camp_work"]=dict(available=True,charcoal_scan_radius=8,trees=[
+            dict(x=81,z=0,distance=6,status="ignitable",prefab="evergreen",guid=150)])
+        def order():
+            return self.orders().get("buddy3",{}).get("type")
+        for phase,left in (("day",245),("dusk",80),("night",45)):
+            for v in self.rows.values():
+                v["observation"]["world"].update(day=3,phase=phase,seconds_until_next_phase=left)
+            self.assertEqual(order(),"ignite_tree",phase)
+            b.update(hunger=59)
+            self.assertNotEqual(order(),"ignite_tree")
+            b.update(hunger=63,sanity=40)
+            self.assertNotEqual(order(),"ignite_tree")
+            b.update(sanity=149)
+            o["camp_work"]["trees"][0]["unsafe_reason"]="near_structure"
+            self.assertNotEqual(order(),"ignite_tree")
+            del o["camp_work"]["trees"][0]["unsafe_reason"]
+        o["camp_work"]["trees"]=[]
+        self.assertNotEqual(order(),"explore")
+
     def test_squad_first_night_charcoal_then_dawn_return(self):
         row = self.rows["buddy3"]
         o = row["observation"]
@@ -195,6 +223,18 @@ class Trials(unittest.TestCase):
         self.assertNotEqual(self.orders().get("buddy2",{}).get("prefab"),"book_horticulture")
         with self.assertRaises(ValueError):
             validate_target(dict(type="farm_plot",plot_id="birdunknown_17"))
+
+    def test_dry_plot_collects_nearby_can_material_but_no_duplicate(self):
+        self.f.update(dry=True, plants=2)
+        self.o["recipes"]["wateringcan"]=dict(known=True,product="wateringcan",supported=True,
+            ingredients=[dict(prefab="boards",count=2),dict(prefab="rope",count=1)])
+        self.o["nearby"]=[dict(prefab="log",product="log",kind="pickup",guid=901,
+                               x=3,z=1,distance=3,can_take=True)]
+        from team_capabilities.food.buddy_agriculture import _field
+        self.assertEqual(self.orders()["buddy2"]["prefab"], "log")
+        self.assertEqual(_field(self.rows["buddy2"], False, [])["pickup_guid"],901)
+        self.bag.update(wateringcan=1)
+        self.assertIsNone(_field(self.rows["buddy2"], False, []))
 
     def test_tools_first_and_book_materials(self):
         self.f.update(fields=0,has_field=False)

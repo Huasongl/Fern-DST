@@ -458,6 +458,8 @@ def night_tree(row, shift, *, slot=SLOT, team_stock=None):
         return
     failed = {t["target"].get("tree_guid") for t in (row.get("current_task_board") or {}).get("tasks") or ()
               if t.get("status") in ("expired","failed") and (t.get("target") or {}).get("type") == "ignite_tree"}
+    if slot == "buddy3":
+        failed.update(shift.rejected_trees)
     return isolated_tree(local, solo=slot==SLOT, exclude=set(marks) | failed, fires=fires)
 
 

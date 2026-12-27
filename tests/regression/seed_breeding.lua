@@ -165,8 +165,16 @@ assert(G.TheCamera.target==G.ThePlayer)
 now=180
 w.tick()
 assert(G.TheCamera.target==a)
+now=195
 objects={}
 w.tick()
 assert(G.TheCamera.target==G.ThePlayer)
+objects={a}
+now=203
+w.tick()
+assert(G.TheCamera.target==G.ThePlayer)
+now=360
+w.tick()
+assert(G.TheCamera.target==a)
 assert(c.select("off") and c.manual)
 print("seed trials, native plots, fertilizer, cage and camera checks passed")

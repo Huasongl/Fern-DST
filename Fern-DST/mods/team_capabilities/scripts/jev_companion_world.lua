@@ -87,7 +87,19 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     end
     function E.load_buddy(record,newents)
         local a=G.SpawnSaveRecord(record,newents)
-        if a and a:IsValid() then return a end
+        if a and a:IsValid() then
+            -- Saved NPCs can sleep before the controller binds them. Keep
+            -- their native locomotor alive across this short loading gap.
+            if (not a.userid or a.userid=="") and a.entity and a.entity.SetCanSleep and a.DoTaskInTime then
+                a.entity:SetCanSleep(false)
+                a:DoTaskInTime(30,function(inst)
+                    if inst:IsValid() and not inst._jev_companion_keepawake then
+                        inst.entity:SetCanSleep(true)
+                    end
+                end)
+            end
+            return a
+        end
         if trace then trace("buddy_restore_failed",{saved_guid=record.id}) end
     end
     function E.stop(a) a:ClearBufferedAction();a.components.locomotor:Clear();a.components.locomotor:Stop() end
@@ -850,11 +862,64 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         if guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))>=34
             or inv:FindItem(function(i) return guard_score(i)>=34 end) then return dog end
     end
+    -- Optional guard interrupts unlock from actual progress, never from world age.
+    -- A planned hunt stays on the task board and uses its own combat checks.
+    local function guard_ready(a)
+        local pot=a._jev_guard_pot and G.Ents[a._jev_guard_pot]
+        local c=a.components
+        if not a._jev_guard_fed or not pot or not pot:IsValid() or pot:HasTag("burnt")
+            or pot:HasTag("INLIMBO") or not pot.components.stewer
+            or E.health_ratio(a)<.65 or not c.hunger or not c.hunger.max
+            or c.hunger.current<.5*c.hunger.max or not c.inventory then return false end
+        local inv=c.inventory
+        local function weapon(i)
+            return i and (i.prefab=="spear_wathgrithr" or i.prefab=="hambat") and guard_score(i)>=50
+        end
+        local function helmet(i)
+            if not i or i.prefab~="wathgrithrhat" or not i:IsValid() or not i.components.equippable then return false end
+            local armor=i.components.armor
+            return armor and armor:GetPercent()>0
+        end
+        return (weapon(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)) or inv:FindItem(weapon))
+            and (helmet(inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)) or inv:FindItem(helmet))
+    end
     function E.guard_target(r,now)
         local a=r.buddy
         if a and r.is_self and a.prefab=="wendy" then return solo_defense(r,a,now) end
         if not a or a.prefab~="wathgrithr" or not r.portal_auto or r.is_self or a==r.player
             or not a._jev_companion_owner or E.dead(a) or not a.components.combat then return end
+        local ready
+        local can_counter
+        r.frog_equip=nil
+        local function counter_frog(e)
+            if e.components.combat.target~=a or E.distance(a,e)>8 then return false end
+            if can_counter~=nil then return can_counter end
+            can_counter=false
+            local inv=a.components.inventory
+            local q=r.active
+            local state=G.TheWorld.state
+            if not inv or not (state.isday or state.isdusk) or state.isnight
+                or (q and (q.op=="attack" or q.op=="eat" or q.op=="cook_meal")) then
+                return false
+            end
+            local function usable(i) return guard_score(i)>=27 end
+            if not usable(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
+                and not (inv.FindItem and inv:FindItem(usable)) then return false end
+            for _,threat in ipairs(E.threats(a,r)) do
+                if threat.prefab~="frog" then return false end
+            end
+            -- Finish equipping a usable hunting tool before taking the next
+            -- swing. A normal axe or pick isn't marked combat_gear by DST.
+            if q and q.op=="equip" then
+                if q.item_guid and G.Ents and usable(G.Ents[q.item_guid]) then
+                    r.frog_equip=q
+                    r.guard_scan=nil
+                end
+                return false
+            end
+            can_counter=true
+            return true
+        end
         local function eligible(e,radius)
             if not e or not e:IsValid() or e==a or e==r.player or e._jev_companion_owner
                 or e:HasTag("player") or e:HasTag("playerghost") or e:HasTag("INLIMBO")
@@ -868,14 +933,26 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 local q=r.active
                 if q and q.op=="attack" and q.attack_target and q.attack_target.prefab=="frog" then return end
                 if E.health_ratio(a)<.5 or Perception.frog_rain(G) then return end
+                -- A close frog actively targeting this hunter is a personal
+                -- counterattack. Never use it to unlock a teammate rescue.
+                if counter_frog(e) then return true end
+                if r.frog_equip then return end
             end
             if e.prefab=="tallbird" and (now<(r.bird_avoid_until or 0) or not Duel.safe(G,E,a,e,true)) then return end
             local t=c.combat.target
-            return guard_hounds[e.prefab] or (t and (t==a or t==r.player or
-                t._jev_companion_owner==a._jev_companion_owner))
+            -- A clockwork pursuing the hunter herself should go through evasion.
+            if t==a and (e.prefab=="knight" or e.prefab=="rook" or e.prefab=="bishop") then return end
+            if not guard_hounds[e.prefab] and not (t and (t==a or t==r.player or
+                t._jev_companion_owner==a._jev_companion_owner)) then return end
+            if ready==nil then ready=not not guard_ready(a) end
+            return ready
         end
         if eligible(r.guard_enemy,18) and guard_hounds[r.guard_enemy.prefab] then return r.guard_enemy end
-        if now<(r.guard_scan or 0) then
+        -- Keep the same attacker until it disengages. If it drops out
+        -- between scans, check the next attacker before starting evasion.
+        local on_frog=r.guard_enemy and r.guard_enemy.prefab=="frog"
+        if on_frog and eligible(r.guard_enemy,18) then return r.guard_enemy end
+        if not on_frog and now<(r.guard_scan or 0) and not (r.active and r.active.op=="equip") then
             if eligible(r.guard_enemy,18) then return r.guard_enemy end
             return
         end
@@ -1017,9 +1094,9 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         return threats
     end
-    function E.escape_point(a,threats)
+    function E.escape_point(a,threats,escape)
         local x,z=E.position(a)
-        return perception.escape_point(a,threats,G.TheSim:FindEntities(x,0,z,20,nil,{"INLIMBO","FX","DECOR"}))
+        return perception.escape_point(a,threats,G.TheSim:FindEntities(x,0,z,20,nil,{"INLIMBO","FX","DECOR"}),escape)
     end
     function E.search_found(a,products,claimed)
         local wanted={};for _,name in ipairs(products) do wanted[name]=true end
