@@ -51,15 +51,16 @@ class BoardTests(unittest.TestCase):
         expected = ("/host.png", "/host-coding.png", "小克·房主")
         self.assert_portrait(board.preview_state({}), *expected)
         self.assert_portrait(self.current(), *expected)
-        for host in ("wickerbottom", "../other"):
+        for host in ("wickerbottom", "../other", []):
             with self.subTest(host=host), patch.dict(self.cfg, host=host):
                 self.assert_portrait(self.current(), *expected)
 
-    def test_wendy_host(self):
-        self.cfg["host"] = "wendy"
-        expected = ("/wendy-host.png", "/wendy-coding.png", "肥鱼·房主")
-        self.assert_portrait(self.current(), *expected)
-        self.assert_portrait(board.preview_state({}), *expected)
+    def test_selected_host(self):
+        for host, label in (("wendy", "肥鱼·房主"), ("winona", "阿吉·房主"), ("wathgrithr", "小妮·房主")):
+            with self.subTest(host=host), patch.dict(self.cfg, host=host):
+                expected = (f"/{host}-host.png", f"/{host}-coding.png", label)
+                self.assert_portrait(self.current(), *expected)
+                self.assert_portrait(board.preview_state({}), *expected)
 
     def test_portrait_routes(self):
         server = self.enterContext(board.ThreadingHTTPServer(("127.0.0.1", 0), board.Handler))
@@ -70,7 +71,12 @@ class BoardTests(unittest.TestCase):
         client = HTTPConnection(*server.server_address, timeout=5)
         self.addCleanup(client.close)
 
-        for path in ("/host.png", "/host-coding.png", "/wendy-host.png", "/wendy-coding.png"):
+        for path in (
+            "/host.png", "/host-coding.png",
+            "/wendy-host.png", "/wendy-coding.png",
+            "/winona-host.png", "/winona-coding.png",
+            "/wathgrithr-host.png", "/wathgrithr-coding.png",
+        ):
             with self.subTest(path=path):
                 client.request("GET", path)
                 with client.getresponse() as response:

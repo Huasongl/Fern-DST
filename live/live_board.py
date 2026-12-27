@@ -13,6 +13,8 @@ names = {2: "小克", 1: "肥鱼", 3: "阿吉", 4: "小妮"}
 portraits = {
     "wickerbottom": ("/host.png", "/host-coding.png", "小克·房主"),
     "wendy": ("/wendy-host.png", "/wendy-coding.png", "肥鱼·房主"),
+    "winona": ("/winona-host.png", "/winona-coding.png", "阿吉·房主"),
+    "wathgrithr": ("/wathgrithr-host.png", "/wathgrithr-coding.png", "小妮·房主"),
 }
 portrait_paths = {path for idle, coding, _ in portraits.values() for path in (idle, coding)}
 actions = dict(
@@ -213,7 +215,9 @@ def round_config():
 
 
 def portrait_state(cfg):
-    host = "wendy" if cfg.get("host") == "wendy" else "wickerbottom"
+    host = cfg.get("host")
+    if not isinstance(host, str) or host not in portraits:
+        host = "wickerbottom"
     idle, coding, label = portraits[host]
     return dict(
         portrait=(assets / idle[1:]).is_file(),
