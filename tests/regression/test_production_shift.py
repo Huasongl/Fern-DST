@@ -9,7 +9,7 @@ except ImportError:
 from . import test_camp_continuity as base
 from . import test_camp_pantry as food
 from . import test_guard_hunter as hunting
-from team_capabilities.camp.buddy_camp_dispatch import DEFAULTS
+from team_capabilities.camp.buddy_camp_dispatch import DEFAULTS, _charcoal_retreat
 from team_capabilities.expedition.buddy_gather import GatherQueue
 from team_capabilities.camp.buddy_production_shift import Shift, isolated_tree
 from .test_squad4_handoff_and_evening import sync_household
@@ -49,11 +49,107 @@ class Production(unittest.TestCase):
         tree["status"] = "ignitable"
         self.assertNotEqual(self.c.plan().get("buddy3",{}).get("type"),"ignite_tree")
         tree["status"] = "burning"
+        self.assertEqual(self.c.plan()["buddy3"],dict(type="equip",prefab="axe"))
+        self.a["equipment"][0]["equipped"] = False
+        self.a["equipment"][1]["equipped"] = True
         self.assertNotIn("buddy3",self.c.plan())
         self.assertIn("buddy3",self.c.d.receivers)
         tree["status"] = "burnt"
         self.a["work_targets"] = [dict(tree,work="CHOP",products=["charcoal"],remaining=1)]
         self.assertEqual(self.c.plan()["buddy3"]["prefab"],"charcoal")
+
+    def burning_forest(self):
+        tree = self.forest()
+        self.a["capabilities"].append("move")
+        self.assertEqual(self.c.plan()["buddy3"]["type"], "ignite_tree")
+        row = self.rows["buddy3"]
+        self.c.d.accepted("buddy3", row, self.c.d.board("buddy3", row)["tasks"][0], self.c.now)
+        tree.update(status="burning", distance=2)
+        self.a["buddy"]["position"].update(x=64, z=0)
+        return tree
+
+    def test_retreat_before_swapping_torch_and_waiting_for_charcoal(self):
+        tree = self.burning_forest()
+        self.a["perception"]["points"] = [dict(x=x,z=0) for x in (62, 59, 60.5)]
+        self.assertEqual(self.c.plan()["buddy3"], dict(type="move_to", x=60.5, z=0, arrival_radius=1.5))
+        self.assertEqual(self.c.native("buddy3")[0], "move")
+        self.a["buddy"]["position"]["x"] = 60.5
+        tree["distance"] = 5.5
+        self.assertEqual(self.c.plan()["buddy3"], dict(type="equip", prefab="axe"))
+        self.a["equipment"][0]["equipped"] = False
+        self.a["equipment"][1]["equipped"] = True
+        self.assertNotIn("buddy3", self.c.plan())
+        self.assertIn("buddy3", self.c.d.receivers)
+
+    def test_retreat_respects_other_fires_failed_moves_and_denials(self):
+        self.burning_forest()
+        self.a["buddy"]["position"]["x"] = 61
+        self.a["perception"].update(hazards=[dict(kind="fire", x=66, z=0, radius=6)],
+                                    points=[dict(x=x,z=0) for x in (59.4, 59, 58.5, 58, 50)])
+        self.assertEqual(self.c.plan()["buddy3"]["x"], 59)
+        row = self.rows["buddy3"]
+        task = self.c.d.board("buddy3", row)["tasks"][0]
+        row["current_task_board"] = dict(tasks=[dict(task, status="failed")])
+        self.assertEqual(self.c.plan()["buddy3"]["x"], 58.5)
+        for denied in ("move", "move_to"):
+            limits = dict(DEFAULTS, buddy3=[denied])
+            self.assertEqual(self.c.plan(denied=limits)["buddy3"]["type"], "equip")
+
+    def test_retreat_watch_radius_and_fallback_boundary(self):
+        tree = self.burning_forest()
+        for radius, distances, expected in (
+            (8, (4.9, 5, 7.5, 9), 5),
+            (8, (7.5, 9, 12), 7.5),
+            (8, (7.6, 8, 9, 12), 7.6),
+            (8, (11.5, 12), 11.5),
+            (8, (11.6, 12), None),
+            (7, (6.5, 7), 6.5),
+            (7, (6.6, 7), 6.6),
+            (12, (8, 9), 8),
+            ("invalid", (5, 8), None),
+            (0, (5, 8), None),
+            (None, (7.5, 8), 7.5),
+        ):
+            with self.subTest(radius=radius, distances=distances):
+                self.a["camp_work"]["charcoal_scan_radius"] = radius
+                self.a["perception"]["points"] = [dict(x=tree["x"]-d, z=0) for d in distances]
+                step = _charcoal_retreat(self.a, [], set())
+                if expected is None:
+                    self.assertIsNone(step)
+                else:
+                    self.assertIsNotNone(step)
+                    self.assertEqual(step["x"], tree["x"]-expected)
+
+    def test_retreat_uses_surveyed_land_alongside_distant_walk_points(self):
+        self.burning_forest()
+        grid = self.a["perception"]
+        grid.update(points=[dict(x=x, z=0) for x in (72, 48)], cell_size=4,
+                    cells=[dict(gx=15, gz=1, land=True), dict(gx=14, gz=0, land=True)])
+        # The 8-unit sample crosses the fire, and the 16-unit sample loses sight of it.
+        self.assertEqual(self.c.plan()["buddy3"], dict(type="move_to", x=60, z=4, arrival_radius=1.5))
+        grid["cells"][0]["walkable"] = False
+        self.assertEqual(self.c.plan()["buddy3"], dict(type="move_to", x=56, z=0, arrival_radius=1.5))
+        grid["cells"][1]["reachable"] = False
+        self.assertIsNone(_charcoal_retreat(self.a, [], set()))
+
+    def test_retreat_prefers_close_watch_until_another_tree_catches_fire(self):
+        tree = self.burning_forest()
+        # From (64, 0), the 6-unit walk ends 8 units from the burning tree.
+        near = dict(x=64, z=7)
+        fallback = dict(x=58, z=0)
+        self.a["perception"]["points"] = [dict(x=57, z=0), fallback, near]
+        self.assertEqual(_charcoal_retreat(self.a, [], set()), dict(type="move_to", **near, arrival_radius=1.5))
+        self.a["camp_work"]["trees"].append(dict(tree, guid=556, x=64, z=6, distance=6))
+        self.assertEqual(_charcoal_retreat(self.a, [], set()), dict(type="move_to", **fallback, arrival_radius=1.5))
+
+    def test_retreat_uses_adjacent_land_when_walk_points_are_empty(self):
+        self.burning_forest()
+        grid = self.a["perception"]
+        grid.update(points=[], cell_size=4, cells=[dict(gx=16,gz=0,land=True),
+                                                  dict(gx=15,gz=0,land=True)])
+        self.assertEqual(self.c.plan()["buddy3"], dict(type="move_to",x=60,z=0,arrival_radius=1.5))
+        grid["cells"][1]["land"] = False
+        self.assertEqual(self.c.plan()["buddy3"]["type"], "equip")
 
     def test_respect_custom_denials_and_completed_pot(self):
         self.forest()
@@ -183,6 +279,10 @@ class Production(unittest.TestCase):
 
 @unittest.skipIf(LuaRuntime is None,"requires Lua 5.1 through lupa")
 class NativeIgnition(unittest.TestCase):
+    def test_sleeping_tree_ignition(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("dofile('tests/regression/sleeping_tree.lua')")
+
     def test_walk_then_drop_trap_at_live_hole(self):
         lua=LuaRuntime(unpack_returned_tuples=True)
         lua.execute("dofile('tests/regression/rabbit_trap.lua')")
@@ -204,6 +304,7 @@ class NativeIgnition(unittest.TestCase):
         end
         local actor,tree=unit(0,"player"),unit(6)
         tree.GUID=555; tree.prefab="evergreen"
+        tree.components.burnable={IsBurning=function() return false end}
         local near={tree,actor}
         local sent=0
         actor.components.inventory={GetEquippedItem=function() return {prefab="torch",components={}} end}

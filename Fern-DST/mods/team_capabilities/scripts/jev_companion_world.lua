@@ -7,7 +7,8 @@ local Storage=require("jev_companion_storage")
 local Nextgen=require("jev_nextgen_primitives")
 local Places=require("jev_companion_places")
 local Presentation=require("jev_companion_presentation")
-local SAFE_PICK={grass=true,sapling=true,berrybush=true,berrybush2=true,berrybush_juicy=true,carrot_planted=true,reeds=true}
+local SAFE_PICK={grass=true,sapling=true,berrybush=true,berrybush2=true,berrybush_juicy=true,carrot_planted=true,reeds=true,
+    red_mushroom=true,green_mushroom=true,blue_mushroom=true}
 local PHASES={"day","dusk","night"}
 local function round(v) return math.floor(v*100+.5)/100 end
 local function session_id(G)
@@ -1208,6 +1209,9 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             moisture_max=c.moisture and c.moisture.GetMaxMoisture and round(c.moisture:GetMaxMoisture()) or nil,
             freezing=temp~=nil and temp<=5 or false,overheating=temp~=nil and temp>=65 or false,
             temperature=temp}
+        if a.LightWatcher and a.LightWatcher.IsInLight then
+            state.buddy.in_light = a.LightWatcher:IsInLight() == true
+        end
         if (hosted or not is_self) and c.inventory.itemslots and c.inventory.maxslots then
             local free=0
             for i=1,c.inventory.maxslots do

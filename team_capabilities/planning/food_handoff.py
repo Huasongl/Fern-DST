@@ -2,6 +2,7 @@
 import re
 
 from team_capabilities.combat.buddy_hunts import RATIONS, dist
+from team_capabilities.perception.buddy_household import _qty, _valid
 
 # Matches the native GIVE distance used by the camp pantry.
 HANDOFF_DISTANCE = 3
@@ -14,6 +15,20 @@ def busy_for_sharing(row):
             ((row.get("observation") or {}).get("action") or {}).get("status") == "running" or
             any(t.get("status") not in {"done", "cancelled", "expired", "failed"}
                 for t in (row.get("current_task_board") or {}).get("tasks") or ()))
+
+
+def _urgent_kept_ration(actor, dest, account, target):
+    """Release one travel ration for a starving guard, never a task reservation."""
+    item = target["prefab"]
+    return (target.get("target_buddy_id") == "buddy4" and dest.get("prefab") == "wathgrithr"
+            and actor.get("prefab") != "wathgrithr"
+            and _qty((account.get("keep") or {}).get(item)) > 0
+            and _qty((actor.get("inventory") or {}).get(item)) > _qty((account.get("reserved") or {}).get(item))
+            and all(_valid(b.get(key)) and _valid(b.get(key + "_max")) and b[key + "_max"] > 0
+                    for b, key in ((dest, "hunger"), (actor, "hunger"), (actor, "health")))
+            and 0 <= dest["hunger"] <= .20 * dest["hunger_max"]
+            and actor["hunger"] > .50 * actor["hunger_max"]
+            and actor["health"] > .45 * actor["health_max"])
 
 
 def check_sharing(plan, slot, members):
@@ -38,7 +53,9 @@ def check_sharing(plan, slot, members):
             account = (((row.get("household") or {}).get("members") or {}).get(slot) or {})
             item = target["prefab"]
             if (not world or world != (other.get("world") or {}).get("world_id")
-                    or not account.get("verified") or not (account.get("available") or {}).get(item)
+                    or not account.get("verified")
+                    or not ((account.get("available") or {}).get(item)
+                            or _urgent_kept_ration(actor, dest, account, target))
                     or not (actor.get("inventory") or {}).get(item) or target.get("count", 1) != 1
                     or not other.get("bound") or dest.get("dead") or busy_for_sharing(peer) or busy_for_sharing(row)
                     or dist(pos, dest.get("position")) > HANDOFF_DISTANCE

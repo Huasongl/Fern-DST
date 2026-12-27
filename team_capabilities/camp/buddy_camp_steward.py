@@ -6,7 +6,7 @@ from team_capabilities.camp.buddy_foundation import (_distance, _point, camp_anc
                               idle_foundation, survival_goal)
 from team_capabilities.expedition.buddy_gather import safe_work_health
 from team_capabilities.perception.buddy_household import ACTIVE, KEEP, _counts, _qty, _urgent
-from team_capabilities.camp.buddy_supply import expedition_risk, hunger_ready, supply_hint
+from team_capabilities.camp.buddy_supply import camp_work_risk, expedition_risk, hunger_ready, supply_hint
 from team_capabilities.camp.buddy_warehouse import BATCH, warehouse_hint
 
 
@@ -101,7 +101,7 @@ def local_target(row, target):
     return kind in ("drop_item", "drop_item_stack")
 
 
-def _idle(row, slot, world, *, onsite=False, allow_safe_work=False, local_farm=False):
+def _idle(row, slot, world, *, onsite=False, allow_safe_work=False, local_farm=False, camp_work=False):
     o = row.get("observation") or {}
     b = o.get("buddy") or {}
     hh = row.get("household") or {}
@@ -113,7 +113,7 @@ def _idle(row, slot, world, *, onsite=False, allow_safe_work=False, local_farm=F
             return True
         stats = ratios(o)
         if local_farm and urgent == "先解决口粮":
-            return stats.get("hunger", 0) >= .5 and stats.get("sanity", 0) > .35
+            return stats.get("hunger", 0) >= .35 and stats.get("sanity", 0) > .35
         if allow_safe_work and urgent in ("先保命回血", "先解决口粮"):
             return (safe_work_health(b) and stats.get("sanity", 0) > .35
                     and hunger_ready(o, 0.50, min_raw=0.35, row=row))
@@ -127,7 +127,8 @@ def _idle(row, slot, world, *, onsite=False, allow_safe_work=False, local_farm=F
             and o.get("buddy_id", slot) == slot and not (row.get("interaction") or {}).get("instruction")
             and (o.get("world") or {}).get("world_id") == world == hh.get("world_id")
             and member.get("verified") and not member.get("jobs")
-            and spectator(row) and survival_goal(row) and not expedition_risk(o)
+            and spectator(row) and survival_goal(row)
+            and not (camp_work_risk(row) if onsite or camp_work else expedition_risk(o))
             and ready()
             and (o.get("action") or {}).get("status") != "running"
             and not any(t.get("status") in ACTIVE for t in board.get("tasks") or ()))
@@ -323,5 +324,6 @@ class CampSteward:
                 and (o["world"].get("seconds_until_next_phase") or 0) >= 30
                 and len(o["buddy"].get("items") or ()) < 12):
             offer(MANAGER, _site_gather(row, dict(log=16, rocks=16, flint=4, berries=6,
+                                                  red_cap=4, green_cap=3, blue_cap=3,
                                                   carrot=6, twigs=8, cutgrass=8)))
         return result

@@ -23,6 +23,7 @@ local SAFE_MEALS={
     frogglebunwich=true,talleggs=true,vegstinger=true,
 }
 local IGNITE_TREES={evergreen=true,evergreen_sparse=true,deciduoustree=true,twiggytree=true}
+local RAW_CAPS={red_cap=true,green_cap=true,blue_cap=true}
 local MEAL_CATALOG={
     {product="ratatouille",ingredients={"carrot","carrot","carrot","carrot"},cook_seconds=20},
     {product="ratatouille",ingredients={"berries","berries","carrot","carrot"},cook_seconds=20},
@@ -49,6 +50,98 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"berries","carrot","carrot","smallmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","carrot","carrot","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","carrot","carrot","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","berries","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries_juicy","berries_juicy","berries_juicy","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","carrot","carrot","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","berries","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","carrot","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","red_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","red_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"red_cap","red_cap","red_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","red_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","red_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"red_cap","red_cap","red_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","red_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","red_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"red_cap","red_cap","red_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","red_cap","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","red_cap","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"red_cap","red_cap","red_cap","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","green_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","green_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"green_cap","green_cap","green_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","green_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","green_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"green_cap","green_cap","green_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","green_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","green_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"green_cap","green_cap","green_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","green_cap","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","green_cap","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"green_cap","green_cap","green_cap","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","blue_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","blue_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"blue_cap","blue_cap","blue_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","blue_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","blue_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"blue_cap","blue_cap","blue_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","blue_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","blue_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"blue_cap","blue_cap","blue_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","blue_cap","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","carrot","blue_cap","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"blue_cap","blue_cap","blue_cap","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","potato","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"potato","potato","potato","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","potato","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"potato","potato","potato","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","potato","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"potato","potato","potato","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","potato","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"potato","potato","potato","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","tomato","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"tomato","tomato","tomato","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","tomato","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"tomato","tomato","tomato","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","tomato","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"tomato","tomato","tomato","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","tomato","drumstick"},cook_seconds=15},
+    {product="meatballs",ingredients={"tomato","tomato","tomato","drumstick"},cook_seconds=15},
+    {product="frogglebunwich",ingredients={"berries","berries","carrot","froglegs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"red_cap","froglegs","twigs","twigs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"berries","berries","red_cap","froglegs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"green_cap","froglegs","twigs","twigs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"berries","berries","green_cap","froglegs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"blue_cap","froglegs","twigs","twigs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"berries","berries","blue_cap","froglegs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"potato","froglegs","twigs","twigs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"berries","berries","potato","froglegs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"tomato","froglegs","twigs","twigs"},cook_seconds=40},
+    {product="frogglebunwich",ingredients={"berries","berries","tomato","froglegs"},cook_seconds=40},
+    {product="perogies",ingredients={"bird_egg","carrot","berries","drumstick"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","carrot","berries","froglegs"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","red_cap","berries","drumstick"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","red_cap","berries","froglegs"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","red_cap","berries","smallmeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","red_cap","berries","monstermeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","green_cap","berries","drumstick"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","green_cap","berries","froglegs"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","green_cap","berries","smallmeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","green_cap","berries","monstermeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","blue_cap","berries","drumstick"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","blue_cap","berries","froglegs"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","blue_cap","berries","smallmeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","blue_cap","berries","monstermeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","potato","berries","drumstick"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","potato","berries","froglegs"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","potato","berries","smallmeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","potato","berries","monstermeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","potato","berries","meat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","tomato","berries","drumstick"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","tomato","berries","froglegs"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","tomato","berries","smallmeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","tomato","berries","monstermeat"},cook_seconds=20},
+    {product="perogies",ingredients={"bird_egg","tomato","berries","meat"},cook_seconds=20},
     {product="perogies",ingredients={"bird_egg","carrot","berries","meat"},cook_seconds=20},
     {product="perogies",ingredients={"bird_egg","carrot","berries","smallmeat"},cook_seconds=20},
     {product="perogies",ingredients={"bird_egg","carrot","berries","monstermeat"},cook_seconds=20},
@@ -113,7 +206,7 @@ function M.new(G,E)
     end
     local function edible_for(a,item)
         local eater=a.components.eater
-        return eater and item:IsValid() and item.components.edible and not eater.eatwholestack
+        return eater and item:IsValid() and not RAW_CAPS[item.prefab] and item.components.edible and not eater.eatwholestack
             and eater:CanEat(item) and eater:PrefersToEat(item)
     end
     function A.foods(a)
@@ -657,6 +750,21 @@ function M.new(G,E)
     A.shared_storage=farm.shared_storage
     local fishing=require("jev_pond_fishing").new(G,E,push,can_equip)
     A.fishing_scan=fishing.scan
+    local function wake_ignite_tree(target)
+        -- Sleeping vanilla trees shed burnable. Keep them awake through the
+        -- 45s burn even after the companion retreats out of action range.
+        if target.entity and target.entity.SetCanSleep then
+            target.entity:SetCanSleep(false)
+            if target._jev_ignite_sleep_task then target._jev_ignite_sleep_task:Cancel() end
+            target._jev_ignite_sleep_task=target:DoTaskInTime(60,function(tree)
+                tree._jev_ignite_sleep_task=nil
+                if tree:IsValid() and tree.entity and tree.entity.SetCanSleep then tree.entity:SetCanSleep(true) end
+            end)
+        end
+        if not (target.components and target.components.burnable) and type(target.OnEntityWake)=="function" then
+            pcall(target.OnEntityWake,target)
+        end
+    end
     function A.start(a,q,r)
         local args=q.args or {};local op=q.op
         if a.sg and a.sg.HasStateTag and (a.sg:HasStateTag("busy") or a.sg:HasStateTag("nointerrupt")) then
@@ -882,7 +990,15 @@ function M.new(G,E)
             if not fresh or fresh.status~="ignitable" then return false,"tree_not_isolated" end
             local torch=a.components.inventory:GetEquippedItem(G.EQUIPSLOTS.HANDS)
             if not torch or torch.prefab~="torch" or not healthy(torch) then return false,"equipped_torch_required" end
-            q.ignite_target=target
+            if not q.ignite_target then
+                q.ignite_target=target
+                wake_ignite_tree(target)
+            end
+            if not (target.components and target.components.burnable) then
+                q.ignite_wake_until=q.ignite_wake_until or (E.now()+1)
+                return true
+            end
+            q.ignite_wake_until=nil
             return push(a,q,G.BufferedAction(a,target,G.ACTIONS.LIGHT,torch))
         elseif op=="equip" then
             local item=valid_guid(args.item_guid) and carried(a,args.item_guid)
@@ -1094,17 +1210,30 @@ function M.new(G,E)
         elseif q.op=="ignite_tree" then
             local target=q.ignite_target
             local burn=target and target:IsValid() and target.components and target.components.burnable or nil
+            if q.ignite_wake_until then
+                if not target:IsValid() or G.Ents[q.args.tree_guid]~=target then return "failed","tree_unavailable" end
+                if not burn then
+                    if E.now()>=q.ignite_wake_until then return "failed","tree_not_burnable" end
+                    return
+                end
+                -- Recheck isolation, reach and the equipped torch after the wake tick.
+                local accepted,reason=A.start(a,q,r)
+                if not accepted then return "failed",reason end
+                return
+            end
             local lit=target and target:IsValid() and (target:HasTag("burnt") or target:HasTag("fire")
-                or (burn and (burn:IsBurning() or (burn.IsSmoldering and burn:IsSmoldering()))))
+                or (burn and burn:IsBurning()))
+            -- Smoldering warrants retreat, but cannot confirm a charcoal fire.
+            local smoldering=burn and burn.IsSmoldering and burn:IsSmoldering()
             local self_burning=a.components and a.components.burnable and a.components.burnable:IsBurning()
-            if not lit and not self_burning and q.native_succeeded then
+            if not lit and not smoldering and not self_burning and q.native_succeeded then
                 q.ignite_grace_until=q.ignite_grace_until or (E.now()+0.6)
                 if E.now()>=q.ignite_grace_until then
                     return "failed","tree_did_not_ignite"
                 end
                 return
             end
-            if lit or self_burning then
+            if lit or smoldering or self_burning then
                 if not q.retreat_started then
                     q.retreat_started=true
                     q.retreat_deadline=E.now()+4
@@ -1131,13 +1260,9 @@ function M.new(G,E)
                     q.retreat_dest=dest
                 end
                 local far=not target or not target:IsValid() or E.distance(a,target)>=5.5
-                local arrived=not q.retreat_dest
-                if q.retreat_dest then
-                    local ax,az=position(a)
-                    if (ax-q.retreat_dest.x)^2+(az-q.retreat_dest.z)^2<=1.5^2 then arrived=true end
-                end
-                if far or arrived or E.now()>=(q.retreat_deadline or 0) then
+                if far or not q.retreat_dest or E.now()>=(q.retreat_deadline or 0) then
                     E.stop(a)
+                    if not far then return "failed","retreat_failed" end
                     if lit then return "completed","tree_ignited",{tree_guid=q.args.tree_guid} end
                     return "failed","tree_did_not_ignite"
                 end

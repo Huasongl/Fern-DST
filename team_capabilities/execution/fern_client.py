@@ -1,6 +1,6 @@
 """Session-specific extension of Fern's existing planning client."""
 import time
-from team_capabilities.camp.buddy_camp_dispatch import CampDispatch, duplicate_build
+from team_capabilities.camp.buddy_camp_dispatch import CampDispatch, SLOTS, duplicate_build
 from team_capabilities.camp.buddy_foundation import survival_goal
 from team_capabilities.combat.buddy_hunts import guard_short, optional_watch
 from team_capabilities.execution.buddy_autonomy import owner as decision_owner, needs_review
@@ -186,16 +186,26 @@ def with_foraging(base, *, persist_goals=False):
                 ready_answer = self.pending is not None and self.pending.done() and not self.pending.cancelled()
                 owners = {k:decision_owner(r,answer_ready=ready_answer and self.versions.get(k)==r.get("version")
                                              and k in self.versions) for k,r in local.items()}
+                squad=cfg.get("independent_squad") and set(local)==SLOTS
+                review=set()
                 if self.local_routines and not self.pending and now >= self.retry_at:
                     for k,r in local.items():
                         if (not coordinated and owners[k]=="local" and r.get("ready") and survival_goal(r)
                                 and needs_review(r,self.review_after.get(k),now)
-                                and self.marker(r)!=self.handled.get(k)
+                                and (self.marker(r)!=self.handled.get(k)
+                                     or (k in self.blocked_until and now >= self.blocked_until[k]))
                                 and self.finished.get(k)!=r.get("intent_version")):
-                            owners[k]="model"
+                            if squad:
+                                review.add(k)
+                            else:
+                                owners[k]="model"
                 busy={k for k,v in owners.items() if v in ("player","model","executor")}
                 camp_light_only=set()
+                handoff_only=review.copy()
                 from team_capabilities.camp.buddy_camp_pantry import lit_camp_fire
+                guard=(local["buddy4"].get("observation") or {}).get("buddy") if squad else None
+                starving=(guard and guard.get("hunger_max") and guard.get("hunger") is not None
+                          and guard["hunger"]<=.2*guard["hunger_max"])
                 for k,row in local.items():
                     actor=self.local_actors[k]
                     o=row.get("observation") or {}
@@ -204,20 +214,26 @@ def with_foraging(base, *, persist_goals=False):
                     if not b or danger(o) or now < max(actor.cooldown,actor.dodge_until,actor.voice_until):
                         busy.add(k)
                     if (w.get("phase")=="night" or w.get("phase")=="dusk" and (w.get("seconds_until_next_phase") or 0)<50):
-                        if not b or k in self.urgent_offers or not (light(o) or lit_here(o) or (
-                                cfg.get("independent_squad") and k=="buddy4" and b.get("hunger_max")
-                                and b.get("hunger",999)<=.2*b["hunger_max"]
-                                and lit_camp_fire(dict(row,_independent_cook=True)))):
+                        if not b or k in self.urgent_offers:
                             busy.add(k)
                         elif not light(o):
                             # A lit pit allows rest and camp meals, not a trip into the dark.
                             camp_light_only.add(k)
-                expedition_busy=busy|camp_light_only|({"buddy2"} if self.ponds.water.active else set())
+                            if not lit_here(o):
+                                if not starving or not lit_camp_fire(dict(row,_independent_cook=True)):
+                                    busy.add(k)
+                                elif k!="buddy4":
+                                    handoff_only.add(k)
+                expedition_busy=busy|review|camp_light_only|({"buddy2"} if self.ponds.water.active else set())
                 self.offers=expedition_orders(self,rows,external,restricted,expedition_busy)
                 if coordinated:
                     from team_capabilities.execution.team_orders import field_orders
                     field_orders(self,local,expedition_busy,restricted,now)
-                plan_camp_and_pond(self,local,now,restricted,busy,cfg=cfg)
+                plan_camp_and_pond(self,local,now,restricted,busy,cfg=cfg,handoff_only=handoff_only)
+                # Only a handoff actually assigned this tick can defer a new review.
+                recipients={t["target_buddy_id"] for _,t in self.camp.orders.values() if t["type"]=="give_buddy"}
+                for k in review-self.camp.orders.keys()-recipients:
+                    owners[k]="model"
                 managers = set(camp_manager_slots(cfg))
                 if cfg.get("duo_wendy") and set(local)=={"buddy1","buddy2"}:
                     # Wendy manages the first pot locally and also needs live recipes.

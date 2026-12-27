@@ -196,6 +196,9 @@ CARNIVORE_INEDIBLE_PLANTS = frozenset({
     "vegstinger",
     "trailmix",
     "dragonpie",
+    "red_cap", "green_cap", "blue_cap",
+    "potato", "potato_cooked", "tomato", "tomato_cooked",
+    "corn", "corn_cooked", "pumpkin", "pumpkin_cooked",
     "cactus_meat_cooked",
     "cookedgreen_cap",
 })
@@ -540,6 +543,32 @@ def idle_farm(row, live):
     }:return target
 
 
+def _camp_before_bulk(row, slot, dispatch):
+    """Leave new supply runs to the project or meal planner while a handoff is pending."""
+    from team_capabilities.camp.buddy_camp_pantry import CAMP_RADIUS
+    from team_capabilities.camp.buddy_production_shift import kitchen_gap
+    from team_capabilities.combat.buddy_hunts import COOKED, RATIONS, dist
+    o = row["observation"]
+    bag = o["buddy"].get("inventory") or {}
+    if slot=="buddy1":
+        gap = kitchen_gap(row)
+        if gap.get("待建") and (bag.get("rocks",0)>=6 or gap.get("锅和石火坑合计还缺原石",0)>0):
+            return True
+    home = (o.get("places") or {}).get("home") or row.get("camp_portal")
+    hh = row.get("household") or {}
+    guard = (hh.get("members") or {}).get("buddy4") or {}
+    if (slot=="buddy4" or not guard.get("verified") or not hh.get("world_id")
+            or hh["world_id"]!=o["world"].get("world_id") or dist(o["buddy"].get("position"),home)>CAMP_RADIUS
+            or not any(bag.get(p) for p in RATIONS)):
+        return False
+    peer = getattr(dispatch,"views",{}).get("buddy4")
+    if peer:
+        return guard_short(peer)
+    # A busy guard may be absent from the idle dispatch views.
+    return ((hh.get("alerts") or {}).get("buddy4")=="先解决口粮"
+            and not any((guard.get("stock") or {}).get(p) for p in COOKED))
+
+
 class Forager:
     def __init__(self, slot=SLOT):
         self.slot = slot
@@ -555,6 +584,8 @@ class Forager:
         self.hunt_trips = 0
         self.hunted_rabbits = set()
         self.hunt_after = 0
+        self.resupply_after = 0
+        self.resupply_failures = set()
         self.sister_wait = {}
         self.frog_wait = {}
         self.last_food_leg = None
@@ -635,6 +666,15 @@ class Forager:
         ratio = b["hunger"] / b["hunger_max"]
         board = row.get("current_task_board") or {}
         all_tasks = board.get("tasks") or []
+        if b.get("prefab") == "wathgrithr":
+            # The same blocked task can appear in many successive snapshots.
+            failures = {t["id"] for t in all_tasks
+                        if t.get("title") == "补野炊材料" and t.get("status") in ("blocked", "failed")
+                        and (t.get("blocked_reason") == "search_budget_exhausted"
+                             or (t.get("blocked_reason") or "").startswith("no_nearby_source_for_"))}
+            if failures - self.resupply_failures:
+                self.resupply_after = now + 60
+            self.resupply_failures = failures
         live = [
             t for t in all_tasks if t.get("status") not in ("done", "expired", "failed")
         ]
@@ -801,6 +841,7 @@ class Forager:
                 # Daylight detours for a spare kit must not consume the hunter's
                 # window or delay an already reachable pile of minerals.
                 if (urgent and urgent[0]=="个人照明" and phase=="day" and light(o)
+                        and not (ratio<=.25 and urgent[1].get("allow_search"))
                         and urgent[1].get("prefab") in ("cutgrass","twigs")
                         and (b.get("prefab")=="wathgrithr" or row.get("_offer") or row.get("_guard_needs_meat"))):
                     urgent=None
@@ -927,6 +968,14 @@ class Forager:
                     hunt=None
                 # Only the validated guard attack can override the generic proximity alarm.
                 if danger(o) and (not hunt or hunt["type"]!="attack"):hunt=None
+                # Keep Wendy available for the next kitchen_stone dispatch between
+                # camp orders. A real target or an urgent guard hunt still wins.
+                if (hunt and hunt["type"]=="explore" and self.slot=="buddy1" and row.get("_independent_cook")
+                        and phase=="day" and world.get("day",0)>=4 and not row.get("_guard_short")):
+                    from team_capabilities.expedition.buddy_gold19 import has_pick
+                    from team_capabilities.camp.buddy_production_shift import kitchen_gap
+                    if has_pick(o) and kitchen_gap(row).get("锅和石火坑合计还缺原石",0)>0:
+                        return
                 # After spending our last logs, prepare the next meal before
                 # another blind patrol. Visible prey and drops still win.
                 # A distant pond check may be offered even without a cooking kit.
@@ -937,15 +986,21 @@ class Forager:
                                    for m in hh.get("hunt_marks") or ())
                            and not any((m.get("kind")=="frog" and m.get("age",99)<8 or m.get("recent_frogs"))
                                        and _distance(hunt,m)<=20 for m in hh.get("hunt_marks") or ()))
-                if (b.get("prefab")=="wathgrithr" and row.get("_independent_cook")
-                        and not gold_run
-                        and (bag.get("log",0)<2 or bank_trip or now<self.cook_fire_until or any(
-                            fire.get("prefab")=="campfire" and fire.get("lit") is True
+                at_fire=any(fire.get("prefab")=="campfire" and fire.get("lit") is True
                             and isinstance(fire.get("distance"),(int,float)) and 0<=fire["distance"]<=5
-                            for fire in (o.get("refueling") or {}).get("targets") or ()))
+                            for fire in (o.get("refueling") or {}).get("targets") or ())
+                def valid_hunt(target):
+                    return (target and target["type"] not in restricted and not any(t.get("target")==target
+                            and t.get("status") in ("failed","expired","blocked") for t in all_tasks))
+
+                hunt_first=(ratio<=.45 and not at_fire and guard_needs_protein(row)
+                            and valid_hunt(hunt) and hunt["type"] in ("explore","move_to","attack","inventory"))
+                if (b.get("prefab")=="wathgrithr" and row.get("_independent_cook")
+                        and not gold_run and not hunt_first
+                        and (bag.get("log",0)<2 or bank_trip or now<self.cook_fire_until or at_fire)
                         and not danger(o) and not carried_snack and not control.get("messages")
                         and (not hunt or hunt["type"]=="explore" or bank_trip)
-                        and now>=getattr(self,"resupply_after",0)):
+                        and now>=self.resupply_after):
                     from team_capabilities.survival.buddy_ration20 import replenish_fire_kit
                     from team_capabilities.combat.buddy_hunts import guard_loot
                     loot=guard_loot(row,restricted)
@@ -962,8 +1017,7 @@ class Forager:
                                    cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
                         _validate_patch(patch,row)
                         return patch
-                if (hunt and hunt["type"] not in restricted and not any(t.get("target")==hunt
-                        and t.get("status") in {"failed","expired","blocked"} for t in all_tasks)):
+                if valid_hunt(hunt):
                     title={"give_buddy":"分享猎获","return_home":"带肉返营","attack":"单鸟狩猎",
                            "explore":"外出找猎场","move_to":"核实猎场","inventory":"拾取猎获"}[hunt["type"]]
                     if hunt["type"]=="attack":
@@ -1439,6 +1493,8 @@ class Forager:
         if (now<max(self.voice_until,self.dodge_until,self.gather_retry)
                 or self.hungry or self.alerts or row.get("review_reason") in DUE
                 or self.slot in getattr(client,"offers",{})):
+            return False
+        if row.get("_independent_cook") and _camp_before_bulk(row,self.slot,getattr(client,"camp",None)):
             return False
         if patch:
             t=patch["tasks"][0]
@@ -1971,7 +2027,8 @@ def survival_step(row,slot,restricted):
     choices=[]
     if night:
         if fire and fire["type"] in ("refuel","structure"):choices.append(("营地照明",fire))
-        if lamp and lamp.get("prefab")=="torch":choices.append(("个人照明",lamp))
+        if lamp and (lamp.get("prefab")=="torch" or lamp["type"] in ("return_home","move_to")):
+            choices.append(("个人照明",lamp))
     if not night and .15*b.get("hunger_max",1)<b.get("hunger",0)<=.55*b.get("hunger_max",1):
         from team_capabilities.camp.buddy_camp import menu
         dish=menu(o,[]).get("可做")
@@ -1995,10 +2052,8 @@ def survival_step(row,slot,restricted):
         choices.append(("肉食支援",food))
     if not urgent or night:
         choices.append(("营地照明",fire))
-    # A starving actor with no immediate meal can still pick up a nearby
-    # torch ingredient. Do not start a long search at the expense of food.
-    if not urgent or night or (lamp and not lamp.get("allow_search")):
-        choices.append(("个人照明",lamp))
+    # light_step already limits hungry searches to the last missing ingredient.
+    choices.append(("个人照明",lamp))
     if not urgent or night:choices.append(("肉食支援",food))
     for label,t in choices:
         if not t or t.get("type") in restricted:continue
@@ -2149,7 +2204,7 @@ def pond_gift(rows,src,target):
     return dist(a["buddy"].get("position"),b["buddy"].get("position"))<=3
 
 
-def plan_camp_and_pond(client,rows,now,restricted,busy,*,cfg=None):
+def plan_camp_and_pond(client,rows,now,restricted,busy,*,cfg=None,handoff_only=frozenset()):
     """One snapshot, one task per actor. Reserve both ends of a native give."""
     from team_capabilities.perception.buddy_household import ACTIVE
     from team_capabilities.expedition.buddy_ponds import rod_reserve_by_slot
@@ -2186,8 +2241,8 @@ def plan_camp_and_pond(client,rows,now,restricted,busy,*,cfg=None):
         limits=dict(restricted)
         if client.camp.enabled and "buddy2" in rows and on_duty(rows["buddy2"],"buddy2"):
             limits["buddy2"]=set(limits.get("buddy2",()))|{"pond_fish"}
-        held=set(occupied)|blocked
-        if client.ponds.water.active and "buddy2" not in blocked:
+        held=set(occupied)|blocked|handoff_only
+        if client.ponds.water.active and "buddy2" not in blocked|handoff_only:
             # A continuing water trip is reserved for this scheduler alone.
             held.discard("buddy2")
         try:
@@ -2231,7 +2286,7 @@ def plan_camp_and_pond(client,rows,now,restricted,busy,*,cfg=None):
         host_camp = ((cfg or {}).get("solo_wendy") or (cfg or {}).get("duo_wendy"))
         if isinstance(client.camp,CampDispatch):
             client.camp.solo_quarry=(client.quarries["buddy1"] if host_camp and getattr(client,"local_routines",False) else None)
-        client.camp.plan(rows,now,restricted,camp_busy,after_science=fishing,cfg=cfg)
+        client.camp.plan(rows,now,restricted,camp_busy,after_science=fishing,cfg=cfg,handoff_only=handoff_only)
     except (KeyError,ValueError,TypeError,AttributeError,ArithmeticError) as exc:
         client.camp=CampDispatch(getattr(client,"goal_journal",None))
         print("dispatch skipped","camp",type(exc).__name__,flush=True)

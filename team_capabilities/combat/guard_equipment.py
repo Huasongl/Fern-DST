@@ -166,37 +166,42 @@ def first_guard(row, slot, restricted):
         return
     if recipe.get("ready") and all(inv.get(p,0)>=n for p,n in needs.items()):
         return dict(type="inventory",prefab=name,recipe_id=name,count=1)
+    from team_capabilities.combat.buddy_hunts import RATIONS
     from team_capabilities.expedition.buddy_gold19 import mining_step, has_pick
+    low=b["hunger"]<=.5*(b.get("hunger_max") or 120)
+    hungry_without_meat=low and not any(inv.get(p) for p in RATIONS)
     # After a field meal the campfire may have used the last logs. A lit
     # day trip for spear gold only needs the pick and reliable lighting.
-    spear_gold=(row.get("_independent_cook") and name=="spear_wathgrithr"
-                and inv.get("goldnugget",0)<needs.get("goldnugget",0) and has_pick(o))
+    needs_gold=(row.get("_independent_cook") and name=="spear_wathgrithr"
+                and inv.get("goldnugget",0)<needs.get("goldnugget",0))
+    spear_gold=needs_gold and has_pick(o)
     prospect=(spear_gold and b["hunger"]>=40 and w["seconds_until_next_phase"]>=120
               and (hh.get("gold_sites") or (inv.get("log",0)>=2 and inv.get("cutgrass",0)>=3)
                    or all(inv.get(p,0)>=n for p,n in needs.items() if p!="goldnugget")))
     # Below the scouting threshold use confirmed ore only, rechecking
     # the food and daylight budget at every stop.
     finish=spear_gold and w["seconds_until_next_phase"]>=55
-    prepare_pick=(row.get("_independent_cook") and name=="spear_wathgrithr"
-                  and inv.get("goldnugget",0)<needs.get("goldnugget",0)
-                  and not has_pick(o) and b["hunger"]>=40)
-    if w["phase"]!="day" or name=="hambat" or (b["hunger"]<50 and not (finish or prepare_pick)):return
+    need_pick=needs_gold and not spear_gold
+    prepare_pick=need_pick and not hungry_without_meat and b["hunger"]>=40
+    craft_pick=need_pick and hungry_without_meat and ((o.get("recipes") or {}).get("pickaxe") or {}).get("ready")
+    if w["phase"]!="day" or name=="hambat":return
+    can_mine=b["hunger"]>=50 or finish or prepare_pick or craft_pick
+    if not (can_mine or hungry_without_meat):return
     if not needs or "collect" in restricted or "collect" not in caps:return
     from team_capabilities.camp.buddy_supply import expedition_risk
     if expedition_risk(o):return
     missing={p:needs[p] for p in ("goldnugget","rocks","flint","twigs") if needs.get(p,0)>inv.get(p,0)}
     loose=loose_supply(row,missing,10)
     if loose:return loose
-    if not missing or not light(o):return
-    low=b["hunger"]<=.5*b.get("hunger_max",150)
-    if low and not (spear_gold or prepare_pick):return
+    if not can_mine or not missing or not light(o):return
+    if low and not (spear_gold or prepare_pick or craft_pick):return
     allowed=(caps|{"inventory"})-set(restricted)
     # Reuse the science miner's pickaxe recipe, local vein check and terrain search.
     # Mine one drop at a time so newly acquired materials can unlock a recipe immediately.
     for product in ("goldnugget","rocks"):
         if product not in missing:continue
         if finish and not prospect and b["hunger"]<50 and product!="goldnugget":continue
-        spear_trip=bool((spear_gold or prepare_pick) and product=="goldnugget")
+        spear_trip=bool((spear_gold or prepare_pick or craft_pick) and product=="goldnugget")
         step=mining_step(row,slot,allowed,product,guard_trip=spear_trip,
                          min_food=16/(b.get("hunger_max") or 120) if spear_trip else .40 if low else .50)
         if step:
@@ -206,7 +211,8 @@ def first_guard(row, slot, restricted):
                     and (not low or prospect or finish and hh.get("gold_sites"))):
                 leg=gold_leg(row)
                 if leg:return leg
-            if low and target.get("allow_search") and not (prospect or prepare_pick):return
+            # Keep bounded approaches to mapped sites, never start a blind trek without food.
+            if low and target.get("allow_search") and (hungry_without_meat or not (prospect or prepare_pick)):return
             return target
     if low:return
     if ({"search","move"}<=allowed and w["seconds_until_next_phase"]>=65

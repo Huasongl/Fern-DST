@@ -24,7 +24,7 @@ def _can_work(row, slot, world):
             or w.get("season") not in SEASONS or (w.get("seconds_until_next_phase") or 0) < 45
             or _distance(b["position"], _home(row)) > 12
             or not _valid(b.get("hunger_max")) or b["hunger_max"] <= 0
-            or b.get("hunger", 0) < (.50 if early else .60) * (b.get("hunger_max") or 150)
+            or b.get("hunger", 0) < (.35 if early else .60) * b["hunger_max"]
             or (o.get("farm") or {}).get("hazardous_weed")
             or ((o.get("action") or {}).get("op") in ("withdraw", "deposit") and
                 (o.get("action") or {}).get("status") not in ("completed", "failed"))):

@@ -6,6 +6,7 @@ import math
 import re
 import unicodedata
 from common.places import HOME_ANCHOR_UNAVAILABLE, PLACE_TARGETS, target_progress
+from common.game_rules import RAW_CAPS
 from common.camp_work import CAMP_TARGETS, SAFE_MEALS, validate_target as validate_camp_target, target_error as camp_error
 from common.refueling import validate_target as validate_refuel, target_error as refuel_error, maintenance_state as fire_maintenance_state
 from common.placement import validate as validate_placement, progress as placement_progress
@@ -47,7 +48,7 @@ INVENTORY_TARGET_PREFABS = frozenset({
     "cutgrass", "twigs", "flint", "log", "rocks", "goldnugget", "nitre",
     "pinecone", "acorn", "twiggy_nut", "charcoal", "marble", "moonrocknugget", "livinglog",
     "ice", "redgem", "bluegem", "purplegem", "thulecite", "thulecite_pieces",
-    "petals", "berries", "berries_cooked", "berries_juicy", "berries_juicy_cooked",
+    "petals", "berries", "berries_cooked", "berries_juicy", "berries_juicy_cooked", *RAW_CAPS,
     "carrot", "carrot_cooked", "seeds", "seeds_cooked", "meat", "smallmeat",
     "cookedmeat", "cookedsmallmeat", "axe", "pickaxe", "torch", *SAFE_MEALS,
 })

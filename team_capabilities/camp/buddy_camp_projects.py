@@ -6,10 +6,10 @@ from team_capabilities.survival.buddy_evening import light, spectator
 from team_capabilities.survival.buddy_fire import hot, ready_pit
 from team_capabilities.camp.buddy_foundation import _distance, _placement_target, survival_goal
 from team_capabilities.expedition.buddy_gold19 import has_pick, mining_step, valid_tool
-from team_capabilities.combat.buddy_hunts import guard_short
+from team_capabilities.combat.buddy_hunts import RATIONS, guard_short
 from team_capabilities.camp.buddy_production_shift import (Shift, timber, opening_logs, opening_bill,
                                     batch_window, POT_MEAT, POT_FRUIT)
-from team_capabilities.perception.buddy_household import _counts, _qty, team_world, planning_sites, lost_site
+from team_capabilities.perception.buddy_household import _counts, _qty, inventory_room, team_world, planning_sites, lost_site
 from team_capabilities.camp.buddy_supply import hunger_ready
 from team_capabilities.camp.buddy_stockpile import supplies_chest
 from team_capabilities.camp.buddy_warehouse import BATCH, _construction, _stock
@@ -45,6 +45,11 @@ def _site(o, home, household=None):
             yield item
 
 
+def _visible_lab(sites):
+    return max((p for p in sites if p.get("prefab") in LABS and p.get("status")=="observed" and p.get("id")),
+               key=lambda p:p["prefab"]=="researchlab2",default={})
+
+
 def _projects(o, existing, jobs, *, expand_storage=False):
     field = o.get("farm") or {}
     for name in PROJECTS:
@@ -60,7 +65,7 @@ def _projects(o, existing, jobs, *, expand_storage=False):
             yield name, recipe
 
 
-def _budget(row, name, free):
+def _budget(row, name, free, slot=MANAGER):
     """Only a lit, fed builder can commit personal logs to the first hearth."""
     o = row["observation"]
     if (name != "firepit" or o["world"].get("phase") != "day" or not light(o)
@@ -68,7 +73,8 @@ def _budget(row, name, free):
         return free
     from team_capabilities.runtime.buddy_config import is_wendy_host
     members = row["household"]["members"]
-    slot = "buddy1" if set(members)=={"buddy1"} and is_wendy_host(row,"buddy1") else MANAGER
+    if set(members)=={"buddy1"} and is_wendy_host(row,"buddy1"):
+        slot = "buddy1"
     me = members[slot]
     stock = _counts(me.get("stock")) & _counts(o["buddy"].get("inventory"))
     budget = free.copy()
@@ -77,14 +83,14 @@ def _budget(row, name, free):
     return budget
 
 
-def _builder(row, home, lab, projects, free, existing):
+def _builder(row, home, lab, projects, free, existing, *, slot=MANAGER):
     o = row["observation"]
     w, b = o["world"], o["buddy"]
     pos = b["position"]
-    if (w.get("phase") not in ("day","dusk") or _distance(pos,home) > 8
+    if (w.get("phase") not in ("day","dusk") or _distance(pos,home) > (8 if slot==MANAGER else 10)
             or w.get("seconds_until_next_phase",0) < 15 and not light(o)):
         return
-    if not (o.get("places") or {}).get("home"):
+    if slot==MANAGER and not (o.get("places") or {}).get("home"):
         if lab.get("id") and lab.get("arrived") and _distance(pos,lab) <= 3:
             return dict(type="set_home",anchor_id=lab["id"])
         if lab.get("id") and _distance(pos,lab) <= 8 and light(o) and ratios(o).get("hunger",0) > .5:
@@ -93,7 +99,7 @@ def _builder(row, home, lab, projects, free, existing):
     tasks = (row.get("current_task_board") or {}).get("tasks") or ()
     recipes = o.get("recipes") or {}
     for name, recipe in projects:
-        budget = _budget(row,name,free)
+        budget = _budget(row,name,free,slot)
         if (name=="firepit" and row.get("_independent_cook") and w.get("day",0)>=4
                 and w.get("phase")=="day" and w.get("season")=="autumn" and not recipe.get("buffered")
                 and any(p=="cookpot" and not rec.get("buffered") for p,rec in projects)):
@@ -109,7 +115,7 @@ def _builder(row, home, lab, projects, free, existing):
         needs_tech = recipe.get("reason") == "technology_or_unlock_required" or any(
             parts[p] and (recipes.get(p) or {}).get("reason") == "technology_or_unlock_required" for p in PREP)
         if needs_tech:
-            if (not lab.get("arrived") and _distance(home,lab)<=8
+            if (lab.get("id") and not lab.get("arrived") and _distance(home,lab)<=(8 if slot==MANAGER else 14)
                     and "visit_building" in o.get("capabilities",()) and ratios(o).get("hunger",0)>.5):
                 return dict(type="visit_building",building_id=lab["id"])
             continue
@@ -158,6 +164,26 @@ def _shortage(projects, recipes, free):
     return raw
 
 
+def _backup_receiver(rows, candidates, projects, recipes, pooled, loads, home):
+    for name,recipe in projects:
+        if materials(recipe,recipes,pooled) or any(not materials(recipe,recipes,loads[k]) for k in candidates):
+            continue
+        bill = _shortage([(name,recipe)],recipes,{})
+        choices = {}
+        for k in candidates:
+            actor = rows[k]["observation"]["buddy"]
+            if _distance(actor["position"],home)>8:
+                continue
+            gap = _shortage([(name,recipe)],recipes,loads[k])
+            if any(inventory_room(actor,p) and any(s!=k and stock[p] for s,stock in loads.items())
+                   for p in gap):
+                choices[k] = (sum((loads[k] & bill).values()),gap)
+        if choices:
+            slot = max(choices,key=lambda k:choices[k][0])
+            return slot,choices[slot][1]
+    return None,None
+
+
 def _nearby(row, product):
     from team_capabilities.perception.safety import safe_pick
     o = row["observation"]
@@ -187,13 +213,13 @@ def _burnt_tree(row, denied):
         return
     for item in o.get("work_targets") or ():
         if (item.get("guid") and item.get("work")=="CHOP" and item.get("prefab")
-                and "charcoal" in (item.get("products") or ()) and 0<=item.get("distance",99)<=12
+                and "charcoal" in (item.get("products") or ()) and 0<=item.get("distance",99)<=15
                 and item["guid"] not in (o.get("_team_claimed_guids") or ())):
             return dict(type="inventory",prefab="charcoal",count=_counts(o["buddy"].get("inventory"))["charcoal"]+1,
                         source_prefabs=[item["prefab"]],allow_search=False)
 
 
-def _mining(row, slot, denied, need, active, *, pit_first=False, local_only=False):
+def _mining(row, slot, denied, need, active, *, pit_first=False, local_only=False, rock_batch=6):
     """Pick visible work before a distant vein. Unseen ore searches are small batches."""
     o = row["observation"]
     hh = row["household"]
@@ -208,7 +234,7 @@ def _mining(row, slot, denied, need, active, *, pit_first=False, local_only=Fals
     for p in ("goldnugget","rocks"):
         if not need[p] or p in active or p in claimed:
             continue
-        step = mining_step(row,slot,caps,p,min(need[p],2 if p=="goldnugget" else 6))
+        step = mining_step(row,slot,caps,p,min(need[p],2 if p=="goldnugget" else rock_batch))
         if step:
             rank,task = step
             if local_only and rank not in (0,2):
@@ -243,7 +269,7 @@ def _mining(row, slot, denied, need, active, *, pit_first=False, local_only=Fals
         return min(options,key=lambda v:v[0])[1]
 
 
-def kitchen_stone(row, denied, shift):
+def kitchen_stone(row, denied, shift, rows=None):
     """A separate stone run for the first kitchen while the burner works."""
     from collections import Counter
     from team_capabilities.camp.buddy_production_shift import kitchen_gap
@@ -251,15 +277,23 @@ def kitchen_stone(row, denied, shift):
     w = o["world"]
     if (not row.get("_independent_cook") or w.get("day",0)<4 or w.get("phase")!="day"
             or not _enabled(row) or not _idle(row,"buddy1",w.get("world_id"),allow_safe_work=True)
-            or _shift(row)!="travel" or not has_pick(o) or shift.skip("buddy1",row,"rocks")
-            or any(j.get("prefab") in ("rocks","goldnugget","cookpot") and j.get("status")!="blocked"
-                   for m in hh.get("members",{}).values() for j in m.get("jobs") or ())):
+            or _shift(row)!="travel" or not has_pick(o) or shift.skip("buddy1",row,"rocks")):
         return
-    gap=kitchen_gap(row)
+    gap=kitchen_gap(row, rows=rows)
     missing=gap.get("锅和石火坑合计还缺原石",0)
     if not missing or "cookpot" not in gap["待建"]:
         return
-    task=_mining(row,"buddy1",denied,Counter(rocks=missing),set(),pit_first=True)
+    # Leave Wendy free for the urgent guard hunt before forage dispatch runs.
+    if (not gap["首锅还缺原石"] and row.get("_guard_short")
+            and not any((o["buddy"].get("inventory") or {}).get(p) for p in RATIONS)):
+        return
+    active = {j.get("prefab") for m in hh.get("members", {}).values()
+              for j in m.get("jobs") or () if j.get("status") != "blocked"}
+    # Yield to gold mining only when the remaining rocks are all for the firepit.
+    if active & {"rocks", "cookpot"} or ("goldnugget" in active and not gap["首锅还缺原石"]):
+        return
+    task=_mining(row,"buddy1",denied,Counter(rocks=missing),set(),pit_first=True,
+                 rock_batch=8 if "firepit" in gap["待建"] else 6)
     if _allowed(row,task,denied):
         return task
 
@@ -274,9 +308,11 @@ def _shift(row):
     """Near-only workers need >50% effective hunger; exploration needs >=60% (including carried rations)."""
     o = row["observation"]
     b,w = o["buddy"],o["world"]
-    if (w.get("phase") not in ("day","dusk") or w.get("seconds_until_next_phase",0)<60
+    # Local building and handoffs beside the fire do not clear a gathering trip.
+    if ((o.get("perception") or {}).get("hazards")
+            or w.get("phase") not in ("day","dusk") or w.get("seconds_until_next_phase",0)<60
             or not light(o) or row.get("review_reason") in ("return_at_risk","return_deadline_missed")
-            or max(len(b.get("inventory") or {}),len(b.get("items") or ())) >= 12):
+            or not inventory_room(b)):
         return
     if w["phase"]=="day" and hunger_ready(o, 0.60, min_raw=0.35, row=row):
         return "travel"
@@ -307,7 +343,8 @@ def _witness(rows, world):
                 and o.get("bound") and r.get("ready") and not r.get("paused")
                 and _enabled(r) and spectator(r) and survival_goal(r)
                 and not (o.get("buddy") or {}).get("dead") and o.get("recipes")
-                and any(p.get("prefab") in LABS for p in _site(o,home,r.get("household")))):
+                and (any(p.get("prefab") in LABS for p in _site(o,home,r.get("household")))
+                     or r.get("_independent_cook") and {"cookpot","firepit"}.intersection(o["recipes"]))):
             return k
 
 
@@ -400,10 +437,7 @@ class CampProjects:
             return {}
         sites = list(_site(o,home,hh))
         labs = [p for p in sites if p.get("prefab") in LABS]
-        if not labs:
-            return self._first_trip(rows,now,restrictions,busy,world,home,hh)
-        visible = source == MANAGER and max((p for p in labs if p.get("status") == "observed" and p.get("id")),
-                                            key=lambda p:p.get("prefab")=="researchlab2",default=None)
+        visible = source == MANAGER and _visible_lab(labs)
         existing = {p.get("prefab") for p in sites}
         # A receipt can precede the next structure scan. Do not place a second copy.
         for task in (row.get("current_task_board") or {}).get("tasks") or ():
@@ -429,10 +463,15 @@ class CampProjects:
             projects.sort(key=lambda pair:pair[0]!="cookpot")
         elif urgent_bed:
             projects.sort(key=lambda pair:REST_FIRST.index(pair[0]))
+        priority = [(name,rec) for name,rec in projects if name in ("cookpot","firepit")
+                    and row.get("_independent_cook")]
+        if not labs and not priority:
+            return self._first_trip(rows,now,restrictions,busy,world,home,hh)
         b = o["buddy"]
         free = (_counts(me.get("stock")) & _counts(b.get("inventory"))) - _counts(me.get("reserved")) - _counts(me.get("keep"))
         free = project_stock(row,free)
-        self.protected.update(_shortage(projects,o.get("recipes") or {},{}))
+        if labs:
+            self.protected.update(_shortage(projects,o.get("recipes") or {},{}))
         reserve = row.get("_reserve_rod_silk")
         if reserve:
             self.protected.update(("silk","twigs") if reserve is True else reserve)
@@ -466,8 +505,8 @@ class CampProjects:
         if any(not isinstance(x,dict) or not x.get("sender") or not x.get("recipient") for x in transfers):
             return {}
         busy = set(busy) | {x[p] for x in transfers for p in ("sender","recipient")}
-        if (visible and MANAGER not in busy
-                and not any(j.get("kind") in ("structure","set_home","refuel") for j in jobs)
+        build_clear = not any(j.get("kind") in ("structure","set_home","refuel") for j in jobs)
+        if (visible and MANAGER not in busy and build_clear
                 and _idle(row,MANAGER,world,onsite=True)):
             offer(MANAGER,_builder(row,home,visible,projects,free,existing))
         if not projects:
@@ -479,20 +518,20 @@ class CampProjects:
         if (chest and "storage" in o.get("capabilities",()) and local_target(row,dict(type="withdraw",container_guid=chest["guid"]))
                 and not any(j.get("kind") in ("deposit","withdraw") for j in jobs)):
             bank = _stock(chest)
-            if (MANAGER not in result and _idle(row,MANAGER,world) and o["world"].get("phase")=="day"
-                    and max(len(b.get("inventory") or {}),len(b.get("items") or ()))<12):
+            if MANAGER not in result and _idle(row,MANAGER,world,camp_work=True) and o["world"].get("phase")=="day":
                 for name,recipe in projects:
                     required = materials(recipe,o["recipes"],_budget(row,name,free))
                     if not required or (required-bank):
                         continue
-                    p = next(iter(required))
+                    p = next((item for item in required if inventory_room(b,item)),None)
+                    if not p:
+                        continue
                     if offer(MANAGER,dict(type="withdraw",prefab=p,count=min(BATCH,required[p]),container_guid=chest["guid"])):
                         break
             team_stock.update(bank)
         # An occupied or hungry builder cannot receive, but does not block safe gathering.
         receive = (visible and MANAGER not in busy and MANAGER not in result
-                   and _idle(row,MANAGER,world) and _distance(home,b.get("position")) <= 8
-                   and max(len(b.get("inventory") or {}),len(b.get("items") or ())) < 12)
+                   and _idle(row,MANAGER,world,camp_work=True) and _distance(home,b.get("position")) <= 8)
         # Count the independently available loads first. A 9 + 3 split is
         # enough for a pit even if neither courier can pay the combined bill.
         loads = {}
@@ -500,7 +539,8 @@ class CampProjects:
         guard_hungry = guard_short(rows.get("buddy4") or {})
         for k in WORKERS:
             r = rows.get(k)
-            if (not r or k in busy or not _enabled(r) or k not in members or not _idle(r,k,world,allow_safe_work=True)
+            if (not r or k in busy or not _enabled(r) or k not in members
+                    or not _idle(r,k,world,allow_safe_work=True,camp_work=True)
                     or (_home(r) and _distance(_home(r),home)>8)):
                 continue
             obs = r["observation"]
@@ -515,6 +555,28 @@ class CampProjects:
                                 - _counts(members[k].get("reserved")) - _counts(members[k].get("keep")))
             loads[k] = project_stock(r,_counts(actor.get("inventory")) & member_stock)
             pooled.update(loads[k])
+        receiver_slot = MANAGER if receive else None
+        backup_gap = None
+        if priority and build_clear and MANAGER not in result:
+            candidates = [k for k in ("buddy1","buddy3") if k in loads and k not in result
+                          and _idle(rows[k],k,world,camp_work=True)]
+            for k in candidates:
+                # Read readiness, unlocks and native building IDs from the worker's own scan.
+                obs = rows[k]["observation"]
+                own = dict(_projects(obs,existing,active))
+                tasks = [(name,own[name]) for name,_ in priority if name in own]
+                if not tasks:
+                    continue
+                lab = _visible_lab(_site(obs,home))
+                if offer(k,_builder(rows[k],home,lab,tasks,loads[k],existing,slot=k)):
+                    receiver_slot = None
+                    break
+            else:
+                if not receive:
+                    receiver_slot,backup_gap = _backup_receiver(rows,candidates,priority,o["recipes"],pooled,loads,home)
+        if not labs and not backup_gap:
+            # An unlocked worker can build without a lab. Otherwise keep the opening science trip.
+            return result or self._first_trip(rows,now,restrictions,busy,world,home,hh)
         pit = next((rec for name,rec in projects if name=="firepit"),None)
         pit_gap = materials(pit,o["recipes"],team_stock) if pit else {}
         pit_missing = materials(pit,o["recipes"],pooled) if pit else {}
@@ -544,12 +606,16 @@ class CampProjects:
                 break
         if courier:
             loads = {courier:loads[courier],**loads}
+        recipient = rows[receiver_slot]["observation"]["buddy"] if receiver_slot else None
         workers = {}
         for k,stock in loads.items():
+            if k==receiver_slot or k in result:
+                team_stock.update(stock)
+                continue
             r = rows[k]
             obs = r["observation"]
             w, actor = obs["world"], obs["buddy"]
-            need = _shortage(projects,o["recipes"],team_stock)
+            need = backup_gap or _shortage(projects,o["recipes"],team_stock)
             # A small load that completes a project should not wait for a full
             # ten-rock stack just because another building also needs stone.
             completes = set()
@@ -567,15 +633,17 @@ class CampProjects:
                 if distance > 8 and (full or p in completes or n >= min(need[p],BATCH)
                                      or k==courier and p in contribution or w.get("phase") == "dusk"):
                     task = _return(r,home,restrictions.get(k,()))
-                elif distance <= 8 and receive:
-                    if _distance(actor["position"],b["position"]) <= 3:
-                        task = dict(type="give_buddy",target_buddy_id=MANAGER,prefab=p,count=n)
+                elif distance <= 8 and recipient and inventory_room(recipient,p):
+                    pos = recipient["position"]
+                    if _distance(actor["position"],pos) <= 3:
+                        task = dict(type="give_buddy",target_buddy_id=receiver_slot,prefab=p,count=n)
                     elif "move" in obs.get("capabilities",()):
-                        task = dict(type="move_to",x=b["position"]["x"],z=b["position"]["z"],arrival_radius=2)
+                        task = dict(type="move_to",x=pos["x"],z=pos["z"],arrival_radius=2)
                 if offer(k,task):
                     active.add(p)
                     if task["type"] == "give_buddy":
                         receive = False
+                        recipient = None
                     break
             if (k != "buddy4" and k not in result and _shift(r)
                     and not (k=="buddy1" and guard_hungry)):

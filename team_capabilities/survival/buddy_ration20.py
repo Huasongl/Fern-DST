@@ -1,10 +1,10 @@
 """One observed food action per actor. Never allocate a player's food."""
 from team_capabilities.survival.buddy_evening import light, spectator
 from team_capabilities.camp.buddy_foundation import survival_goal
-from team_capabilities.perception.buddy_household import _counts, _valid
+from team_capabilities.perception.buddy_household import _counts, _valid, inventory_room
 from team_capabilities.combat.buddy_hunts import COOKED, MEAT, RATIONS, dist
 from team_capabilities.survival.buddy_sanity_health import _is_food_stale_or_spoiled
-from team_capabilities.camp.buddy_supply import expedition_risk
+from team_capabilities.camp.buddy_supply import camp_work_risk, expedition_risk
 
 
 def _plants(o):
@@ -19,11 +19,17 @@ def keep_meat(row):
     b=o.get("buddy") or {}
     h=row.get("household") or {}
     guard=(h.get("members") or {}).get("buddy4") or {}
-    return bool(guard.get("verified") and not any((guard.get("stock") or {}).get(p) for p in RATIONS)
-                and h.get("world_id") and h["world_id"]==(o.get("world") or {}).get("world_id")
-                and b.get("prefab")!="wathgrithr" and not b.get("dead") and not row.get("is_self")
-                and not o.get("is_self") and b.get("hunger_max")
-                and (b.get("hunger",0)>.35*b["hunger_max"] or _plants(o)))
+    if (not guard.get("verified") or guard.get("dead") or not h.get("world_id")
+            or h["world_id"]!=(o.get("world") or {}).get("world_id")
+            or b.get("prefab")=="wathgrithr" or b.get("dead") or row.get("is_self")
+            or o.get("is_self") or not b.get("hunger_max")):
+        return False
+    stock=_counts(guard.get("stock"))
+    portions=sum(stock[p] for p in RATIONS)
+    if not portions:
+        return bool(b.get("hunger",0)>.35*b["hunger_max"] or _plants(o))
+    # A single raw handoff still leaves the guard without a second meal.
+    return portions<2 and b.get("hunger",0)>.55*b["hunger_max"] and not any(stock[p] for p in COOKED)
 
 
 def _idle(row,slot,world,*,lit_camp=False):
@@ -38,7 +44,7 @@ def _idle(row,slot,world,*,lit_camp=False):
             and not row.get("active_task_id") and not (row.get("interaction") or {}).get("instruction")
             and row.get("review_reason") not in ("return_at_risk","return_deadline_missed")
             and survival_goal(row) and spectator(row) and o.get("bound") and not b.get("dead")
-            and not b.get("freezing") and not b.get("overheating") and not expedition_risk(o)
+            and not b.get("freezing") and not camp_work_risk(row)
             and (o.get("action") or {}).get("status")!="running"
             and _valid(b.get("hunger")) and _valid(b.get("hunger_max")) and b["hunger_max"]>0
             and (w.get("phase")=="day" or w.get("phase")=="dusk" and light(o) or lit_here(o) or lit_camp)
@@ -117,6 +123,8 @@ def replenish_fire_kit(row, restricted):
     member=((row.get("household") or {}).get("members") or {}).get("buddy4") or {}
     rec=(o.get("recipes") or {}).get("campfire") or {}
     if (b.get("prefab")!="wathgrithr" or not member.get("verified") or o.get("is_self")
+            or not _valid(b.get("hunger")) or not _valid(b.get("hunger_max"))
+            or b["hunger"] <= .50*b["hunger_max"]
             or w.get("phase") not in ("day","dusk") or not light(o) or expedition_risk(o)
             or (w.get("seconds_until_next_phase") or 0)<65
             or not (rec.get("supported") and rec.get("placement") and rec.get("ingredients"))
@@ -241,14 +249,14 @@ def ration(rows):
         if meat and slot!="buddy4":
             d=dist(b.get("position"),g.get("position"))
             if ("buddy4" in ready and d<=3 and "give_buddy" in o.get("capabilities",())
-                    and max(len(g.get("inventory") or {}),len(g.get("items") or []))<12
+                    and inventory_room(g,meat)
                     and g["hunger"]<.85*g["hunger_max"] and ratio>.50):
                 offers.append((meat in MEAT,d,slot,meat))
         if (w.get("phase") in ("day","dusk") and (w.get("seconds_until_next_phase") or 0)>20
-                and not bag["goldnugget"] and max(len(bag),len(b.get("items") or []))<12
+                and not bag["goldnugget"]
                 and sum(bag[p] for p in choices)<2):
             radius=4 if meat or ratio<=.50 and slot!="buddy4" else 12 if w["phase"]=="day" else 6
-            take=loose_supply(row,dict.fromkeys(choices,2),radius=radius)
+            take=loose_supply(row,{p:2 for p in choices if inventory_room(b,p)},radius=radius)
             if take:
                 item=min((i for i in o["nearby"] if i.get("product")==take["prefab"]),key=lambda i:i["distance"])
                 if (item.get("can_take") is not False and not _is_food_stale_or_spoiled(item)

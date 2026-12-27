@@ -179,20 +179,21 @@ class PlanningClient:
             if row and row["intent_version"] == members[identity]["intent_version"]:
                 marker = self.marker(row)
                 requested = self.request_markers[identity]
-                # Review an idle state the model has not seen. Once a
-                # review leaves the same idle reason, wait for a change.
+                # Review an idle state the model has not seen.
                 if identity in boards and marker[2] in {
                     "all_tasks_completed", "only_scheduled_tasks", "no_actionable_tasks",
                     "search_or_prerequisite_blocked",
                 } and requested[2] != marker[2]:
                     marker = requested
                 self.handled[identity] = marker
-                # A small board can finish before the first post-submit read.
-                # Do not suppress it forever because the same idle reason recurred.
-                if (identity in boards and row["interaction"].get("mode")=="autonomous"
-                        and marker[2] in {"all_tasks_completed","no_actionable_tasks"}
+                # A board can finish or block again before the first post-submit read.
+                # Retry even if the handled marker never changes.
+                if (identity in boards and row["interaction"].get("mode") == "autonomous"
                         and not row.get("active_task_id")):
-                    self.blocked_until[identity]=time.monotonic()+8
+                    if marker[2] in {"all_tasks_completed", "no_actionable_tasks"}:
+                        self.blocked_until[identity] = time.monotonic() + 8
+                    elif marker[2] == "search_or_prerequisite_blocked":
+                        self.blocked_until[identity] = time.monotonic() + 15
         return
 
     async def _dispatch_opening(self, members):

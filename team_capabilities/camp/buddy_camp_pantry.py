@@ -2,7 +2,7 @@
 from collections import Counter
 
 from team_capabilities.survival.buddy_evening import light
-from team_capabilities.perception.buddy_household import _counts, _edible, _qty, _valid, team_world
+from team_capabilities.perception.buddy_household import _counts, _edible, _qty, _valid, inventory_room, team_world
 from team_capabilities.food.buddy_kitchen import meal_plan
 from team_capabilities.combat.buddy_hunts import COOKED, MEAT, RATIONS, dist, point
 from team_capabilities.survival.buddy_ration20 import _idle, _roasting_step
@@ -10,11 +10,14 @@ from team_capabilities.survival.buddy_sanity_health import _is_food_stale_or_spo
 from team_capabilities.camp.buddy_stockpile import supplies_chest
 
 PLANTS = ("vegstinger", "dragonpie", "trailmix", "berries_juicy_cooked", "berries_juicy", "berries_cooked",
-          "berries", "carrot_cooked", "carrot")
+          "berries", "carrot_cooked", "carrot", "potato", "potato_cooked", "tomato", "tomato_cooked",
+          "corn", "corn_cooked", "pumpkin", "pumpkin_cooked")
 # Ingredients are storage-only. Never add monster meat to a ready-to-eat diet.
-INGREDIENTS = ("tallbirdegg", "monstermeat", "bird_egg", "honey", "ice")
+INGREDIENTS = ("tallbirdegg", "monstermeat", "bird_egg", "honey", "ice", "red_cap", "green_cap", "blue_cap")
 PANTRY_FOODS = frozenset(RATIONS + PLANTS + INGREDIENTS)
 CAMP_RADIUS = 7
+CAMP_FIRE_HANDOFF_RADIUS = CAMP_RADIUS + 3
+MEAL_STEP_LIMIT = CAMP_RADIUS + 1
 GUARD = "buddy4"
 KEEPER = "buddy2"
 
@@ -23,15 +26,20 @@ def _home(row):
     return (row["observation"].get("places") or {}).get("home") or row.get("camp_portal")
 
 
-def lit_camp_fire(row):
+def lit_camp_fire(row, *, campfire_guid=None):
     """A short, currently lit approach to the fire, not permission to travel."""
     o=row.get("observation") or {}
     b=o.get("buddy") or {}
     home=(o.get("places") or {}).get("home") or row.get("camp_portal")
-    if (not row.get("_independent_cook") or b.get("in_light") is not True or not point(home)
-            or dist(b.get("position"),home)>CAMP_RADIUS):
+    # Older servers omit LightWatcher. The matched, nearby lit fire below is
+    # sufficient evidence even at night, unless the watcher reports darkness.
+    if (not row.get("_independent_cook") or b.get("in_light") is False or not point(home)
+            or dist(b.get("position"),home)>CAMP_FIRE_HANDOFF_RADIUS):
         return
     for site in (o.get("places") or {}).get("buildings") or ():
+        if campfire_guid is not None and (site.get("prefab") != "campfire"
+                                          or site.get("id") != f"building:{campfire_guid}"):
+            continue
         if (not site.get("id") or site.get("status")!="observed" or not point(site)
                 or site.get("prefab") not in ("campfire","firepit") or dist(site,home)>CAMP_RADIUS):
             continue
@@ -111,11 +119,17 @@ def _rescue_portion(row, slot, bag):
 
 
 def _lit_meal_step(receiver, donor, distance):
-    """At dusk or night stay inside camp, a single short step under personal light."""
+    """Keep both ends of a dusk or night handoff inside the lit camp."""
     from team_capabilities.execution.buddy_forage import lit_here
-    return (distance<=5.5 and _ratio(receiver)<=.20
-            and all(r["observation"]["world"].get("phase") in ("dusk","night")
-                    and lit_here(r["observation"]) for r in (receiver,donor)))
+    if distance>MEAL_STEP_LIMIT or _ratio(receiver)>.20:
+        return False
+    for row in (receiver,donor):
+        o=row["observation"]
+        phase=o["world"].get("phase")
+        if (phase not in ("dusk","night") or dist(o["buddy"].get("position"),_home(receiver))>CAMP_FIRE_HANDOFF_RADIUS
+                or not (phase=="dusk" and light(o) or lit_here(o) or lit_camp_fire(row))):
+            return False
+    return True
 
 
 def _guard_portion(row, slot, bag):
@@ -168,9 +182,7 @@ def _box(row, slot):
 
 
 def _room(row, p):
-    b = row["observation"]["buddy"]
-    bag = b.get("inventory") or {}
-    return bool(bag.get(p)) or max(len(bag), len(b.get("items") or ())) < 12
+    return inventory_room(row["observation"]["buddy"],p)
 
 
 def allowed_transfer(target, row, slot=None):
@@ -297,7 +309,7 @@ class CampPantry:
         self._camp_load = {}
         self._meal_step = None
 
-    def orders(self, rows, now, restrictions, busy=(), *, deferred_gifts=None):
+    def orders(self, rows, now, restrictions, busy=(), *, deferred_gifts=None, handoff_only=()):
         world = team_world(r.get("observation") or {} for r in rows.values())
         if not world:
             self._last = None
@@ -313,10 +325,12 @@ class CampPantry:
         at = {s for s,r in peers.items() if dist(r["observation"]["buddy"]["position"],home) <= CAMP_RADIUS}
         offers = {}
 
-        def issue(s, t):
+        def issue(s, t, *, approach=False, ingredient=False):
             if s not in ready or s in offers or not t:
                 return False
             k = t["type"]
+            if s in handoff_only and not (approach or k=="give_buddy" and t["target_buddy_id"]==GUARD):
+                return False
             cap = {"move_to":"move", "return_home":"home", "deposit":"storage", "withdraw":"storage", "inventory":"collect"}.get(k,k)
             blocked = restrictions.get(s, ())
             if cap not in ready[s]["observation"].get("capabilities", ()) or k in blocked or cap in blocked:
@@ -324,7 +338,7 @@ class CampPantry:
             if any(j.get("target")==t and j.get("status") in ("failed","expired")
                    for j in (ready[s].get("current_task_board") or {}).get("tasks") or ()):
                 return False
-            if k == "give_buddy" and deferred_gifts is not None:
+            if k == "give_buddy" and deferred_gifts is not None and not ingredient:
                 # A suggestion, not an assignment. Continue looking for food
                 # on the ground, kitchen work and storage for both actors.
                 deferred_gifts.setdefault(s, t)
@@ -383,7 +397,8 @@ class CampPantry:
 
         # A marked bin may be full, busy or hold only materials. Never wait on it
         # if a verified camp mate can make a native handoff right here.
-        meal_step = None
+        step_donor = None
+        meal_donor = None
         for dst in urgency:
             local_guard = dst == GUARD and ready[dst].get("_independent_cook")
             if (dst not in at and not local_guard) or dst in offers or _ratio(ready[dst]) > (.50 if dst == GUARD else .20):
@@ -396,42 +411,50 @@ class CampPantry:
                     or "eat" in restrictions.get(dst,()) or any(bags[dst][p] for p in _diet(receiver))):
                 continue
             pos = receiver["observation"]["buddy"]["position"]
+            day = receiver["observation"]["world"].get("phase") == "day"
             candidates = []
             sources = ready.keys() if local_guard else at & ready.keys()
             for src in sorted(sources - offers.keys() - {dst}):
                 donor = ready[src]
                 if early and src in boxes and dst in boxes and boxes[src]["guid"]==boxes[dst]["guid"]:
                     continue  # Preserve normal shared-bin deposits before emergency levels.
-                d = dist(pos,donor["observation"]["buddy"]["position"])
+                donor_pos = donor["observation"]["buddy"]["position"]
+                d = dist(pos,donor_pos)
                 if ("give_buddy" not in donor["observation"].get("capabilities",())
                         or "give_buddy" in restrictions.get(src,())):
                     continue
-                close = local_guard and not early and dst in at and src in at and d <= CAMP_RADIUS
-                if local_guard and d > 3 and not close:
+                in_camp = local_guard and dst in at and src in at
+                early_step = early and in_camp and d <= CAMP_RADIUS and day
+                close = in_camp and not early and (d <= CAMP_RADIUS or _lit_meal_step(receiver,donor,d))
+                # A fire near the portal boundary can light a donor just outside camp.
+                if local_guard and not early and dst in at and src not in at:
+                    close = (dist(donor_pos,home) <= CAMP_FIRE_HANDOFF_RADIUS and d <= MEAL_STEP_LIMIT
+                             and (day or _lit_meal_step(receiver,donor,d)))
+                if local_guard and d > 3 and not (close or early_step):
                     continue
                 free = (_guard_portion if early or local_guard else _rescue_portion)(donor,src,bags[src])
-                if (close and _ratio(donor)>.50 and sum(bags[src][p] for p in RATIONS)>=2
-                        and not free and _fraction(donor["observation"]["buddy"],"health")>.45):
-                    # A travel reserve can cover one urgent bite here. The other stays with its owner.
-                    free = Counter({p:bags[src][p] for p in RATIONS if bags[src][p]})
+                if close and not free and _ratio(donor)>.50:
+                    buddy = donor["observation"]["buddy"]
+                    # Only a donor who can eat plants may give up the last travel ration.
+                    minimum = 2 if buddy.get("prefab") == "wathgrithr" else 1
+                    if _fraction(buddy,"health")>.45 and sum(bags[src][p] for p in RATIONS)>=minimum:
+                        free = Counter({p:bags[src][p] for p in RATIONS if bags[src][p]})
                 if close and .35 < _ratio(donor) <= .50:
                     free = _rescue_portion(donor,src,bags[src])
                 for rank,p in enumerate(_diet(receiver)):
                     if free[p] and _room(receiver,p):
-                        candidates.append((d>3,rank,d,src,p))
-            for meet,_,d,src,p in sorted(candidates):
+                        candidates.append((d>3,rank,d,src,p,close))
+            for meet,_,d,src,p,close in sorted(candidates):
                 if meet:
                     if receiver.get("_independent_cook"):
                         from team_capabilities.planning.food_handoff import busy_for_sharing
-                        if (local_guard and not meal_step and not busy_for_sharing(receiver)
+                        lit_step = _lit_meal_step(receiver,ready[src],d)
+                        if (local_guard and not step_donor and not busy_for_sharing(receiver)
                                 and not busy_for_sharing(ready[src])
-                                and all(not r.get("_meal_ids") or (not early and d<=5 and r.get("_blocked_meal_step"))
+                                and all(not r.get("_meal_ids") or (not early and (d<=5 or lit_step) and r.get("_blocked_meal_step"))
                                         for r in (receiver,ready[src]))
-                                and (receiver["observation"]["world"].get("phase") == "day"
-                                     or _lit_meal_step(receiver,ready[src],d))):
-                            dest = ready[src]["observation"]["buddy"]["position"]
-                            d = dist(dest,pos)
-                            meal_step = {k:round(dest[k]+1.25*(pos[k]-dest[k])/d,2) for k in ("x","z")}
+                                and (day or lit_step)):
+                            step_donor = src
                         continue
                     if dst in boxes and any(stock[item] for item in _diet(receiver)):
                         break
@@ -448,6 +471,9 @@ class CampPantry:
                 if issue(src,dict(type="give_buddy",target_buddy_id=dst,prefab=p,count=1)):
                     # Don't double-book either participant for cooking or storage.
                     return offers
+                if (close and src not in at and not meal_donor and deferred_gifts
+                        and deferred_gifts.get(src,{}).get("target_buddy_id") == GUARD):
+                    meal_donor = src
 
         # A safe meat drop in reach takes precedence over walking back hungry.
         if GUARD in ready and GUARD not in offers and _due(ready[GUARD]):
@@ -463,12 +489,14 @@ class CampPantry:
                             and _room(r,take["prefab"]) and not _is_food_stale_or_spoiled(item)):
                         issue(GUARD,dict(take,pickup_guid=item["guid"]))
 
-        # One short in-camp step for the hungry diner, never send or wait for the donor.
-        # Recheck both positions and stocks before a later handoff. Nearby loot wins.
-        if (meal_step and not deferred_gifts and GUARD not in offers
-                and not (self._meal_step and self._meal_step[0]==world and 0<=now-self._meal_step[1]<30)
-                and issue(GUARD,dict(type="move_to",arrival_radius=1.5,**meal_step))):
-            self._meal_step = world,now
+        # Aim at the donor and stop within GIVE range. Recheck both actors next scan.
+        if (step_donor and not deferred_gifts and GUARD not in offers
+                and not (self._meal_step and self._meal_step[0]==world and 0<=now-self._meal_step[1]<30)):
+            dest = ready[step_donor]["observation"]["buddy"]["position"]
+            step = dict(type="move_to", x=dest["x"], z=dest["z"], arrival_radius=2.5)
+            if issue(GUARD,step,approach=True):
+                meal_donor = step_donor
+                self._meal_step = world,now
 
         # Serialize all chest moves. A material transfer must also be allowed to settle.
         moving = any((r.get("observation",{}).get("action") or {}).get("op") in ("deposit","withdraw")
@@ -527,28 +555,42 @@ class CampPantry:
         # Do not send the ingredients of the next verified meal back into the
         # box. Withdraw one observed shortage at a time and re-evaluate on receipt.
         plan = None
-        if KEEPER in at and KEEPER in ready and KEEPER not in offers:
-            cook = ready[KEEPER]
-            denied = restrictions.get(KEEPER, ())
-            bank = stock if KEEPER in boxes and not {"storage","withdraw"}.intersection(denied) else None
-            plan = meal_plan(cook,denied,bank)
-            if not plan and not boxes:
-                # No tagged supplies bin. Take surplus only at native give
-                # distance and only when this donor covers the full shortage.
-                for s in sorted((at & ready.keys()) - {KEEPER}):
-                    if s in offers or s in receiving or s == GUARD:
-                        continue
-                    if dist(ready[s]["observation"]["buddy"]["position"],
-                            cook["observation"]["buddy"]["position"]) > 3:
-                        continue
-                    candidate = meal_plan(cook,denied,spare[s])
-                    if not candidate or not candidate[1]:
-                        continue
-                    item = next(iter(candidate[1]))
-                    if _room(cook,item) and issue(s,dict(type="give_buddy",target_buddy_id=KEEPER,
-                                                       prefab=item,count=1)):
-                        receiving.add(KEEPER)
-                        break
+        for dst in (KEEPER, "buddy1", "buddy3"):
+            if dst not in at or dst not in ready or dst in receiving or dst in handoff_only:
+                continue
+            cook = ready[dst]
+            independent = cook.get("_independent_cook")
+            if dst != KEEPER and (boxes or not independent):
+                continue
+            if dst in offers and not (independent and not boxes and offers[dst]["type"] == "eat"):
+                continue
+            denied = restrictions.get(dst, ())
+            bank = stock if dst in boxes and not {"storage","withdraw"}.intersection(denied) else None
+            if meal := meal_plan(cook,denied,bank):
+                if dst == KEEPER:
+                    plan = meal
+                break
+            if boxes or cook.get("_meal_ids") or cook.get("_pantry_rest") or dst in (deferred_gifts or {}):
+                continue
+            # A single confirmed handoff can replace a snack. Never assume the
+            # transfer succeeded: cooking requires the next inventory snapshot.
+            for s in sorted((at & ready.keys()) - {dst, GUARD}):
+                if (s in offers or s in receiving or not spare[s] or s in (deferred_gifts or {})
+                        or ready[s].get("_meal_ids") or ready[s].get("_pantry_rest")
+                        or dist(ready[s]["observation"]["buddy"]["position"],
+                                cook["observation"]["buddy"]["position"]) > 3):
+                    continue
+                candidate = meal_plan(cook,denied,spare[s])
+                if not candidate or sum(candidate[1].values()) != 1:
+                    continue
+                item = next(iter(candidate[1]))
+                if _room(cook,item) and issue(s,dict(type="give_buddy",target_buddy_id=dst,
+                                                   prefab=item,count=1),ingredient=True):
+                    offers.pop(dst,None)
+                    receiving.add(dst)
+                    break
+            if dst in receiving:
+                break
 
         for op in ("withdraw","deposit"):
             for s in urgency:
@@ -649,7 +691,8 @@ class CampPantry:
                 if s not in offers:
                     incoming.update(spare[s])
                 continue
-            if s in offers:
+            # A routine recall would move the donor away or preempt the deferred gift.
+            if s in offers or s == meal_donor:
                 continue
             w = o["world"]
             # No room in a box or no box yet: do not recall a carrier again

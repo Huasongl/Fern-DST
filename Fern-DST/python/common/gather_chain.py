@@ -24,7 +24,7 @@ def ground_pack(o):
     return min(candidates, key=lambda item:(not item.get("can_take"),item["distance"]), default=None)
 
 
-def autumn_night_mobile(o):
+def autumn_night_mobile(o, *, min_hunger=.4):
     """Allow short hands-free errands only with measured light through dawn."""
     w, b = o.get("world") or {}, o.get("buddy") or {}
     left = w.get("seconds_until_next_phase")
@@ -35,7 +35,7 @@ def autumn_night_mobile(o):
             or any(e.get("targeting_buddy") or e.get("hostile") for e in o.get("enemies") or ())
             or any(h.get("prefab") != "abigail" for h in (o.get("perception") or {}).get("hazards") or ())):
         return False
-    for stat, minimum in (("health", .45), ("sanity", .35), ("hunger", .4)):
+    for stat, minimum in (("health", .45), ("sanity", .35), ("hunger", min_hunger)):
         value, cap = b.get(stat), b.get(stat + "_max")
         if not number(value) or not number(cap) or cap <= 0 or value < minimum * cap:
             return False

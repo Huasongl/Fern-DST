@@ -13,7 +13,7 @@ Strictly cross-checks recommendations against verified carried inventory,
 observed ``foods``/``healers``/``equipment``, and observed ``camp_fixtures``:
 never fabricates uncarried items, explicitly rejects toxic/dangerous items
 (``monstermeat``, ``red_cap``, raw ``green_cap``, ``spoiled_food``, named
-``*_seeds``, and raw ``blue_cap`` when sanity is already low), and surfaces
+``*_seeds``, and raw ``blue_cap``), and surfaces
 peer medical assist requests only when the peer is healthy with spare stock.
 """
 from __future__ import annotations
@@ -115,12 +115,6 @@ SAFE_HEAL_FOODS: dict[str, dict[str, float]] = {
     "blue_cap_cooked": {"health": 3.0, "sanity": 10.0, "hunger": 0.0},
 }
 
-# Raw blue_cap restores +20 health but drains -15 sanity: ONLY conditionally
-# allowed when sanity is stably >= 50%, NEVER in caution/shadow_danger/unknown.
-CONDITIONAL_SANITY_DRAIN_HEALS: dict[str, dict[str, float]] = {
-    "blue_cap": {"health": 20.0, "sanity": -15.0, "hunger": 12.5},
-}
-
 # Safe sanity foods: default (sanity_delta, health_delta, hunger_delta).
 SAFE_SANITY_FOODS: dict[str, dict[str, float]] = {
     "icecream": {"sanity": 50.0, "health": 0.0, "hunger": 25.0},
@@ -155,6 +149,7 @@ FORBIDDEN_RECOVERY_ITEMS: frozenset[str] = frozenset(
         "red_cap",
         "red_cap_cooked",
         "green_cap",
+        "blue_cap",
         "spoiled_food",
         "rottenegg",
         "durian",
@@ -569,7 +564,6 @@ def _resolve_food_deltas(
     base = (
         SAFE_HEAL_FOODS.get(prefab)
         or SAFE_SANITY_FOODS.get(prefab)
-        or CONDITIONAL_SANITY_DRAIN_HEALS.get(prefab)
     )
     if row is not None:
         h = float(row["health_delta"]) if _num(row.get("health_delta")) else (base.get("health", 0.0) if base else None)
@@ -729,12 +723,6 @@ def evaluate_medical_and_sanity(
         elif name in foods_meta and stale_food_penalty and _is_food_stale_or_spoiled(foods_meta[name]):
             forbidden_ignored.add(name)
 
-    sanity_is_low = sanity_tier in ("shadow_danger", "caution", "dead") or (
-        sanity_ratio is not None and sanity_ratio < SANITY_CAUTION_RATIO
-    )
-    if "blue_cap" in inv and (sanity_is_low or sanity_tier == "unknown"):
-        forbidden_ignored.add("blue_cap")
-
     pause_risky_work = is_dead or health_tier == "critical" or sanity_tier == "shadow_danger"
 
     # Handle dead buddy immediately.
@@ -819,9 +807,9 @@ def evaluate_medical_and_sanity(
             if h_delta is None or h_delta <= 0:
                 continue
 
-            # Guard sanity-draining healing foods (especially raw blue_cap: -15 sanity).
+            # Guard sanity-draining healing foods.
             s_val = s_delta if s_delta is not None else 0.0
-            if name in CONDITIONAL_SANITY_DRAIN_HEALS or s_val < 0:
+            if s_val < 0:
                 if sanity_tier != "stable":
                     forbidden_ignored.add(name)
                     continue
@@ -831,7 +819,7 @@ def evaluate_medical_and_sanity(
                 penalty_bucket = 0
 
             # Only allow known safe healing foods OR foods explicitly verified in obs["foods"].
-            if name not in SAFE_HEAL_FOODS and name not in CONDITIONAL_SANITY_DRAIN_HEALS and not has_obs_meta:
+            if name not in SAFE_HEAL_FOODS and not has_obs_meta:
                 continue
 
             heal_food_candidates.append((penalty_bucket, -h_delta, -s_val, name, qty, s_val))

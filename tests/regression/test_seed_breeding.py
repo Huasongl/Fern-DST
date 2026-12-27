@@ -75,16 +75,16 @@ class Trials(unittest.TestCase):
         a["buddy"]["inventory"].update(twigs=20,charcoal=12,cutstone=6)
         self.assertEqual(self.orders()["buddy4"]["recipe_id"],"cookpot")
 
-    def test_safely_plow_at_half_hunger_without_meals(self):
+    def test_safely_plow_at_35_percent_hunger_without_meals(self):
         self.f.update(has_field=False,fields=0,options=[dict(id="plow_6_2",x=6,z=2,action="farm_plow")])
         for row in self.rows.values():
             row["observation"]["buddy"]["inventory"].clear()
         self.bag.update(farm_plow_item=1,seeds=6)
         b = self.o["buddy"]
-        b.update(hunger=75,hunger_max=150)
+        b.update(hunger=52.5,hunger_max=150)
         self.rows["buddy4"]["observation"]["buddy"]["hunger"]=12
         self.assertEqual(self.orders().get("buddy2",{}).get("plot_id"),"plow_6_2")
-        b["hunger"]=74
+        b["hunger"]=52
         self.assertNotEqual(self.orders().get("buddy2",{}).get("plot_id"),"plow_6_2")
         b.update(hunger=75, freezing=True)
         self.assertNotEqual(self.orders().get("buddy2",{}).get("plot_id"),"plow_6_2")

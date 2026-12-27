@@ -251,7 +251,7 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
         if nearby_counts['cookpot']==1:
             plan.remove('cookpot')
             plan.insert(plan.index('researchlab2')+1,'cookpot')
-        if 'researchlab2' in nearby and day>=10:
+        if 'researchlab2' in nearby and day>=6:
             plan.insert(plan.index('meatrack'),'birdcage')
     any_peer_gears=peer.get('gears',0)>0 or any(
         ((pobs.get('buddy') or {}).get('inventory') or {}).get('gears',0)>0 for _,_,pobs in alive_peers

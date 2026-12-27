@@ -88,7 +88,7 @@ def expand_squad_kitchen(row, slot, denied):
     home = (o.get("places") or {}).get("home")
     if (not home or not r.get("placement") or not r.get("ready") or not r.get("supported")
             or "structure" in denied or "place" not in o.get("capabilities",())
-            or not _idle(row,slot,o["world"].get("world_id"))):
+            or not _idle(row,slot,o["world"].get("world_id"),camp_work=True)):
         return
     own = row["household"]["members"][slot]
     free = _counts(own.get("available")) & _counts(o["buddy"].get("inventory"))
@@ -122,13 +122,15 @@ def meal_plan(row, restricted, supply=None):
                 and not supply and not any((b.get("inventory") or {}).get(p) for p in COOKED)
                 and not row.get("_kitchen_diner"))
     warning = (h.get("alerts") or {}).get(slot)
+    independent = row.get("_independent_cook") and slot in ("buddy1","buddy2","buddy3") and not solo
+    minimum = .2 if personal else .25 if independent else .4 if solo else .60
     if (o.get("buddy_id") != slot or (slot=="buddy2" and b.get("prefab") not in ("wilson", "wickerbottom"))
             or row.get("is_self") or o.get("is_self") or "cook_meal" in restricted
             or work.get("available") is not True or "cook_meal" not in (o.get("capabilities") or ())
             or dist(home,b.get("position")) > 10 or not home.get("id")
-            or (warning and not (personal and warning=="先解决口粮"))
+            or (warning and not ((personal or independent) and warning=="先解决口粮"))
             or site_threat(o) or o.get("escape")
-            or not _idle(row,slot,w.get("world_id")) or b["hunger"] < (.2 if personal else .4 if solo else .60)*b["hunger_max"]
+            or not _idle(row,slot,w.get("world_id")) or b["hunger"] < minimum*b["hunger_max"]
             or None in reserved_pots(row)):
         return
     # After a successful harvest the *empty* fixture is reusable. A failed or
@@ -149,7 +151,8 @@ def meal_plan(row, restricted, supply=None):
     if not usable:
         return
     bid = min(usable, key=lambda p:(dist(p,b["position"]),p["id"]))["id"]
-    free = _free(o,own,personal=personal)
+    # Hunger alerts freeze shareable stock, not the cook's own uncommitted ingredients.
+    free = _free(o,own,personal=personal or independent)
     guard = members.get("buddy4") or {}
     need = "guard" if personal else row.get("_kitchen_need")
     if not need:
@@ -161,21 +164,26 @@ def meal_plan(row, restricted, supply=None):
     diner = b if personal else row.get("_kitchen_diner") or (guard if need in ("guard","guard_health","urgent_guard") else b)
     options = []
     supplied = _counts(supply)
+    available = free.keys() | supplied.keys()
+    left = w.get("seconds_until_next_phase")
     for recipe in work.get("meals") or ():
         product = recipe.get("product")
         if product not in SAFE_MEALS:
             continue
         seconds = recipe.get("cook_seconds", 40)
-        left = w.get("seconds_until_next_phase")
         if not _valid(seconds) or not _valid(left) or seconds < 0 or left < seconds+15:
             continue
         # Leave a margin for staging, harvest and eating. Never wait on a
         # slow recipe when hungry enough to need a quick roast instead.
-        if personal and b["hunger"] <= .2*(seconds+30):
+        if (personal or independent) and b["hunger"] <= .2*(seconds+30):
             continue
         try:
+            # Most advertised variants need at least one item we do not have.
+            items = recipe.get("ingredients")
+            if not isinstance(items, list) or len(items) != 4 or any(p not in available for p in items):
+                continue
             target = dict(type="cook_meal", **validate_target(dict(
-                type="cook_meal",building_id=bid,product=product,ingredients=recipe.get("ingredients"))))
+                type="cook_meal",building_id=bid,product=product,ingredients=items)))
         except (KeyError, TypeError, ValueError):
             continue
         ingredients = Counter(target["ingredients"])

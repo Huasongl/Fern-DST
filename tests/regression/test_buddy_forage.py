@@ -53,6 +53,56 @@ def food(name="carrot", delta=12.5):
     )
 
 
+class CampBulkTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from .test_squad4_handoff_and_evening import make_squad4
+        self.rows = make_squad4()
+        self.row = self.rows["buddy1"]
+        self.row["_independent_cook"] = True
+        self.b = self.row["observation"]["buddy"]
+        self.b["inventory"] = dict(torch=1, rocks=11, twigs=26)
+        self.guard = self.rows["buddy4"]["observation"]["buddy"]
+        self.actor = f.Forager("buddy1")
+        self.client = SimpleNamespace(camp=SimpleNamespace(views=self.rows))
+
+    def sync(self):
+        from .test_squad4_handoff_and_evening import sync_household
+        return sync_household(self.rows)
+
+    async def offered(self):
+        with patch.object(self.actor.gather,"offer",return_value=None) as offer:
+            await self.actor.bulk_step(self.client,self.row,100,())
+            return offer.called
+
+    async def test_project_load_or_shortage_precedes_new_bulk_work(self):
+        self.guard["inventory"] = dict(rocks=21)
+        self.sync()
+        self.assertFalse(await self.offered())
+        self.b["inventory"]["rocks"] = 3
+        self.sync()
+        self.assertTrue(await self.offered())
+        self.guard["inventory"].clear()
+        self.sync()
+        self.assertFalse(await self.offered())
+        self.row["_independent_cook"] = False
+        self.assertTrue(await self.offered())
+
+    async def test_camp_meat_stays_for_verified_hungry_guard(self):
+        self.guard.update(hunger=8.4,hunger_max=120)
+        self.b["inventory"] = dict(torch=1,drumstick=2,froglegs=1)
+        hh = self.sync()
+        hh["buildings"] = ["cookpot","firepit"]
+        self.assertFalse(await self.offered())
+        self.b["position"]["x"] = 7.1
+        self.assertTrue(await self.offered())
+        self.b["position"]["x"] = 7
+        self.b["inventory"] = dict(torch=1,cookedmeat=1)
+        self.client.camp.views = {}
+        self.assertFalse(await self.offered())
+        hh["members"]["buddy4"]["verified"] = False
+        self.assertTrue(await self.offered())
+
+
 class Tests(unittest.TestCase):
     def setUp(self):
         self.s = snapshot()

@@ -38,6 +38,26 @@ class MealValue(unittest.TestCase):
         for meal in catalog():
             self.assertEqual(predict_crockpot_dish(meal["ingredients"])["product"], meal["product"], meal)
 
+    def test_native_meat_recipes_cover_caps_crops_and_drumsticks(self):
+        recipes = {(m["product"], tuple(sorted(m["ingredients"]))): m["cook_seconds"] for m in catalog()}
+        def check(product, seconds, *items):
+            self.assertEqual(recipes.get((product, tuple(sorted(items)))), seconds, (product, items))
+
+        for item in ("berries", "berries_juicy", "carrot"):
+            check("meatballs", 15, "drumstick", item, item, item)
+        for item in ("berries", "carrot"):
+            check("meatballs", 15, "drumstick", "berries", "carrot", item)
+        for veg in ("carrot", "red_cap", "green_cap", "blue_cap", "potato", "tomato"):
+            check("frogglebunwich", 40, "froglegs", veg, "twigs", "twigs")
+            check("frogglebunwich", 40, "froglegs", veg, "berries", "berries")
+            check("perogies", 20, "bird_egg", "froglegs", veg, "berries")
+            for meat in ("meat", "smallmeat", "monstermeat", "drumstick"):
+                check("perogies", 20, "bird_egg", meat, veg, "berries")
+                check("meatballs", 15, meat, veg, veg, veg)
+                check("meatballs", 15, meat, veg, "berries", "berries")
+                if veg.endswith("_cap"):
+                    check("meatballs", 15, meat, veg, "carrot", "berries")
+
     def test_legacy_advertisement_is_not_a_meatball(self):
         a = self.kitchen(froglegs=1, carrot=3)
         bad = dict(product="meatballs", ingredients=["carrot"]*3 + ["froglegs"])

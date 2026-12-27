@@ -41,6 +41,85 @@ def board(*tasks):
 
 
 class SearchTasksTests(unittest.TestCase):
+    def home_route(self, x, z):
+        o=observation()
+        o["capabilities"]+=["home","visit_building"]
+        o["world"]=dict(world_id="pond",phase="day",day=4)
+        home=dict(id="home",anchor_id="building:1",x=x,z=z)
+        o["places"]=dict(home=home,buildings=[dict(id="building:1",x=x,z=z,status="known")])
+        runtime=CompanionTasks()
+        runtime.adopt(board(dict(id="back",title="回营",target=dict(type="return_home",home_id="home"))),o)
+        return runtime,o
+
+    def test_return_home_skirts_pond_when_forward_leg_crosses_water(self):
+        runtime,o=self.home_route(-420,-132)
+        relocate(o,-400,-63.63)
+        grid=o["perception"]
+        grid["pois"]=[dict(prefab="pond",x=-402.5,z=-69.8)]
+        for cell in grid["cells"]:
+            if (cell["gx"],cell["gz"])==(-100,-17):
+                cell["land"]=False
+        grid["points"]=[dict(id="south",x=-400,z=-72),dict(id="east",x=-392,z=-64),
+                        dict(id="west",x=-404,z=-64)]
+        item,op,args=runtime.next_action(o)
+        self.assertEqual((op,args.get("point_id")),("search","east"))
+        self.assertEqual(runtime.search.strategy,"waypoint")
+        runtime.note_action(item,op,args)
+        relocate(o,-392,-64)
+        runtime.on_result("back",dict(status="completed",reason="search_leg_arrived"),o)
+        self.assertLess(runtime.next_action(o)[2]["z"],-64)
+
+    def test_building_detour_does_not_reverse_or_retry_recent_legs(self):
+        runtime,o=self.home_route(0,-100)
+        o["perception"]["points"]=[dict(id="2:0",x=8,z=0)]
+        item,op,args=runtime.next_action(o)
+        self.assertEqual((op,args.get("point_id")),("search","2:0"))
+        runtime.note_action(item,op,args)
+        relocate(o,8,0)
+        o["perception"]["points"]=[dict(id="renamed",x=0,z=0)]
+        runtime.on_result("back",dict(status="completed",reason="search_leg_arrived"),o)
+        blocked=("needs_replan",dict(reason="no_safe_building_waypoint"))
+        self.assertEqual(runtime.next_action(o)[1:],blocked)
+        relocate(o)
+        o["perception"]["points"]=[dict(id="2:0",x=8,z=0)]
+        self.assertEqual(runtime.next_action(o)[1:],blocked)
+
+    def test_building_detour_stops_after_two_sideways_legs(self):
+        runtime,o=self.home_route(0,-100)
+        for x in (8,16):
+            o["perception"]["points"]=[dict(id=f"{x//4}:0",x=x,z=0)]
+            item,op,args=runtime.next_action(o)
+            self.assertEqual(op,"search")
+            runtime.note_action(item,op,args)
+            relocate(o,x,0)
+            runtime.on_result("back",dict(status="completed",reason="search_leg_arrived"),o)
+        o["perception"]["points"]=[dict(id="6:0",x=24,z=0)]
+        self.assertEqual(runtime.next_action(o)[1:],
+                         ("needs_replan",dict(reason="no_safe_building_waypoint")))
+        o["perception"]["points"].append(dict(id="4:-2",x=16,z=-8))
+        self.assertEqual(runtime.next_action(o)[2].get("point_id"),"4:-2")
+
+    def test_building_detour_requires_safe_unpaused_land(self):
+        for case in ("escape","hazard","paused","water","shore"):
+            with self.subTest(case=case):
+                runtime,o=self.home_route(0,-12 if case=="shore" else -100)
+                grid=o["perception"]
+                grid["points"]=[dict(id="2:0",x=8,z=0)]
+                if case=="escape":
+                    o["escape"]=True
+                elif case=="hazard":
+                    grid["hazards"]=[dict(prefab="hound")]
+                elif case=="paused":
+                    runtime.search.paused["2:0"]=runtime.clock()+30
+                else:
+                    water=(0,-3) if case=="shore" else (1,0)
+                    for cell in grid["cells"]:
+                        if (cell["gx"],cell["gz"])==water:
+                            cell["land"]=False
+                o["version"]+=1
+                self.assertEqual(runtime.next_action(o)[1:],
+                                 ("needs_replan",dict(reason="no_safe_building_waypoint")))
+
     def test_stuck_collect_leaves_the_bank_before_repeating(self):
         o=observation()
         o["perception"]["pois"]=[dict(prefab="pond",x=-3,z=1)]
@@ -246,6 +325,17 @@ class SearchTasksTests(unittest.TestCase):
         self.assertEqual(search.strategy, "room_prior")
         self.assertEqual(search.select("seeds", observed)["id"], "2:0")
         self.assertEqual(search.strategy, "unknown_frontier")
+
+    def test_opening_bearing_expires_on_day_four(self):
+        observed = observation()
+        observed.update(buddy_id="buddy1", world=dict(day=3, phase="day", season="autumn"))
+        search = ResourceSearch()
+        search.observe(observed)
+        self.assertEqual(search.bearing, (1.0, 0.0))
+        observed["world"]["day"] = 4
+        observed["version"] += 1
+        search.observe(observed)
+        self.assertIsNone(search.bearing)
 
     def test_miner_uses_distant_known_rocky_frontier_only_on_connected_land(self):
         for blocked, room, want in [(False, "Rocky", "east"), (True, "Rocky", "west"),

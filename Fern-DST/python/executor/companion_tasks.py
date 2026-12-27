@@ -9,7 +9,7 @@ import uuid
 from common.camp_work import (fixture as camp_fixture, loaded as camp_loaded,
                               target_error as camp_error, validate_target as validate_camp_target)
 from common.coordinates import validate_point
-from common.game_rules import ROAST_ONLY_MEATS
+from common.game_rules import MUSHROOM_PRODUCTS, RAW_CAPS, ROAST_ONLY_MEATS
 from common.gather_chain import ground_pack
 from common.task_timing import number, seconds_to
 from common.places import PLACE_TARGETS, target_progress as building_progress
@@ -132,7 +132,7 @@ FERTILIZER_ORDER = ("spoiled_food", "poop", "guano", "compost", "glommerfuel")
 DRYABLE_MEATS = ("meat", "smallmeat", "monstermeat", "drumstick", "froglegs", "fishmeat", "fishmeat_small")
 DRIED_MEATS = {"meat_dried", "smallmeat_dried", "monstermeat_dried"}
 RESOURCE_NAMES = {"grass": "cutgrass", "sapling": "twigs", "berrybush": "berries", "berrybush2": "berries",
-                  "carrot_planted": "carrot", "reeds": "cutreeds", "logs": "log"}
+                  "carrot_planted": "carrot", "reeds": "cutreeds", "logs": "log", **MUSHROOM_PRODUCTS}
 STORAGE_WAIT_SECONDS = 60
 HAND_GATHERED_TOOL_MATERIALS = {"twigs", "flint"}
 RETURN_RADIUS = 4
@@ -673,7 +673,10 @@ def validate_target(target, *, supported=CAPABILITIES):
         required = "storage" if kind in STORAGE_TARGETS else kind
         if required not in supported:
             raise ValueError("Unsupported companion capability: " + required)
-        return validate_transfer(target)
+        clean = validate_transfer(target)
+        if kind == "eat" and clean["prefab"] in RAW_CAPS:
+            raise ValueError("Raw mushrooms are cooking ingredients only")
+        return clean
     if kind == "refuel":
         if "refuel" not in supported:
             raise ValueError("Unsupported companion capability: refuel")
@@ -1389,6 +1392,8 @@ class CompanionTasks:
             self.search.sightings = ()
             self.search.break_supply_run()
         if op == "search":
+            if record and self.search.strategy == "waypoint" and self.search.position:
+                record["waypoint_origins"] = (*record.get("waypoint_origins", ())[-2:], self.search.position)
             self.search.start_leg(task["id"], args, target=task.get("target"))
             # Following a waypoint while looking for products is still a search.
             # Explicit travel and approaches to known sources retain their own rules.
@@ -1779,9 +1784,11 @@ class CompanionTasks:
         leg = (self.search.building_exit(x,z,observed) if stuck else
                self.search.select_waypoint(x,z,observed,connected_only=bool(shore)))
         if leg is None and not shore and not stuck:
-            # The shared region graph may not yet cover a remembered lab.
-            # Use only points in the current scan and require forward progress.
+            # Prefer progress toward an unmapped building before a bounded sidestep.
             leg = self.search.approach_waypoint(x,z,observed)
+            if leg is None:
+                trail = self.goals.records[task["id"]].get("waypoint_origins", ())
+                leg = self.search.building_detour(x,z,observed,trail)
         if not leg:
             return task, "needs_replan", {"reason":"no_safe_building_waypoint"}
         return task, "search", dict(point_id=leg["id"],x=leg["x"],z=leg["z"],
@@ -1884,7 +1891,8 @@ class CompanionTasks:
                     return task, "needs_replan", {"reason": "home_coordinates_unavailable"}
                 continue
             if kind == "hunger_ratio":
-                foods = [row for row in observed.get("foods", []) if number(row.get("hunger_delta")) and row["hunger_delta"] > 0]
+                foods = [row for row in observed.get("foods", []) if row.get("prefab") not in RAW_CAPS
+                         and number(row.get("hunger_delta")) and row["hunger_delta"] > 0]
                 safe = [row for row in foods if (row.get("health_delta", 0) or 0) >= 0 and (row.get("sanity_delta", 0) or 0) >= 0]
                 reserved = {
                     t["target"].get("product") or t["target"].get("prefab")
@@ -1917,7 +1925,8 @@ class CompanionTasks:
                     counts = record.setdefault("heal_counts", {})
                     return task, "heal", {"prefab": prefab, "total_count": counts.get(prefab, 0) + 1,
                                           "task_key": f"{base_key}_h_{prefab}"[:64]}
-                heal_foods = [row for row in observed.get("foods", []) if number(row.get("health_delta")) and row["health_delta"] > 0]
+                heal_foods = [row for row in observed.get("foods", []) if row.get("prefab") not in RAW_CAPS
+                              and number(row.get("health_delta")) and row["health_delta"] > 0]
                 safe_heals = [row for row in heal_foods if (row.get("sanity_delta", 0) or 0) >= 0]
                 unreserved_foods = [row for row in (safe_heals or heal_foods) if row.get("prefab") not in reserved]
                 best_food = max(unreserved_foods or safe_heals or heal_foods, key=lambda r: r["health_delta"], default=None)

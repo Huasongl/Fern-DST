@@ -21,6 +21,7 @@ LANES={"buddy1":("east",1,0,48),"buddy2":("north",0,1,26),
        "buddy3":("west",-1,0,48),"buddy4":("south",0,-1,22)}
 BAG_LIMIT=dict(log=18,rocks=20,twigs=40,cutgrass=40,flint=8,goldnugget=8,
                silk=6,charcoal=6,berries=6,berries_juicy=4,carrot=5,honey=4,
+               red_cap=4,green_cap=3,blue_cap=3,drumstick=4,monstermeat=4,
                meat=4,smallmeat=4,froglegs=4,froglegs_cooked=4,cookedmeat=4,cookedsmallmeat=4,meatballs=3)
 
 PASSIVE_WILDLIFE = frozenset({"grassgekko", "rabbit", "butterfly", "perd", "gingerbreadpig"})
@@ -30,6 +31,7 @@ CARNIVORE_PLANTS = frozenset({
     "trailmix", "dragonpie", "cactus_meat_cooked", "cookedgreen_cap",
     "red_cap", "green_cap", "blue_cap", "petals", "sweet_potato",
     "corn", "pumpkin", "eggplant", "pomegranate", "dragonfruit", "durian",
+    "corn_cooked", "pumpkin_cooked", "potato_cooked", "tomato_cooked",
     "watermelon", "potato", "tomato", "asparagus", "garlic", "onion", "pepper",
 })
 
@@ -54,9 +56,28 @@ def passive_frog_safe(enemies):
 
 
 def expedition_risk(o, *, allow_passive_frog=True):
-    # Passing ordinary frogs is different from starting work under attack.
     if o.get("escape") or (o.get("perception") or {}).get("hazards"):
         return True
+    return _enemy_risk(o, allow_passive_frog)
+
+
+def camp_work_risk(row):
+    """Only the observed, fueled campfire itself is safe for local work."""
+    from team_capabilities.camp.buddy_camp_pantry import lit_camp_fire
+
+    o = row.get("observation") or {}
+    b = o.get("buddy") or {}
+    if o.get("escape") or b.get("overheating"):
+        return True
+    for h in (o.get("perception") or {}).get("hazards") or ():
+        if (not isinstance(h, dict) or h.get("kind") != "fire" or h.get("prefab") != "campfire"
+                or not h.get("guid") or not lit_camp_fire(row, campfire_guid=h["guid"])):
+            return True
+    return _enemy_risk(o, True)
+
+
+def _enemy_risk(o, allow_passive_frog):
+    # Passing ordinary frogs is different from starting work under attack.
     if frog_rain(o) or nearby_frogs(o) >= FROG_SWARM_THRESHOLD:
         return True
     for e in o.get("enemies") or ():
@@ -443,7 +464,7 @@ def opening_trip(row,slot,restricted,scouts,*,survey=0):
     for item in o.get("nearby") or ():
         p=item.get("product")
         if p not in BAG_LIMIT or not _valid(item.get("distance")):continue
-        if b.get("prefab")=="wathgrithr" and p in {"berries","berries_juicy","carrot"}:continue
+        if b.get("prefab")=="wathgrithr" and p in CARNIVORE_PLANTS:continue
         if p not in nearest or item["distance"]<nearest[p]["distance"]:nearest[p]=item
     options=[]
     for p,item in nearest.items():

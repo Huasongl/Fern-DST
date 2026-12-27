@@ -360,12 +360,13 @@ def sister_window(row):
     from team_capabilities.perception.safety import danger
     o=row["observation"]; b=o["buddy"]; w=o.get("world") or {}
     c=row["interaction"]; board=row.get("current_task_board") or {}
+    hunger_floor = .30 if row.get("_guard_short") and b.get("health", 0) >= 80 else .50
     if (b.get("prefab")!="wendy" or b.get("dead") or not o.get("bound")
             or not spectator(row) or not survival_goal(row) or c.get("instruction") or c.get("messages")
             or row.get("paused") or row.get("active_task_id") or danger(o) or board.get("residence_constraint")
             or (o.get("action") or {}).get("status")=="running" or row.get("review_reason") in ("return_at_risk","return_deadline_missed")
             or any(t.get("status") not in ("done","failed","expired","cancelled") for t in board.get("tasks") or ())
-            or b.get("health",0)<45 or b.get("hunger",0)<=.5*b.get("hunger_max",150)
+            or b.get("health",0)<45 or b.get("hunger",0)<=hunger_floor*b.get("hunger_max",150)
             or w.get("phase")!="day" or w.get("season")!="autumn" or (w.get("seconds_until_next_phase") or 0)<60
             or any(i.get("product") in RATIONS for i in o.get("nearby") or ())):
         return

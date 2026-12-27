@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from team_capabilities.execution.buddy_forage import Forager
-from team_capabilities.combat.buddy_hunts import route, share
+from team_capabilities.combat.buddy_hunts import route, share, sister_window
 from team_capabilities.runtime.buddy_roles import Router
 from .test_squad4_handoff_and_evening import make_squad4
 
@@ -55,6 +55,24 @@ class HuntTests(unittest.TestCase):
         self.g["enemies"].pop()
         self.g["equipment"].pop()
         self.assertFalse(route(self.rows["buddy4"],"buddy4",()))
+
+    def test_sister_window_relaxes_hunger_only_for_healthy_wendy_and_short_guard(self):
+        row = self.rows["buddy1"]
+        b = self.w["buddy"]
+        self.w.update(sister_summoned=True, sister_target="frog")
+        for health, hunger in ((150, 52.5), (80, 67.5), (150, 75)):
+            b.update(health=health, hunger=hunger, hunger_max=150)
+            self.assertIsNone(sister_window(dict(row, _guard_short=False)))
+            self.assertEqual(sister_window(dict(row, _guard_short=True)), ("hunt", 5))
+        row["_guard_short"] = True
+        b.update(health=79, hunger=75)
+        self.assertIsNone(sister_window(row))
+        b.update(health=150, hunger=45)
+        self.assertIsNone(sister_window(row))
+        b.update(hunger=46)
+        self.w.update(sister_summoned=False)
+        b["inventory"]["abigail_flower"] = 1
+        self.assertEqual(sister_window(row), ("summon", 3))
 
     def test_scouting_with_torch_and_sister_only(self):
         self.assertEqual(self.task("buddy1")["stop_on_pois"],["pond","spiderden"])

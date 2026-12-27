@@ -2,7 +2,7 @@
 import asyncio
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from .test_squad4_handoff_and_evening import make_squad4, sync_household, recipe
 from team_capabilities.execution.buddy_forage import Forager, first_guard
@@ -207,7 +207,7 @@ class GuardHunter(TestCase):
 
     def test_restock_before_long_survey_and_continue_past_spent_bank(self):
         self.row.update(_independent_cook=True,_urgent_offers={})
-        self.b.update(position=dict(x=-388,z=-46),hunger=41.9,hunger_max=120,health=192)
+        self.b.update(position=dict(x=-388,z=-46),hunger=65,hunger_max=120,health=192)
         self.o["places"]["home"].update(x=-422,z=-134)
         self.o["world"].update(day=3,seconds_until_next_phase=203)
         self.o["capabilities"]+=["collect","place","craft"]
@@ -219,6 +219,7 @@ class GuardHunter(TestCase):
         marks=[north,dict(north,x=-335,z=-108),*[dict(north,x=x,z=-254) for x in (-194,-206,-210)]]
         self.hh["hunt_marks"]=marks
         self.assertEqual(self.patch().get("prefab"),"log")
+        self.b.update(hunger=41.9)
         self.hh["hunt_marks"].append(dict(kind="frog",x=-335,z=-108,age=1))
         self.assertEqual(self.patch()["type"],"move_to")
         self.bag.update(log=3)
@@ -337,7 +338,7 @@ class GuardHunter(TestCase):
     def test_revived_guard_can_prepare_pick_then_mine_without_engaging(self):
         self.row["_independent_cook"]=True
         self.b.update(health=50,hunger=45,hunger_max=120)
-        self.bag.update(log=2,cutgrass=3,twigs=1)
+        self.bag.update(log=2,cutgrass=3,twigs=1,drumstick=1)
         self.sync()
         self.assertEqual(first_guard(self.row,"buddy4",())["prefab"],"flint")
         self.bag.update(flint=2,twigs=2)
@@ -346,12 +347,94 @@ class GuardHunter(TestCase):
         self.assertEqual(first_guard(self.row,"buddy4",()).get("recipe_id"),"pickaxe",first_guard(self.row,"buddy4",()))
         self.pick()
         self.assertEqual(first_guard(self.row,"buddy4",())["prefab"],"goldnugget")
+        del self.bag["drumstick"]
+        self.sync()
         self.o["enemies"]=[self.frog]
         self.assertIsNone(first_guard(self.row,"buddy4",()))
         self.assertIsNone(route(self.row,"buddy4",()))
 
+    def test_meatless_guard_keeps_local_pick_and_spear_work_at_half_hunger(self):
+        self.row["_independent_cook"]=True
+        self.o["world"].update(day=4)
+        self.b.update(health=50,hunger_max=120)
+        self.bag.update(log=2,cutgrass=3,twigs=1)
+        self.sync()
+        for hunger in (48.9,60):
+            self.b["hunger"]=hunger
+            self.assertIsNone(first_guard(self.row,"buddy4",()))
+        self.b["hunger"]=61
+        self.assertTrue(first_guard(self.row,"buddy4",())["allow_search"])
+        self.b["hunger"]=48.9
+        self.o["nearby"]=[dict(guid=123,kind="pickup",prefab="flint",product="flint",distance=10,x=10,z=2)]
+        self.assertEqual(first_guard(self.row,"buddy4",()),dict(type="inventory",prefab="flint",
+                                                               count=1,allow_search=False))
+        self.o["nearby"]=[]
+        self.bag.update(flint=2)
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+        self.bag.update(twigs=2)
+        self.o["recipes"]["pickaxe"]["ready"]=True
+        self.sync()
+        self.assertEqual(first_guard(self.row,"buddy4",())["recipe_id"],"pickaxe")
+        self.pick()
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+        self.bag.update(goldnugget=2)
+        self.o["recipes"]["spear_wathgrithr"]["ready"]=True
+        self.sync()
+        self.assertEqual(first_guard(self.row,"buddy4",())["recipe_id"],"spear_wathgrithr")
+
+    def test_meatless_guard_skips_speculative_axe_at_half_hunger(self):
+        from team_capabilities.survival.buddy_ration20 import replenish_fire_kit
+        self.b.update(hunger=61,hunger_max=120)
+        self.bag.update(twigs=1,cutgrass=3)
+        self.o["capabilities"]+=["place","craft","collect"]
+        self.o["recipes"]["campfire"]=recipe("campfire",dict(log=2,cutgrass=3),placement=True)
+        self.o["recipes"]["axe"]=recipe("axe",dict(twigs=1,flint=1))
+        self.sync()
+        self.assertEqual(replenish_fire_kit(self.row,())["prefab"],"flint")
+        for hunger in (60,44.1,8.4):
+            self.b["hunger"]=hunger
+            self.assertIsNone(replenish_fire_kit(self.row,()))
+
+    def empty_fire_kit(self):
+        self.b.update(hunger=69,hunger_max=120,position=dict(x=40,z=0))
+        self.bag.update(twigs=1,cutgrass=25)
+        self.o["capabilities"]+=["place","craft","collect"]
+        self.o["recipes"]["campfire"]=recipe("campfire",dict(log=2,cutgrass=3),placement=True)
+        self.o["recipes"]["axe"]=recipe("axe",dict(twigs=1,flint=1))
+        self.row.update(_urgent_offers={},_independent_cook=True)
+        self.pick()
+        self.kit()
+
+    def test_meatless_hunter_keeps_patrol_and_pond_approach_at_low_hunger(self):
+        self.empty_fire_kit()
+        # Exercise dispatch independently of the supply helper's own hunger floor.
+        with patch("team_capabilities.survival.buddy_ration20.replenish_fire_kit") as supply:
+            supply.return_value=dict(type="inventory",prefab="flint",count=1,allow_search=True)
+            for hunger in (48,54):
+                self.b["hunger"]=hunger
+                self.hh["hunt_marks"]=[]
+                self.assertEqual(self.patch()["type"],"explore")
+                self.hh["hunt_marks"]=[dict(kind="pond",x=90,z=0,age=1)]
+                self.assertEqual(self.patch()["type"],"move_to")
+            supply.assert_not_called()
+
+    def test_failed_fire_supplies_back_off_once_per_task(self):
+        self.empty_fire_kit()
+        for status,reason in (("blocked","search_budget_exhausted"),("failed","no_nearby_source_for_cutgrass")):
+            with self.subTest(status=status):
+                actor=Forager("buddy4")
+                task=actor.patch(self.row,200)["tasks"][0]
+                self.assertEqual(task["title"],"补野炊材料")
+                self.row["current_task_board"]=dict(tasks=[dict(task,status=status,blocked_reason=reason)])
+                actor.patch(self.row,201)
+                actor.patch(self.row,205)
+                self.row["current_task_board"]=dict(tasks=[])
+                for now in (206,260):
+                    self.assertEqual(actor.patch(self.row,now)["tasks"][0]["title"],"外出找猎场")
+                self.assertEqual(actor.patch(self.row,261)["tasks"][0]["title"],"补野炊材料")
+
     def test_after_first_fire_restock_before_blind_search_but_take_nearby_meat(self):
-        self.b.update(hunger=29.5,hunger_max=120,position=dict(x=-397,z=-462))
+        self.b.update(hunger=69,hunger_max=120,position=dict(x=-397,z=-462))
         self.bag.update(twigs=1,cutgrass=25)
         self.o["capabilities"]+=["place","craft","collect"]
         self.o["recipes"]["campfire"]=recipe("campfire",dict(log=2,cutgrass=3),placement=True)
@@ -362,10 +445,10 @@ class GuardHunter(TestCase):
         actor.patch(self.row,190)  # bind the actor before recording the fire
         # A planner-owned fire never went through the local forager's clock.
         self.o["refueling"]=dict(targets=[dict(prefab="campfire",lit=True,distance=3)])
-        self.b.update(hunger=34.5)
+        self.b.update(hunger=67)
         self.assertEqual(actor.patch(self.row,195)["tasks"][0]["target"].get("prefab"),"flint")
         self.o.pop("refueling")
-        self.b.update(hunger=29.5)
+        self.b.update(hunger=65)
         actor.cook_fire_until=370
         def step():
             patch=actor.patch(self.row,200)
@@ -380,6 +463,7 @@ class GuardHunter(TestCase):
         self.o["equipment"].append(dict(prefab="axe",guid=52,usable=True,tools=["CHOP"]))
         self.sync()
         self.assertEqual(step().get("prefab"),"log")
+        self.b.update(hunger=29.5)
         self.o["nearby"]=[dict(guid=501,prefab="froglegs",product="froglegs",kind="pickup",
                                can_take=True,distance=1,x=-396,z=-462)]
         self.assertEqual(step().get("pickup_guid"),501)
@@ -452,7 +536,10 @@ class GuardHunter(TestCase):
         self.bag.update(flint=2,twigs=12,axe=1,nitre=1,rocks=4,petals=4,pinecone=1,cutgrass=22)
         self.pick()
         self.hh["hunt_marks"]=[dict(kind="pond",x=-410,z=-79,age=120,remembered=True)]
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+        self.bag["drumstick"]=1
         self.assertEqual(self.patch().get("prefab"),"goldnugget")
+        del self.bag["drumstick"]
         self.b["hunger"]=25
         self.assertIsNone(first_guard(self.row,"buddy4",()))
         self.hh["gold_sites"]=[dict(x=-298,z=-150)]
@@ -469,7 +556,7 @@ class GuardHunter(TestCase):
         self.b.update(hunger=44.8,hunger_max=120,position=dict(x=-330,z=-214))
         self.o["places"]["home"].update(x=-422,z=-134)
         self.o["world"].update(day=2,seconds_until_next_phase=230)
-        self.bag.update(log=2,cutgrass=30,twigs=3)
+        self.bag.update(log=2,cutgrass=30,twigs=3,drumstick=1)
         self.pick()
         self.hh["hunt_marks"]=[dict(kind="pond",x=-210,z=-261,age=120,remembered=True)]
         self.o["enemies"]=[dict(prefab="rabbit",guid=78,x=-319,z=-214,distance=11,health=25,hostile=False)]
@@ -477,6 +564,8 @@ class GuardHunter(TestCase):
         self.assertEqual(t.get("prefab"),"goldnugget")
         self.assertTrue(t["allow_search"])
         self.assertEqual(t["source_prefabs"],["rock2"])
+        del self.bag["drumstick"]
+        self.sync()
         self.o["enemies"]=[dict(prefab="frog",guid=80,x=-326,z=-214,distance=4,health=100)]
         self.assertEqual(self.patch().get("target_guid"),80)
         self.b.update(hunger=12)

@@ -441,7 +441,12 @@ def night_tree(row, shift, *, slot=SLOT, team_stock=None):
         return
     stock = (bag["charcoal"] + sum(_stock(c)["charcoal"] for c in solo_chests(o))
              if team_stock is None else max(bag["charcoal"], team_stock))
-    if stock + len(marks) >= OPENING["cookpot"]["charcoal"]:
+    # Same-snapshot orders and pending receipts reserve trees, not inventory.
+    reserved = set(marks)
+    if team_stock is not None:
+        reserved.update(g for g, m in shift.overnight.items() if m["day"] == w.get("day"))
+        reserved.update(row.get("_reserved_fires", ()))
+    if stock + len(reserved) >= OPENING["cookpot"]["charcoal"]:
         return
     trees = (o.get("camp_work") or {}).get("trees") or ()
     perception = o.get("perception") or {}
@@ -458,9 +463,9 @@ def night_tree(row, shift, *, slot=SLOT, team_stock=None):
         return
     failed = {t["target"].get("tree_guid") for t in (row.get("current_task_board") or {}).get("tasks") or ()
               if t.get("status") in ("expired","failed") and (t.get("target") or {}).get("type") == "ignite_tree"}
-    if slot == "buddy3":
+    if team_stock is not None:
         failed.update(shift.rejected_trees)
-    return isolated_tree(local, solo=slot==SLOT, exclude=set(marks) | failed, fires=fires)
+    return isolated_tree(local, solo=team_stock is None, exclude=reserved | failed, fires=fires)
 
 
 def observe_charcoal(row, shift):

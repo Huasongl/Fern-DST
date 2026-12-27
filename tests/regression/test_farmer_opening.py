@@ -70,6 +70,13 @@ class FarmerOpening(unittest.TestCase):
             self.assertGreaterEqual(self.bag[k], KEEP.get(k, 0) + LAB_COST.get(k, 0))
         self.bag[product] = count
 
+    def test_plow_at_forty_percent_with_only_seeds_and_drill(self):
+        self.day(4)
+        self.obs["buddy"]["hunger"] = 60
+        self.bag["farm_plow_item"] = 1
+        self.farm["options"] = [dict(id="plow_6_2", action="farm_plow", x=6, z=2)]
+        self.accept(type="farm_plot", plot_id="plow_6_2")
+
     def test_half_hunger_seeds_only_to_first_sowing(self):
         self.collect("flint", 2)
         self.collect("log", 12 + KEEP["log"] + LAB_COST["log"])

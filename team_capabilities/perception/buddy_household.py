@@ -130,6 +130,17 @@ def _qty(n):
     return n if type(n) is int and n > 0 else 0
 
 
+def inventory_room(buddy, prefab=None):
+    """Trust observed pack capacity. Older snapshots only report inventory and items."""
+    bag = buddy.get("inventory") or {}
+    if prefab and bag.get(prefab):
+        return True
+    slots = buddy.get("free_slots")
+    if type(slots) is int and slots >= 0:
+        return slots > 0
+    return max(len(bag), len(buddy.get("items") or ())) < 12
+
+
 def _counts(values):
     if not isinstance(values, dict):
         return Counter()

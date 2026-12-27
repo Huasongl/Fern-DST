@@ -253,7 +253,7 @@ class ResourceSearch:
         state = observed.get("world") or {}
         day = state.get("day")
         self.bearing = (DIRECTIONS.get(OPENING_BEARINGS.get(self.actor))
-                        if number(day) and 1 <= day <= 4 and state.get("phase") == "day" else None)
+                        if number(day) and 1 <= day <= 3 and state.get("phase") == "day" else None)
         perception = observed.get("perception") or {}
         if not perception:
             return
@@ -769,17 +769,48 @@ class ResourceSearch:
         if (not self.position or observed.get("escape") or grid.get("hazards")
                 or grid.get("cell_size") != CELL or (observed.get("world") or {}).get("phase") == "night"):
             return None
+        _, legs, _ = self._offered_first_legs(grid.get("points") or (), 10)
+        step = self._pond_exit(grid, legs.values(), 6)
+        if step:
+            return dict(x=step["x"],z=step["z"])
+
+    def _pond_exit(self, grid, legs, radius):
         def xy(p):
             return p["x"],p["z"]
         shores=[p for p in grid.get("pois") or () if p.get("prefab")=="pond"
-                and number(p.get("x")) and number(p.get("z")) and math.dist(xy(p),self.position)<=6]
+                and number(p.get("x")) and number(p.get("z")) and math.dist(xy(p),self.position)<=radius]
         if not shores:return None
-        _, legs, _ = self._offered_first_legs(grid.get("points", []), 10)
         def clearance(p):
             return min(math.dist(xy(p),xy(s)) for s in shores)
-        step=max(legs.values(),key=clearance,default=None)
+        step=max(legs,key=clearance,default=None)
         if step and clearance(step)>=8:
-            return dict(x=step["x"],z=step["z"])
+            return step
+
+    def building_detour(self, x, z, observed, trail):
+        """Allow two short legs without progress, never back onto the recent path."""
+        grid = observed.get("perception") or {}
+        if (not self.position or observed.get("escape") or grid.get("hazards")
+                or grid.get("cell_size") != CELL):
+            return None
+        distance = math.dist(self.position, (x, z))
+        if len(trail) >= 2 and all(math.dist(p, (x, z)) < distance + 2 for p in trail[-2:]):
+            return None
+        origin, offered, _ = self._offered_first_legs(grid.get("points") or (), 20)
+        visited = {cell_at(*p) for p in trail}
+        now = self.clock()
+        choices = []
+        for point in offered.values():
+            gx, gz = cell_at(point["x"], point["z"])
+            # The general router relaxes recent edges if nothing else is offered.
+            if (gx, gz) in visited or any(self.recent_legs.get((origin, key), -math.inf) > now
+                                           for key in (point["id"], f"{gx}:{gz}")):
+                continue
+            choices.append(point)
+        if choices:
+            self.strategy = "waypoint"
+            short = [p for p in choices if math.dist(self.position, (p["x"], p["z"])) <= 10]
+            return (self._pond_exit(grid, short, 7)
+                    or min(short or choices, key=lambda p: math.hypot(p["x"]-x, p["z"]-z)))
 
     def building_stuck(self):
         entry = self.stalls.get("@visit_building")

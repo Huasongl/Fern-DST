@@ -5,9 +5,11 @@ import math
 # that do not yet attach the native planner_only marker.
 PLANNER_ONLY_ACTIONS = frozenset({"build_sciencemachine", "move_to", "add_fuel", "cool_down"})
 
+MUSHROOM_PRODUCTS = {"red_mushroom": "red_cap", "green_mushroom": "green_cap", "blue_mushroom": "blue_cap"}
+RAW_CAPS = frozenset(MUSHROOM_PRODUCTS.values())
 COLLECT_PRODUCTS = {"flower": "petals", "grass": "cutgrass", "sapling": "twigs", "sapling_moon": "twigs",
                     "berrybush": "berries", "berrybush2": "berries", "berrybush_juicy": "berries_juicy",
-                    "carrot_planted": "carrot"}
+                    "carrot_planted": "carrot", **MUSHROOM_PRODUCTS}
 PICKABLE_SOURCE_PREFABS = frozenset(COLLECT_PRODUCTS)
 EXPLORATION_RESOURCE_PREFABS = set(COLLECT_PRODUCTS) | {
     "twigs", "cutgrass", "flint", "log", "rocks", "goldnugget", "nitre", "pinecone", "acorn", "twiggy_nut",
