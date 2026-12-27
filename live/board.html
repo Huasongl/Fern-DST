@@ -1,0 +1,136 @@
+<!doctype html><html lang=zh><meta charset=utf-8>
+<style>
+*{box-sizing:border-box}body{margin:0;background:transparent;color:#fff5dc;font: bold 24px "Microsoft YaHei";overflow:hidden}
+.stack{position:absolute;left:28px;top:112px;width:366px;transform-origin:top left}
+main{border:2px solid #cbad6c;border-radius:17px;background:rgba(20,27,28,.91);padding:14px 19px;box-shadow:0 5px 10px #0004}
+aside{margin-top:13px;background:transparent;font-size:23px;line-height:1.45;text-shadow:0 2px 3px #000,0 0 5px #000,1px 1px 1px #000,-1px -1px 1px #000}
+aside h2{margin:0;color:#ffda8c;font-size:24px;display:flex;align-items:center;gap:12px}
+aside h2:after{content:"";flex:1;border-top:2px solid #eac17e;filter:drop-shadow(0 1px 1px #000)}
+aside ul{list-style:none;padding:0;margin:2px 0 0}
+#today div{margin-top:3px;padding:3px 9px;background:linear-gradient(90deg,#121f22a8,#121f2266);border-left:3px solid #e7bd73}
+#today section{margin:0;color:#fff4d9;font-size:23px;line-height:1.35}
+#today span{font-size:22px;color:#ffda8c;font-variant-numeric:tabular-nums}#today .ok span{color:#91ffd6}
+aside li:before{content:"✓";margin-right:10px;color:#91ffd6}
+#progress{margin:13px 0 0;padding:5px 12px;border-left:5px solid #ffd380;background:linear-gradient(90deg,#102526e6,transparent);color:#ffe197;text-shadow:0 2px 3px #000;font-size:25px;line-height:1.3}
+#progress:after{content:"…"}
+header,section{display:flex;align-items:center;justify-content:space-between}
+header{color:#ffd380;font-size:27px}strong{font-size:21px;background:#26534a;color:#acffdf;border-radius:7px;padding:4px 8px}
+p{font-size:22px;margin:8px 0 9px;padding-bottom:10px;border-bottom:1px solid #ffdda74c}section{font-size:21px;color:#cebda1;margin:6px 0}
+section b{color:#fff6dc;font-size:24px;}i{font-style:normal;min-width:54px;color:#91dcc1}span{min-width:54px;text-align:right}footer{position:absolute;bottom:48px;left:8px;text-align:center;width:270px}img{width:100%;display:block;filter:drop-shadow(1px 3px 3px #0008)}
+footer b{display:inline-block;background:#163d38;border:2px solid #ecc684;color:#fff1d6;padding:4px 22px;border-radius:40px;font-size:23px;position:relative;margin-top:-9px}
+ .pose{position:relative;width:270px;height:270px}
+.pose img{position:absolute;inset:0;height:100%;object-fit:contain;object-position:center bottom;}
+#coding,footer.review img:first-child{opacity:0}
+footer.review #coding{opacity:1}
+#recovery{position:absolute;top:44%;left:28px;width:490px;padding:19px 24px;color:#fff1d2;background:#142628f5;border:2px solid #ffc77c;border-radius:18px;box-shadow:0 4px 22px #0006;font-size:27px;line-height:1.6}
+#recovery b{display:block;font-size:32px;color:#ffce84}#recovery small{color:#a6eddb}
+</style>
+<body>
+<div id="recovery" hidden role="status"><b></b>正在重连原存档…<br><small>直播继续，稍后回到游戏</small></div>
+<div class="stack" hidden>
+<main><header><div></div><strong></strong></header><p></p><section>队员<b style="font-size:20px;color:#cebda1">最近行动</b>饱食</section><article></article></main>
+<div id="progress" role="status" hidden></div>
+<aside id="today" hidden><h2>今日任务</h2><div></div></aside>
+<aside id="fixes" hidden><h2>本轮已修复</h2><ul></ul></aside></div>
+<footer hidden>
+  <div class="pose">
+    <img alt="" src="/host.png">
+    <img alt="" id="coding" src="/host-coding.png">
+  </div>
+  <b>小克·房主</b>
+</footer>
+<script>
+const q = selector => document.querySelector(selector);
+const separateProgress = new URLSearchParams(location.search).get("progress") === "1";
+
+function fit() {
+  const stack = q(".stack");
+  if (stack.hidden) return;
+  const bottom = q("footer").hidden ? innerHeight : q("footer").offsetTop;
+  const scale = Math.min(1, Math.max(0, bottom - stack.offsetTop - 12) / stack.offsetHeight);
+  stack.style.transform = "scale(" + scale + ")";
+}
+
+function display(d) {
+  const retry = d.phase === "未通过 · 重跑";
+  const alert = q("#recovery");
+  const issue = /^(重新连接|MOD故障) · /.exec(d.goal);
+  alert.hidden = !(issue && retry);
+  if (!alert.hidden) {
+    q("#recovery b").textContent = issue[1] === "MOD故障" ? "MOD 故障 · 恢复中" : "游戏加载异常";
+  }
+  const stage = /^(正在改代码|验证中)… · (.+)$/.exec(d.goal);
+  const hint = d.phase === "暂停中" ? "正在核对任务"
+    : d.phase === "复盘中" ? (stage ? stage[1] : "正在复盘") : "";
+  q("#progress").hidden = !hint;
+  q("#progress").textContent = hint;
+  q("header div").textContent = "第 " + d.day + " 天 · 第 " + d.run + " 轮";
+  q("strong").textContent = retry ? "重跑准备" : d.phase;
+  q("p").textContent = stage ? stage[2] : d.goal;
+  q("p").hidden = !stage;
+
+  const rows = q("article");
+  rows.textContent = "";
+  for (const [name, label, hunger] of d.rows) {
+    const row = document.createElement("section");
+    for (const [tag, value] of [["i", name], ["b", label], ["span", hunger ?? "—"]]) {
+      const e = document.createElement(tag);
+      e.textContent = value;
+      if (tag === "span" && hunger != null && hunger < 30) e.style.color = "#ff9065";
+      row.append(e);
+    }
+    rows.append(row);
+  }
+  const todo = q("#today div");
+  todo.textContent = "";
+  for (const [name, value, done] of d.today || []) {
+    const line = document.createElement("section");
+    const v = document.createElement("span");
+    line.textContent = name;
+    v.textContent = value;
+    if (done) line.className = "ok";
+    line.append(v);
+    todo.append(line);
+  }
+  q("#today").hidden = !alert.hidden || retry;
+  if (!todo.childElementCount) todo.textContent = stage ? "核对当天目标" : d.goal;
+
+  const list = q("#fixes ul");
+  list.textContent = "";
+  for (const text of (d.fixes || []).slice(0, 3)) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    list.append(li);
+  }
+  q("#fixes").hidden = !alert.hidden || !list.childElementCount;
+  q(".stack").hidden = false;
+  q("footer").hidden = !d.portrait;
+  const review = ["暂停中", "复盘中", "已通过", "未通过 · 重跑"].includes(d.phase) || d.paused === true;
+  q("footer").classList.toggle("review", review && q("#coding").naturalWidth > 0);
+  fit();
+}
+
+async function readState(url) {
+  const response = await fetch(url, {cache: "no-store", credentials: "omit"});
+  if (!response.ok) throw Error("No live state");
+  return response.json();
+}
+
+async function update() {
+  try {
+    const data = separateProgress
+      ? await readState("http://127.0.0.1:18964/state").catch(() => readState("/state"))
+      : await readState("/state");
+    if (!Array.isArray(data.rows)) throw Error("No active round");
+    display(data);
+  } catch {
+    q(".stack").hidden = q("footer").hidden = q("#recovery").hidden = true;
+  } finally {
+    setTimeout(update, 1000);
+  }
+}
+window.addEventListener("resize", fit);
+update();
+</script>
+</body>
+</html>

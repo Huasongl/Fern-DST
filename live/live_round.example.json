@@ -1,0 +1,15 @@
+{
+  "cluster": "Cluster_1",
+  "session": "EXAMPLE_SESSION",
+  "world": "example-world",
+  "start": 1,
+  "run": 1,
+  "phase": "live",
+  "goal": "备炭采石，架起第一口锅",
+  "patch": {
+    "day": 4,
+    "start": 1,
+    "run": 1,
+    "items": ["twig45", "rock45", "route45"]
+  }
+}

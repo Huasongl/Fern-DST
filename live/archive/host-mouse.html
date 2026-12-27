@@ -1,0 +1,111 @@
+<svg class="ke-mouse" viewBox="0 0 1254 1254" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<style>
+.pose .ke-mouse{pointer-events:none;position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.ke-mouse .ke-playing,.ke-mouse .ke-edit{display:none}
+footer:not(.review) .ke-playing{display:block;animation:ke-glide 9.7s ease-in-out infinite;transform-origin:162px 1160px}
+footer.typing .ke-edit{display:block;animation:ke-reach 6.8s steps(1,end) infinite}
+footer.typing .pose .ke-taps{animation:ke-rest 6.8s steps(1,end) infinite}
+.ke-mouse .ke-index{transform-origin:317px 1076px;animation:ke-press-mouse 9.7s ease-in-out infinite}
+.ke-mouse .ke-click{opacity:0;animation:ke-click-mark 9.7s ease-out infinite;filter:drop-shadow(0 4px 4px #442108)}
+.ke-edit .ke-index,.ke-edit .ke-click{animation-duration:6.8s;animation-delay:4.55s}
+@keyframes ke-glide{
+  0%,6%,100%{transform:rotate(0deg)}
+  10%,18%{transform:rotate(-.7deg)}
+  21%,43%{transform:rotate(.6deg)}
+  47%,57%{transform:rotate(-.7deg)}
+  61%,74%{transform:rotate(-.8deg)}
+  79%,94%{transform:rotate(.4deg)}
+}
+@keyframes ke-press-mouse{
+  0%,10%,16%,21%,46%,53%,77%,86%,100%{transform:rotate(0deg)}
+  12%,17%,48%,79%,83%{transform:rotate(-5.5deg)}
+  13.4%,18.4%,49.4%,80.4%,84.4%{transform:rotate(2.1deg)}
+}
+@keyframes ke-click-mark{
+  0%,13%,18%,49%,80%,84%,100%{opacity:0;transform:translateY(0)}
+  13.5%,18.5%,49.5%,80.5%,84.5%{opacity:1;transform:translateY(-5px)}
+  17%,22%,53%,83.8%,88%{opacity:0;transform:translateY(-34px)}
+}
+@keyframes ke-rest{0%,93%,100%{opacity:1}73%{opacity:0}}
+@keyframes ke-reach{0%,93%,100%{opacity:0}73%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.pose .ke-mouse{display:none}}
+</style>
+<defs>
+  <linearGradient id="ke-bridge" x2="0" y2="1"><stop stop-color="#ffcca2"/><stop offset="1" stop-color="#ffbe96"/></linearGradient>
+  <linearGradient id="ke-knit" x2=".2" y2="1"><stop stop-color="#c74d2f"/><stop offset="1" stop-color="#872414"/></linearGradient>
+  <linearGradient id="ke-hand-tone" x1="0" y1="0" x2=".2" y2="1">
+    <stop stop-color="#ffd6ac"/><stop offset=".66" stop-color="#ffbc92"/><stop offset="1" stop-color="#ed966f"/>
+  </linearGradient>
+  <linearGradient id="ke-shell" x1="0" y1="0" x2=".45" y2="1">
+    <stop stop-color="#53665d"/><stop offset=".55" stop-color="#30423d"/><stop offset="1" stop-color="#223532"/>
+  </linearGradient>
+  <g id="ke-hand-base" stroke="#1f100b" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M207 1201Q211 1104 304 1083Q415 1072 458 1194Q476 1245 422 1245H268Q202 1243 207 1201Z" stroke="#fff3d9" stroke-width="22" fill="#182420"/>
+    <path d="M211 1201Q218 1100 304 1083Q411 1076 458 1194Q471 1244 422 1244H268Q206 1243 211 1201Z" fill="#142320"/>
+    <path d="M234 1156Q269 1072 362 1105Q426 1116 457 1196Q462 1211 439 1214L342 1213Q308 1212 295 1195Z" fill="url(#ke-shell)"/>
+    <path d="M222 1218Q280 1220 322 1236H253Q221 1236 222 1218" fill="#263932" stroke="none"/>
+    <path d="M306 1192Q331 1208 356 1208L437 1208Q452 1207 459 1199L458 1212Q454 1222 435 1222L362 1221Q327 1220 308 1203Z" stroke-width="4" fill="#e69423"/>
+    <path d="M321 1205Q339 1215 366 1214L434 1214" stroke="#ffd169" stroke-width="3" fill="none"/>
+    <path d="M331 1112Q377 1155 395 1205" stroke-width="5" fill="none"/>
+    <path d="M340 1144Q358 1125 373 1144Q388 1163 391 1182L368 1188Z" fill="#0b1311" stroke-width="4"/>
+    <path d="M341 1146Q354 1132 368 1146Q378 1157 383 1177L368 1180Z" fill="#fcaf32" stroke-width="3"/>
+    <path d="M352 1149l14-4m-9 11 14-4m-9 11 13-4" stroke="#ba6d0f" stroke-width="3"/>
+    <path d="M357 1151l9-3" stroke="#ffdc77" stroke-width="3"/>
+    <!-- Far side of the grip, partly hidden by the case. -->
+    <path d="M372 1097Q405 1097 427 1120L448 1141Q463 1160 449 1172Q442 1178 434 1163L407 1132Z" fill="#efa574" stroke-width="6"/>
+    <path d="M430 1130Q447 1147 448 1156" stroke="#ffd2a6" stroke-width="5" fill="none"/>
+    <!-- Cast shadows on the casing, behind the fingers. -->
+    <path d="M223 1163L288 1214Q304 1225 313 1209L292 1172 331 1193Q364 1215 366 1185L332 1126 385 1155Q416 1185 433 1168L412 1120 297 1088Z" fill="#110e0b" stroke="none" opacity=".78"/>
+    <!-- The little finger curls around the near side. Ring and middle fingers rest separately. -->
+    <path d="M150 1184Q145 1135 209 1099L253 1071Q274 1046 294 1048L323 1055Q334 1049 357 1054L378 1078L350 1092L321 1099Q347 1138 357 1169C364 1195 344 1201 325 1185L271 1137L263 1141Q292 1173 304 1199C314 1220 296 1229 277 1215L221 1172Q229 1185 235 1204C240 1227 216 1232 195 1220L174 1205Q158 1203 150 1184Z" fill="url(#ke-hand-tone)"/>
+    <path d="M153 1166Q185 1204 213 1159L231 1201Q231 1226 207 1220L177 1201Q151 1198 153 1166Z" fill="#e99364" stroke="none"/>
+    <path d="M182 1205Q168 1190 187 1157M220 1171L207 1161M263 1141L239 1126M321 1101L299 1088" fill="none" stroke-width="4.5"/>
+    <path d="M243 1129L263 1135 276 1128 269 1136 263 1141ZM302 1091L322 1096 330 1105 321 1104ZM211 1164L225 1173 230 1192Z" fill="#c57351" stroke="none"/>
+    <path d="M204 1207Q213 1190 225 1207Q230 1223 216 1219Z M278 1199Q278 1180 296 1197Q312 1219 293 1215Z M333 1172Q331 1148 348 1165Q363 1188 346 1187Z" fill="#ffdbb8" stroke="#bd6f49" stroke-width="2.8"/>
+    <path d="M236 1096Q244 1090 263 1082 M278 1070L289 1067" stroke="#ffe6c7" stroke-width="6" fill="none"/>
+  </g>
+  <g id="ke-finger" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M318 1055Q330 1050 351 1053Q374 1051 385 1074L419 1137C427 1155 415 1166 400 1157Q384 1149 364 1117L347 1090L316 1096" fill="#ffd0a2" stroke="#1f100b" stroke-width="7"/>
+    <path d="M312 1094L349 1086 374 1121Q392 1147 415 1154Q399 1168 367 1116L345 1094L318 1095Z" fill="#e49767"/>
+    <path d="M397 1143Q386 1121 405 1129Q416 1138 416 1150Q410 1160 397 1143Z" fill="#ffdebb" stroke="#ba714e" stroke-width="2.7"/>
+    <path d="M345 1060Q364 1057 371 1069" fill="none" stroke="#ffedcc" stroke-width="4"/>
+  </g>
+  <path id="ke-tick" fill="none" stroke="#ffe18a" stroke-width="10" stroke-linecap="round" d="M387 1059l-3-25m23 40 12-22m5 43 20-8"/>
+</defs>
+<g class="ke-playing">
+  <use href="#ke-hand-base"/><g class="ke-index"><use href="#ke-finger"/></g><g class="ke-click"><use href="#ke-tick"/></g>
+</g>
+<g class="ke-edit" stroke="#190e09" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+  <!-- Continue the cardigan and blouse behind the wrist, down to the rear row. -->
+  <path fill="url(#ke-knit)" d="M198 1128Q206 1035 316 1050L373 1035Q422 1025 437 1026L415 1126Z"/>
+  <path fill="#651e13" stroke="none" d="M272 1099Q372 1091 402 1044L378 1126 256 1125Z"/>
+  <path fill="#92351f" d="M414 1031Q398 1077 365 1127L408 1127 444 1026Q430 1018 414 1031Z"/>
+  <path d="M404 1054l19 6m-28 9 20 8m-30 9 20 8m-28 7 20 8" fill="none" stroke="#591910" stroke-width="3"/>
+  <path fill="#ffdeae" d="M433 1026Q483 1034 492 1054L526 1119 516 1128 389 1124Q420 1075 433 1026Z"/>
+  <path fill="#bd956e" stroke="none" d="M441 1039Q478 1071 453 1119H411Q442 1092 441 1039ZM487 1060L506 1110 471 1120Z"/>
+  <path fill="none" d="M467 1045Q487 1069 464 1122M444 1070Q444 1098 423 1119" stroke-width="3"/>
+  <path fill="#160f0b" d="M240 1122L525 1119V1132L506 1138L474 1139L435 1143L427 1148H394L368 1137H309Z"/>
+  <g fill="#d2ae84" stroke-width="4">
+    <path d="M267 1123H302L313 1129 298 1138H280ZM308 1123H340L350 1127H308Z"/>
+    <path d="M344 1135L349 1123H379L390 1132 387 1144 377 1138 363 1138 359 1130Z"/>
+    <path d="M386 1136L391 1123H426L435 1138 428 1147H394Z"/>
+    <path d="M430 1136L435 1122H467L478 1138Z"/>
+    <path d="M475 1136L479 1122H513L523 1134Z"/>
+    <path d="M383 1140L391 1133H420L430 1148H394ZM432 1137H469L479 1141H433ZM479 1136H509L515 1139H483Z"/>
+  </g>
+  <path d="M313 1124H338L342 1126H313ZM271 1124H300L305 1128H280ZM354 1125H378L385 1130H361ZM394 1125H424L429 1131H398ZM438 1124H466L473 1131H442ZM482 1124H511L518 1131H487ZM394 1135H420L425 1144H395Z" fill="#ffedd0" stroke="none"/>
+  <!-- A separate cuff follows the outside of the original sleeve. -->
+  <path fill="url(#ke-knit)" d="M57 1082Q159 982 283 1027Q315 1045 334 1051Q278 1054 243 1096L217 1145 166 1176 78 1155Z"/>
+  <path fill="#681c11" stroke="none" d="M80 1092Q140 1015 236 1033Q159 1039 126 1101L205 1041Q179 1075 175 1128Z"/>
+  <path fill="url(#ke-knit)" d="M59 1145Q81 1035 175 1042Q239 1047 229 1102L189 1175Q103 1176 59 1145Z"/>
+  <path fill="none" stroke="#651f13" stroke-width="5" d="M83 1111l18 16m-3-41 18 21m4-41 13 24m12-36 9 30m17-31 2 30m24-25-5 32m24-14-9 23"/>
+  <path fill="#48140e" d="M80 1145Q111 1060 191 1086Q239 1111 184 1172Z"/>
+  <path fill="url(#ke-bridge)" d="M54 1142Q78 1085 155 1090Q192 1091 177 1120L146 1149 50 1183Z"/>
+  <g transform="translate(-70 506) scale(.59 .59)" stroke="none">
+    <use href="#ke-hand-base"/><g class="ke-index"><use href="#ke-finger"/></g><g class="ke-click"><use href="#ke-tick"/></g>
+  </g>
+  <path stroke="none" fill="url(#ke-bridge)" d="M46 1159Q63 1111 111 1101L157 1114 150 1133 122 1146 95 1150Z"/>
+  <path stroke="none" fill="#ea986a" d="M171 1098Q188 1107 165 1128L149 1143 145 1133Z"/>
+  <path fill="none" stroke="#ffe6cf" stroke-width="4" d="M78 1123Q85 1114 103 1109"/>
+</g>
+</svg>

@@ -1,0 +1,74 @@
+<svg class="ke-taps" viewBox="0 0 1254 1254" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<style>
+.pose .ke-taps{display:none;position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+footer.typing .pose .ke-taps{display:block}
+.ke-taps .ke-a{--beat:0s;--lift:-10deg;--press:2deg;transform-origin:345px 1095px}
+.ke-taps .ke-b{--beat:.18s;--lift:10deg;--press:-2deg;transform-origin:621px 1047px}
+.ke-taps .ke-c{--beat:.37s;--lift:-9deg;--press:2deg;transform-origin:403px 1065px}
+.ke-taps .ke-tip,.ke-taps .ke-light,.ke-taps .ke-hit{animation:ke-strike 1.36s ease-in-out var(--beat) infinite}
+.ke-taps .ke-light,.ke-taps .ke-hit{opacity:0;animation-name:ke-shine}
+.ke-taps .ke-hit{animation-name:ke-spark}
+@keyframes ke-strike{
+  0%,21%,44%,65%,100%{transform:rotate(0deg)}
+  8%,52%{transform:rotate(var(--lift))}
+  13%,57%{transform:rotate(var(--press))}
+}
+@keyframes ke-shine{
+  0%,10%,25%,54%,69%,100%{opacity:0}
+  13%,57%{opacity:.91}
+}
+@keyframes ke-spark{
+  0%,12%,56%,100%{opacity:0;transform:translateY(0)}
+  14%,58%{opacity:1;transform:translateY(-3px)}
+  25%,69%{opacity:0;transform:translateY(-18px)}
+}
+@media(prefers-reduced-motion:reduce){footer.typing .pose .ke-taps{display:none}}
+</style>
+<defs>
+  <linearGradient id="ke-skin" x2=".25" y2="1">
+    <stop stop-color="#ffd4aa"/><stop offset=".74" stop-color="#ffc49a"/><stop offset="1" stop-color="#efa075"/>
+  </linearGradient>
+  <path id="ke-flare" d="M-20 2l-9-14M0-5v-22M19 0l11-14"/>
+</defs>
+<g stroke="#190e09" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Only the wells beneath the moving fingertips are exposed. The front row stays in the portrait. -->
+  <path fill="#170e0a" stroke="none" d="M355 1104L390 1084 427 1080 456 1099 478 1127 470 1140 423 1142 418 1149 396 1148 368 1122ZM573 1124L580 1070 605 1051 622 1065 605 1118 603 1131 578 1132Z"/>
+  <g fill="#bb936f" stroke-width="3.5">
+    <path d="M378 1137L383 1125H411L424 1135 426 1149H394L391 1138Z"/>
+    <path d="M419 1138L423 1124 455 1123 466 1133 464 1139H428L428 1144Z"/>
+    <path d="M580 1135L583 1122H615L622 1132 618 1135H595L591 1140Z"/>
+  </g>
+  <g fill="#ffedcf" stroke-width="3">
+    <path d="M379 1137L383 1125H411L421 1137ZM390 1139H420L424 1148H395Z"/>
+    <path d="M419 1136L423 1124 455 1123 466 1135Z"/>
+    <path d="M580 1134L583 1122H615L622 1134Z"/>
+  </g>
+  <g fill="#ffac1e" stroke="none">
+    <path class="ke-light ke-a" d="M395 1140H418L423 1147H396ZM400 1154H432L438 1160H397Z"/>
+    <path class="ke-light ke-c" d="M433 1129H457L462 1134H430ZM437 1141H471L475 1146H433Z"/>
+    <path class="ke-light ke-b" d="M585 1124H614L619 1133H582ZM598 1137H629L634 1143H594Z"/>
+  </g>
+  <g fill="url(#ke-skin)">
+    <g class="ke-tip ke-c">
+      <path d="M386 1052Q414 1046 423 1052Q454 1080 468 1125C472 1141 453 1141 445 1130L429 1103 406 1081 379 1080"/>
+      <path d="M379 1076L405 1075 417 1091 404 1083 378 1082Z" fill="#d98155" stroke="none"/>
+      <path d="M451 1125C448 1111 458 1106 464 1118Q472 1137 460 1135Q454 1133 451 1125Z" fill="#ffd5ae" stroke="#c67350" stroke-width="2"/>
+    </g>
+    <g class="ke-tip ke-a">
+      <path d="M356 1079Q374 1078 383 1086Q412 1117 418 1135C423 1149 405 1148 395 1139L378 1126 358 1111 342 1109"/>
+      <path d="M334 1101Q342 1108 359 1107L375 1123 358 1112 343 1110Z" fill="#d87c50" stroke="none"/>
+      <path d="M397 1131C394 1122 401 1117 407 1123Q424 1143 411 1143Q403 1142 397 1131Z" fill="#ffd3ac" stroke="#c47150" stroke-width="2"/>
+    </g>
+    <g class="ke-tip ke-b">
+      <path d="M645 1021L610 1038Q588 1044 577 1115C573 1133 595 1133 601 1118L628 1064 639 1060"/>
+      <path d="M618 1079L628 1060 641 1055 637 1061 629 1065Z" fill="#d87c50" stroke="none"/>
+      <path d="M581 1117C581 1101 591 1096 597 1106Q599 1123 589 1126Q581 1127 581 1117Z" fill="#ffd3ac" stroke="#c47150" stroke-width="2"/>
+    </g>
+  </g>
+  <g fill="none" stroke="#ffe48c" stroke-width="7">
+    <g transform="translate(347 1031)"><use class="ke-hit ke-a" href="#ke-flare"/></g>
+    <g transform="translate(610 1010)"><use class="ke-hit ke-b" href="#ke-flare"/></g>
+    <g transform="translate(425 1003)"><use class="ke-hit ke-c" href="#ke-flare"/></g>
+  </g>
+</g>
+</svg>

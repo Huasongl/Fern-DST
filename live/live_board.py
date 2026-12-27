@@ -1,0 +1,364 @@
+"""Read-only browser source for the four-player livestream."""
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from datetime import datetime, timezone
+import sqlite3, json, re
+
+root = Path(__file__).resolve().parent
+repo = root.parent
+assets = root / "assets"
+saves = Path.home() / "Documents/Klei/DoNotStarveTogether"
+names = {2: "小克", 1: "肥鱼", 3: "阿吉", 4: "小妮"}
+actions = dict(
+    attack="狩猎",
+    collect="采集",
+    search="探索",
+    work="采集资源",
+    equip="换装备",
+    place="建造",
+    move="赶路",
+    cook_meal="下厨",
+    refuel="添柴",
+    visit_building="返回营地",
+    craft="制作",
+    give_buddy="分享物资",
+    ignite_tree="点树制炭",
+    eat="进食",
+    deposit="存放物资",
+    withdraw="取物资",
+    deploy="种植",
+    stay="驻守",
+    plant="种植",
+    harvest="收获",
+)
+items = dict(
+    twigs="树枝",
+    cutgrass="草",
+    rocks="石头",
+    log="木头",
+    goldnugget="金子",
+    flint="燧石",
+    froglegs="蛙腿",
+    smallmeat="小肉",
+    meat="大肉",
+    berries="浆果",
+    berries_juicy="多汁浆果",
+    charcoal="木炭",
+    researchlab="一本",
+    cookpot="烹饪锅",
+    axe="斧头",
+    torch="火把",
+    spear_wathgrithr="战矛",
+    campfire="火堆",
+    firepit="石火坑",
+    boards="木板",
+    rope="绳子",
+    backpack="背包",
+    carrot="胡萝卜",
+    seeds="种子",
+    garden_digamajig="耕地机",
+)
+fix_labels = {
+    "twig45": "火把和斧头合算树枝",
+    "rock45": "带镐优先深入已知岩地",
+    "route45": "延长采石可走距离",
+    "twig44": "出门前就近分枝做斧头",
+    "light44": "夜里有光可近接鸡腿",
+    "ore43": "肥鱼采石与阿吉备炭并行",
+    "pot43": "先留首锅石料再垒火坑",
+    "food43": "营地饿急可就近接肉",
+    "pit42": "锅和石火坑合算缺石",
+    "mine42": "缺石优先找矿再捡石",
+    "coal42": "收炭后先复查再补种",
+    "bank41a": "复活后可备镐探矿",
+    "fire41a": "缺柴提前做斧砍树",
+    "coal41a": "按路程安排收炭",
+    "bank312": "看出蛙倒计时短等",
+    "way312": "觅食绕路也计路程",
+    "ore311": "吃完就能带镐找金",
+    "dist311": "按饱食和路程选矿点",
+    "bank310": "优先走完可达的连塘路线",
+    "dusk310": "临近日落顺路找肉",
+    "frog39": "靠岸到位就重新瞄准",
+    "stuck39": "受阻时可接战近处青蛙",
+    "bank38": "有余粮优先探连塘",
+    "fuel38": "远探前就近补柴",
+    "coal38": "白天点树也记收炭路",
+    "meal37": "同营靠近再分余粮",
+    "fuel37": "临时火边就近备柴",
+    "shore37": "趁天亮提前转塘",
+    "bank36": "带足柴草分段探连塘",
+    "axe36": "种树受阻可先备炭",
+    "log35": "木堆消失就近换目标",
+    "coal35": "黄昏短途折返收炭",
+    "counter34": "青蛙追身接续反击",
+    "minescout": "肥鱼远处优先探鸟巢",
+    "newtorch": "阿吉补草换火把",
+    "dawnchar": "清晨探林提前起锅",
+    "birdpair": "肥鱼猎鸟小妮接应",
+    "fieldack": "野炊后接着找肉",
+    "nearcoal": "顺路备炭保留防火距离",
+    "dusksnack": "留好火把趁黄昏找肉",
+    "retool": "换好工具接着采集",
+    "quickfruit": "进食卡住就近补摘",
+    "bankmeal": "饿时分段探连片池塘",
+    "nobait": "断粮时不投石诱鼹鼠",
+    "gold": "备好镐和柴就能往外探金",
+    "pond": "相邻池塘分开算刷新时间",
+    "rabbit": "只顺路抓兔，不再远追",
+    "camera": "轮播按固定间隔切换",
+    "awake": "读档时提前唤醒远处队友",
+    "release": "未入队的伙伴恢复休眠",
+    "frogmark": "标出队友刚见过蛙的岸边",
+    "closein": "持镐靠近后再确认猎物",
+    "counter": "近身被蛙追时可持镐反击",
+    "mole": "不再跑远路找鼹鼠洞",
+}
+
+
+def round_fixes(cfg, day):
+    packet = cfg.get("patch") or {}
+    if (
+        not isinstance(packet, dict)
+        or packet.get("day") != day
+        or packet.get("start") != cfg["start"]
+        or packet.get("run") != cfg["run"]
+    ):
+        return []
+    keys = packet.get("items")
+    if not isinstance(keys, list):
+        return []
+    return list(
+        dict.fromkeys(
+            fix_labels[k] for k in keys if isinstance(k, str) and k in fix_labels
+        )
+    )[:3]
+
+
+def daily_progress(con, start, recent, day, world):
+    if day != 4:
+        return []
+    seen = set()
+    for actor, raw in con.execute(
+        """
+        SELECT q.actor,q.detail FROM events q JOIN events r
+        ON r.action=q.action AND r.actor=q.actor AND r.world=q.world
+        WHERE q.world=? AND q.id>=? AND r.id>q.id AND q.kind='action_queued'
+        AND r.kind='action_result' AND q.detail LIKE '%"place"%'
+        AND r.detail LIKE '%new_structure_observed%'
+    """,
+        (world, start),
+    ):
+        if actor not in ("buddy1", "buddy2", "buddy3", "buddy4"):
+            continue
+        act = json.loads(raw)
+        if act.get("op") == "place":
+            seen.add((act.get("args") or {}).get("recipe_id"))
+    bags = []
+    for slot in names:
+        item = recent.get(("buddy" + str(slot), "observed_board"))
+        if not item:
+            return []
+        bags.append({} if item[0].get("dead") else item[0].get("inventory") or {})
+
+    def total(k):
+        return sum(int(bag.get(k, 0)) for bag in bags)
+
+    pot = "cookpot" in seen
+    pit = "firepit" in seen
+    stone = total("rocks") + 3 * min(total("cutstone"), 0 if pot else 3)
+    used = 9 * pot + 12 * pit
+    return [
+        ["第一口锅", "已架好" if pot else "备料中", pot],
+        [
+            "木炭",
+            "已用六块" if pot else str(total("charcoal")) + "/6",
+            pot or total("charcoal") >= 6,
+        ],
+        ["锅和火坑 · 折石", str(stone + used) + "/21", stone + used >= 21],
+    ]
+
+
+def state(*, require_paused=False):
+    cfg = json.loads((root / "live_round.json").read_text("utf-8-sig"))
+    start = int(cfg["start"])
+    world = cfg["world"]
+    session = cfg["session"]
+    if not world or not session or start < 1:
+        return {}
+    save = max(
+        saves.glob("**/Cluster_*/Master/server_log.txt"),
+        key=lambda p: p.stat().st_mtime,
+    )
+    if save.parent.parent.name != cfg["cluster"]:
+        return {}
+    meta = max(
+        (save.parent / "save/session").glob("*/*.meta"), key=lambda p: p.stat().st_mtime
+    )
+    if meta.parent.name != session:
+        return {}
+    match = re.search(r"cycles=(\d+)", meta.read_text("utf8", errors="ignore"))
+    if not match:
+        return {}
+    day = 1 + int(match.group(1))
+    with save.open("rb") as f:
+        f.seek(max(0, f.seek(0, 2) - 131072))
+        states = re.findall(
+            rb"Server (Paused|Unpaused|Autopaused)|Received world (rollback)", f.read()
+        )
+    paused = bool(states and states[-1][0] in (b"Paused", b"Autopaused"))
+    if require_paused and not paused:
+        return {}
+    con = sqlite3.connect(
+        (repo / "decision_history/decisions.sqlite3").as_uri() + "?mode=ro",
+        uri=True,
+        timeout=0.25,
+    )
+    try:
+        rs = con.execute(
+            'select actor,kind,detail,utc from events where id>=? and world=? and kind in ("observed_board","action_queued","action_result") order by id desc limit 1800',
+            (start, world),
+        )
+        recent = {}
+        for a, k, d, t in rs:
+            if a not in ("buddy1", "buddy2", "buddy3", "buddy4"):
+                continue
+            recent.setdefault((a, k), (json.loads(d), t))
+            if len(recent) == 12:
+                break
+        today = daily_progress(con, start, recent, day, world)
+    finally:
+        con.close()
+    if not recent:
+        return {}
+    rows = []
+    for i, n in names.items():
+        slot = "buddy" + str(i)
+        board, _ = recent.get((slot, "observed_board"), ({}, None))
+        action, t = recent.get((slot, "action_queued"), ({}, None))
+        result, rt = recent.get((slot, "action_result"), ({}, None))
+        op = action.get("op")
+        args = action.get("args") or {}
+        p = args.get("prefab") or args.get("recipe_id")
+        label = actions.get(op, "整备中")
+        if op == "search" and len(args.get("products", [])) == 1:
+            p = args["products"][0]
+            if p in items:
+                label = "找"
+        if p in items and op in ("search", "craft", "place", "collect", "eat"):
+            label += items[p]
+        if result.get("status") == "failed" and rt and t and rt >= t:
+            label = "调整计划"
+        if (
+            not paused
+            and t
+            and (datetime.now(timezone.utc) - datetime.fromisoformat(t)).total_seconds()
+            > 40
+        ):
+            label = "等待新动向"
+        if board.get("dead"):
+            label = "等待复活"
+        hunger = board.get("hunger")
+        rows.append(
+            [n, label, round(hunger) if isinstance(hunger, (int, float)) else None]
+        )
+    phase = {
+        "review": "复盘中",
+        "retry": "未通过 · 重跑",
+        "pass": "已通过",
+        "live": "进行中",
+    }.get(cfg["phase"], "进行中")
+    if phase == "进行中" and paused:
+        phase = "暂停中"
+    if phase == "复盘中" and not paused:
+        phase = "进行中"
+    return dict(
+        today=today,
+        day=day,
+        run=int(cfg["run"]),
+        phase=phase,
+        rows=rows,
+        goal=cfg["goal"][:18],
+        portrait=(assets / "host.png").is_file(),
+        fixes=round_fixes(cfg, day),
+    )
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            return self.send_error(403)
+        url = self.path.split("?", 1)[0]
+        if self.server.server_port == 18964 and url != "/state":
+            return self.send_error(404)
+        try:
+            if url in ("/", "/board.html"):
+                mime = "text/html; charset=utf-8"
+                data = (root / "board.html").read_bytes()
+            elif url == "/state":
+                mime = "application/json"
+                data = json.dumps(
+                    getattr(self.server, "preview", None) or state()
+                ).encode()
+            elif url in ("/host.png", "/host-coding.png"):
+                mime = "image/png"
+                data = (assets / url[1:]).read_bytes()
+            else:
+                return self.send_error(404)
+        except (
+            OSError,
+            sqlite3.Error,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+        ):
+            return self.send_error(503)
+        self.send_response(200)
+        if self.server.server_port == 18964:
+            self.send_header("Access-Control-Allow-Origin", "http://127.0.0.1:18963")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--progress-only", action="store_true", help="仅在 18964 提供状态"
+    )
+    parser.add_argument(
+        "--preview", action="store_true", help="仅显示示例数据，不读取存档"
+    )
+    args = parser.parse_args()
+    port = 18964 if args.progress_only else 18963
+    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+        if args.preview:
+            server.preview = {
+                "day": 4,
+                "run": 1,
+                "phase": "复盘中",
+                "goal": "正在改代码… · 示例预览",
+                "portrait": True,
+                "fixes": [fix_labels["twig45"], fix_labels["rock45"]],
+                "rows": [
+                    ["小克", "种植", 76],
+                    ["肥鱼", "采集", 90],
+                    ["阿吉", "点树制炭", 63],
+                    ["小妮", "狩猎", 26],
+                ],
+                "today": [
+                    ["第一口锅", "备料中", False],
+                    ["木炭", "6/6", True],
+                    ["锅和火坑 · 折石", "14/21", False],
+                ],
+            }
+        server.serve_forever()
