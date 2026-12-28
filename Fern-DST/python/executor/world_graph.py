@@ -17,6 +17,8 @@ NEIGHBORS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 MAX_CELLS = 16384
 MAX_SOURCES = 1024
 MAX_POIS = 128
+CLOCKWORK_SIGHTINGS = {"knight", "bishop", "rook"}
+FIELD_SITES = {"pigking", "pighouse", "spiderden"}
 SAVE_INTERVAL_SECONDS = 15.0
 
 POI_ROOM_KEYWORDS = {
@@ -57,6 +59,8 @@ class WorldGraph:
         self.sources: OrderedDict = OrderedDict()
         self.regrowth = Regrowth()
         self.pois: OrderedDict[str, dict] = OrderedDict()
+        # Moving targets are clues, never stationary POIs or proof of a live enemy.
+        self.sightings = OrderedDict()
         # node_id -> {room_type, cells(set), frontier(set), sum_x, sum_z, products(set), pois(set), roads(int)}
         self.nodes: dict[str, dict] = {}
         # node_id -> {neighbor_node_id: {x, z, gx, gz}}
@@ -70,6 +74,7 @@ class WorldGraph:
         self.sources.clear()
         self.regrowth = Regrowth()
         self.pois.clear()
+        self.sightings.clear()
         self.nodes.clear()
         self.edges.clear()
         self._dirty = False
@@ -132,6 +137,11 @@ class WorldGraph:
             clean["node_id"] = existing["node_id"]
         if row.get("road") or (existing and existing.get("road")):
             clean["road"] = True
+            kind = row.get("road_kind") or (existing or {}).get("road_kind")
+            if kind in ("cobblestone", "trail"):
+                clean["road_kind"] = kind
+                if kind != (existing or {}).get("road_kind"):
+                    self._dirty = True
         if row.get("tile") is not None:
             clean["tile"] = row["tile"]
 
@@ -215,9 +225,34 @@ class WorldGraph:
                 # An empty pond with an unhooked catch has no timer yet. Scout later.
                 delay = max(1, seconds) if number(seconds) else 30
                 row = dict(row, fish_seen=round(now, 5), fish_due=round(now + delay / duration, 5))
+            if isinstance(row, dict) and row.get("prefab") in FIELD_SITES and number(day):
+                row = dict(row, seen_day=day)
             self._add_poi(row)
+        if number(day):
+            for key, note in list(self.sightings.items()):
+                if not 0 <= day - note["seen_day"] <= 3:
+                    del self.sightings[key]
+                    self._dirty = True
+            for enemy in observed.get("enemies") or ():
+                self._sighting(dict(enemy, seen_day=day))
         if self._dirty and self.persist_root is not None and self.clock() - self._last_save >= SAVE_INTERVAL_SECONDS:
             self.save()
+
+    def _sighting(self, row):
+        if not isinstance(row, dict) or row.get("prefab") not in CLOCKWORK_SIGHTINGS:
+            return
+        if not all(number(row.get(k)) for k in ("seen_day","x","z")):
+            return
+        # Reloads recycle GUIDs. Keep a bounded history of approximate locations.
+        key = (row["prefab"], round(row["x"]/12), round(row["z"]/12))
+        item = dict(prefab=row["prefab"], x=round(row["x"]), z=round(row["z"]),
+                    seen_day=row["seen_day"], mobile=True)
+        if self.sightings.get(key) != item:
+            self.sightings[key] = item
+            self.sightings.move_to_end(key)
+            if len(self.sightings) > 24:
+                self.sightings.popitem(last=False)
+            self._dirty = True
 
     def _add_poi(self, row: dict) -> None:
         if not isinstance(row, dict):
@@ -230,6 +265,8 @@ class WorldGraph:
         if prefab == "pond":
             # GUIDs change across reloads. Nearby ponds can have different stocks.
             key = f"pond:{x}:{z}"
+        elif prefab in FIELD_SITES:
+            key = f"{prefab}:{x}:{z}"
         elif prefab == "beefalo":
             # Cluster roaming herd sightings by coarse 24-unit cell so one herd does not spam POIs.
             key = f"beefalo:{int(math.floor(x / 24 + 0.5))}:{int(math.floor(z / 24 + 0.5))}"
@@ -247,6 +284,8 @@ class WorldGraph:
             **({"node_id": nid} if nid else {}),
         }
         prev = self.pois.get(key)
+        if prefab in FIELD_SITES and number(row.get("seen_day")):
+            entry["seen_day"] = row["seen_day"]
         if prefab == "pond":
             seen, count, due = (row.get(k) for k in ("fish_seen", "fish_left", "fish_due"))
             if number(seen) and number(count) and number(due) and 0 <= count and seen <= due:
@@ -397,7 +436,12 @@ class WorldGraph:
                 **({"node_id": pnid, "hops": hops_map.get(pnid)} if pnid else {}),
             })
         poi_rows.sort(key=lambda r: (r.get("hops") if r.get("hops") is not None else 999, r["prefab"]))
+        sites = [p for p in reversed(self.pois.values()) if p["prefab"] in FIELD_SITES]
+        notes = [{k:p[k] for k in ("prefab","x","z","seen_day") if k in p}
+                 for kind in sorted(FIELD_SITES) for p in [s for s in sites if s["prefab"] == kind][:3]]
+        notes.extend(dict(p) for p in list(reversed(self.sightings.values()))[:5])
         return {
+            **({"field_notes": notes} if notes else {}),
             "current_node": current_node,
             "current_room_type": (self.nodes.get(current_node) or {}).get("room_type") if current_node else None,
             "total_nodes": len(self.nodes),
@@ -420,11 +464,12 @@ class WorldGraph:
             "version": 1,
             "world_id": self.world_id,
             "cells": [
-                {k: v for k, v in cell.items() if k in ("gx", "gz", "land", "node_id", "room_type", "road")}
+                {k: v for k, v in cell.items() if k in ("gx", "gz", "land", "node_id", "room_type", "road", "road_kind")}
                 for cell in self.cells.values()
             ],
             "products": {nid: sorted(node["products"]) for nid, node in self.nodes.items() if node["products"]},
             "pois": list(self.pois.values()),
+            "sightings": list(self.sightings.values()),
             "regrowth": self.regrowth.dump(),
         }
         tmp = path.with_suffix(".json.tmp")
@@ -456,6 +501,8 @@ class WorldGraph:
             if nid in self.nodes and isinstance(prods, list):
                 self.nodes[nid]["products"].update(p for p in prods if isinstance(p, str))
         self.regrowth.load(data.get("regrowth"))
+        for row in data.get("sightings") or ():
+            self._sighting(row)
         for poi in data.get("pois") or []:
             if isinstance(poi, dict):
                 self._add_poi(poi)

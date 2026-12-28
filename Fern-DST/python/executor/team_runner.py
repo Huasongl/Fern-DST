@@ -249,7 +249,7 @@ def nearby_loot(o, sweep):
         else:
             products = ("log","charcoal","twigs","pinecone","acorn") if sweep.get("work")=="CHOP" else ORE_ORDER
     elif b.get("prefab")=="wendy" and (b.get("hunger") or 0)>12:
-        products = ("tallbirdegg","froglegs","drumstick","smallmeat","meat","silk","spidergland","monstermeat")
+        products = ("tallbirdegg","gears","pigskin","silk","houndstooth","froglegs","drumstick","smallmeat","meat","spidergland","monstermeat")
         if (not inv.get("abigail_flower") and not o.get("sister_summoned")
                 and not o.get("sister_ready") and not o.get("sister_active")):
             products=("abigail_flower",)+products
@@ -268,7 +268,7 @@ def nearby_loot(o, sweep):
         if sweep and (guid in sweep["seen"] or not number(r.get("x")) or not number(r.get("z"))
                 or math.hypot(sweep["x"]-r["x"],sweep["z"]-r["z"])>5):
             continue
-        if product == "charcoal" and sweep:
+        if (product == "charcoal" and sweep) or product in {"silk", "pigskin", "gears", "houndstooth", "ice"}:
             if (b.get("free_slots") == 0 and not inv.get(product)
                     or product in (o.get("_unsafe_products") or ())
                     or product in (o.get("_team_claimed_products") or ())):
@@ -750,9 +750,27 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
                    and any(f.get("lit") and f.get("prefab") in ("campfire","firepit")
                            and number(f.get("distance")) and 0<=f["distance"]<=3
                            for f in (o.get("refueling") or {}).get("targets") or ()))
+        protected = pending_food(o,tasks)
+        # Preserve up to one pot of fillers while carrying meat or finishing
+        # a visibly loaded pot. An explicit recipe already counts filled slots.
+        meat = ("monstermeat","smallmeat","meat","froglegs")
+        fillers = ("ice","acorn","berries","berries_juicy","carrot")
+        slots = 3 if any(bag.get(p) for p in meat) else 0
+        for pot in (o.get("camp_work") or {}).get("fixtures",()):
+            if pot.get("prefab")!="cookpot" or not pot.get("contents_known"):continue
+            items = pot.get("items") or ()
+            if any(i.get("prefab") in meat for i in items):
+                slots = max(0,4-sum(i.get("count",1) for i in items))
+                break
+        if ratio > .1 and not protected and not o.get("_meal_filtered"):
+            for p in fillers:
+                qty = min(slots,bag.get(p,0))
+                if qty:protected[p]=qty
+                slots -= qty
         choices=[]
         for f in foods:
             p=f.get("prefab")
+            if ratio > .1 and protected[p] and bag.get(p,0)<=protected[p]:continue
             if (not p or not edible(f) or "monster" in p or p.endswith("_seeds")
                     or p in ("seeds","seeds_cooked") and ratio>.15):continue
             if p in ROAST_ONLY_MEATS:
@@ -836,7 +854,7 @@ def field_heat(o, tasks, now, last_build, warming=False):
     reserve={p.get("prefab") for p in live if p.get("type") in ("give_buddy","deposit","give_owner","cook_load")}
     for fire in sorted(fires,key=lambda f:(not f.get("lit"),f["distance"])):
         fid=fire.get("building_id")
-        fuel=next((p for p in ("pinecone","twiggy_nut","acorn","log","twigs","cutgrass")
+        fuel=next((p for p in ("pinecone","twiggy_nut","log","twigs","cutgrass")
                    if bag.get(p,0)>0 and p not in reserve),None)
         if not fire.get("lit") and not (fuel and "refuel" in caps and fid in sites):continue
         if fire["distance"]>3:
@@ -906,7 +924,7 @@ def field_meal(o, tasks, now, last_build, retry):
             f.get("hunger_delta",0)>0 and f.get("health_delta",-1)>=0 and f.get("sanity_delta",-1)>=0
             and not f.get("container_guid") and bag.get(f.get("prefab")) for f in foods):
         foods=eligible  # last-resort bite, not a standing exception for all low hunger
-    choice=trail_stop(dict(o,foods=foods),None,[],ores=())
+    choice=trail_stop(dict(o,foods=foods,_meal_filtered=bool(need)),None,[],ores=())
     if choice and choice[0]=="eat":
         p=choice[1]
     else:
@@ -964,6 +982,7 @@ class ActorRunner:
                  world_graph=None, team_completed_provider=None, team_positions_provider=None):
         self.client, self.planner, self.execute = client, planner, execute
         self.buddy_id = buddy_id
+        self.side_meal = None
         self.pending_work = self.sweep = None
         self.pack_retry = self.loot_retry = self.trail_retry = 0
         self.transfer_until=self.meal_retry=0
@@ -1039,6 +1058,20 @@ class ActorRunner:
             planner.set_query_handler(query)
 
     def trace(self, event, **fields):
+        if event == "action_queued":
+            self._action_evidence = None
+            args = fields.get("args") or {}
+            guid = args.get("target_guid")
+            source = {"collect":"nearby", "attack":"enemies", "work":"work_targets"}.get(fields.get("op"))
+            if guid and source:
+                obs = self.observed or {}
+                target = next((r for r in obs.get(source) or () if r.get("guid") == guid), {})
+                product = target.get("product")
+                facts = {"target_guid":guid, **{k:target[k] for k in ("prefab","product","x","z") if k in target}}
+                if product:
+                    facts["before"] = ((obs.get("buddy") or {}).get("inventory") or {}).get(product, 0)
+                fields["evidence"] = facts
+                self._action_evidence = fields["action_id"], facts
         self.events.write({"timestamp_utc": datetime.now(timezone.utc).isoformat(), "event": event,
                            "revision": self.basis[2] if self.basis else None,
                            **({"buddy_id": self.buddy_id} if self.buddy_id else {}), **fields})
@@ -1302,7 +1335,19 @@ class ActorRunner:
                 eaten = action["data"].get("eaten_prefab")
                 if isinstance(eaten,str) and re.fullmatch(r"[a-z0-9_]{1,60}",eaten):
                     meal["eaten_prefab"] = eaten
-            self.trace("action_result", action_id=self.active[0], status=action["status"], reason=action.get("reason"), task_id=task_id, **meal)
+            data = action.get("data") or {}
+            evidence = {k:data[k] for k in ("target_guid","target_prefab","actor_hits","sister_hits",
+                        "initial_hp","remaining_hp") if isinstance(data,dict) and k in data}
+            prior = getattr(self, "_action_evidence", None)
+            if prior and prior[0] == finished_id:
+                evidence = {**prior[1], **evidence}
+                actor = observed.get("buddy") or {}
+                pos = actor.get("position") or {}
+                evidence.update({f"actor_{k}":pos[k] for k in ("x","z") if k in pos})
+                if "before" in evidence and "inventory" in actor:
+                    evidence["observed_after"] = (actor["inventory"] or {}).get(evidence["product"], 0)
+            self.trace("action_result", action_id=finished_id, status=action["status"], reason=action.get("reason"),
+                       task_id=task_id, **({"evidence":evidence} if evidence else {}), **meal)
             self.active = None
             if kind == "stay" and action["status"] == "completed":
                 self.stay_ack = (task_id, self.task_time())
@@ -1320,11 +1365,20 @@ class ActorRunner:
                     self.sweep = dict(self.pending_work,until=time.monotonic()+24,left=10,seen=set())
                 self.pending_work = None
             if kind == "loose_pickup":
+                pending, self.side_meal = self.side_meal, None
+                if pending and pending[0] == finished_id:
+                    self.tasks.credit_side_meal(pending[1], pending[2], action)
                 if self.sweep and task_id in ("chop_loot","mine_loot","dig_loot"):
                     extra=set((action.get("data") or {}).get("picked") or ()) - self.sweep["seen"]
                     self.sweep["left"]-=len(extra)
                     self.sweep["seen"].update(extra)
                 if action["status"]!="completed" and task_id!="trail_ore":
+                    if (task_id == "mine_loot" and self.sweep and self.sweep.get("last_product") == "ice"
+                            and action.get("reason") == "target_unavailable" and self.sweep["left"] > 0
+                            and not self.sweep.get("rescans") and time.monotonic() < self.sweep["until"]):
+                        self.sweep.update(products=("ice",), rescans=1, await_drop=True)
+                        self.loot_retry = 0
+                        return
                     if task_id == "chop_loot" and _rescan_charcoal(self.sweep, action):
                         self.loot_retry = 0
                         self.trace("charcoal_rescan", attempt=self.sweep["rescans"])
@@ -1407,6 +1461,8 @@ class ActorRunner:
                 action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
                 if resume:
                     self.tasks.clear_task_deferrals(resume)
+                elif op == "eat":
+                    self.side_meal = (action["id"], args["prefab"], args["task_key"])
                 self.active=(action["id"],resume or "field_meal","eat" if resume else "loose_pickup")
                 if op=="place":self.build_action=action["id"]
                 self.trace("action_queued",action_id=action["id"],task_id=resume or "field_meal",op=op,args=args)
@@ -1486,6 +1542,8 @@ class ActorRunner:
                 self.loot_retry=now+(2 if op=="collect" else 4)
                 label="dusk_local" if observed["world"]["phase"]=="dusk" else "trail_seed"
                 action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
+                if op == "eat":
+                    self.side_meal = (action["id"], args["prefab"], args["task_key"])
                 self.active=(action["id"],label,"loose_pickup")
                 self.trace("action_queued",action_id=action["id"],task_id=label,op=op,args=args)
                 return
@@ -1590,6 +1648,8 @@ class ActorRunner:
                     else:
                         self.trail_retry=now+(12 if value=="petals" else 3)
                     action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
+                    if op == "eat":
+                        self.side_meal = (action["id"], args["prefab"], args["task_key"])
                     self.active=(action["id"],label,"loose_pickup")
                     self.trace("action_queued",action_id=action["id"],task_id=label,op=op,args=args)
                     self.idle_since=None

@@ -116,8 +116,10 @@ def _meal_options(obs, tasks, stock):
     return [row for _,row in sorted(options.values(), key=lambda pair: pair[0])[:3]]
 
 
-def _wendy_facts(facts, obs, tasks, stock):
+def _wendy_facts(facts, obs, tasks, stock, board):
     from common.camp_work import pending_food
+    from team_capabilities.planning.wendy_outlook import outlook
+    facts["出门核对"] = outlook(obs, board)
     actor = obs["buddy"]
     farm = obs.get("farm") or {}
     work = obs.get("camp_work") or {}
@@ -179,6 +181,8 @@ def camp_facts(row):
     wicker = (obs.get("buddy") or {}).get("prefab") == "wickerbottom"
     extras = ("shovel", "farm_hoe", "wateringcan", "papyrus", "book_horticulture",
               "book_horticulture_upgraded", "bookstation", "birdtrap", "birdcage") if wicker else ()
+    if (obs.get("buddy") or {}).get("prefab") == "wendy":
+        extras = ("footballhat", "hambat", "hammer", "sewing_kit", "spear", "treasurechest")
     for key in ("researchlab", "cookpot", "cutstone", "firepit", "researchlab2",
                 "boards", "transistor", "rope", "heatrock", "winterhat", "beefalohat",
                 "earmuffshat", "tent", "icebox", "farm_plow_item") + extras:
@@ -215,7 +219,7 @@ def camp_facts(row):
                 survey["本次载入该营地累计"] = garden["history"]
             facts["移栽复查"] = survey
     if (obs.get("buddy") or {}).get("prefab") == "wendy":
-        _wendy_facts(facts, obs, tasks, stock)
+        _wendy_facts(facts, obs, tasks, stock, row.get("current_task_board") or {})
     if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
         farm = obs.get("farm") or {}
         if "farm_plot" in (obs.get("capabilities") or ()):

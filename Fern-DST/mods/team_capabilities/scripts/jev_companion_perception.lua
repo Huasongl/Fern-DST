@@ -246,8 +246,12 @@ function M.new(G,E)
                             row.room_type=topology:match("([^:]+)$")
                         end
                     end
-                    if row.land and G.RoadManager and G.RoadManager.IsOnRoad and G.RoadManager:IsOnRoad(x,0,z) then
+                    if row.land and row.tile and row.tile==tiles.ROAD then
                         row.road=true
+                        row.road_kind="cobblestone"
+                    elseif row.land and G.RoadManager and G.RoadManager.IsOnRoad and G.RoadManager:IsOnRoad(x,0,z) then
+                        row.road=true
+                        row.road_kind="trail"
                     end
                     cache.cells[#cache.cells+1]=row
                 end
@@ -282,7 +286,13 @@ function M.new(G,E)
                         seen_poi[dedup]=true
                         pois[#pois+1]={guid=e.GUID,prefab=e.prefab,kind=kind,
                             x=math.floor(ex*100+.5)/100,z=math.floor(ez*100+.5)/100}
-                        if e.prefab=="pond" then
+                        if e.prefab=="spiderden" then
+                            local c=e.components or {}
+                            local row=pois[#pois]
+                            row.stage=(e.data and e.data.stage) or (c.growable and c.growable.stage)
+                            row.health=c.health and c.health.currenthealth
+                            row.guards_inside=c.childspawner and c.childspawner.childreninside
+                        elseif e.prefab=="pond" then
                             frog_window(e,pois[#pois])
                             fish_window(e,pois[#pois])
                         end

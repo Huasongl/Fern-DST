@@ -77,7 +77,7 @@ test("food telemetry preserves negative effects and native eating counts success
     w.items={}
     assert(not w.action.validfn())
     w.action.fail()
-    assert(w.native.progress(a,failed,r)=="failed" and r.transfer_totals.meal.count==0)
+    assert(w.native.progress(a,failed,r)=="failed" and failed.receipt.count==0 and r.transfer_totals.meal==nil)
     w.items={item}
     local q={op="eat",args=args}
     assert(w.native.start(a,q,r))
@@ -97,6 +97,31 @@ test("work targets expose actual drops and exclude buildings, burning or distant
     rock.prefab="wall_stone";assert(not w.native.work_target(w.actor,rock.GUID))
     tree.components.burnable={IsBurning=function() return true end};assert(not w.native.work_target(w.actor,tree.GUID))
     tree.components.burnable=nil;tree.x=30;assert(not w.native.work_target(w.actor,tree.GUID))
+end)
+
+test("pig house salvage is isolated, rechecked and requires explicit solo host intent",function()
+    local w=fixture();local a=w.actor
+    local h=w:workable(2,"pighouse","HAMMER")
+    w.G.AllPlayers={a};w.G.ACTIONS.HAMMER="HAMMER";w.G.TheWorld.state={isday=true}
+    w.env.is_host_manager=function() return true end
+    a._jev_companion_slot={host_manager=true}
+    a._jev_companion_places={home={x=0,z=0}}
+    assert(not w.native.work_target(a,2))
+    a._jev_companion_places.home.x=70
+    h._jev_player_house=true;assert(not w.native.work_target(a,2));h._jev_player_house=nil
+    local pig=w:entity(3,"pigman",4,0)
+    assert(not w.native.work_target(a,2));pig.valid=false
+    assert(w.native.work_target(a,2).work=="HAMMER")
+    local r={is_self=true,host_return=true,buddy=a,player=a}
+    local q={op="work",args={target_guid=2,work="HAMMER"}}
+    w.equipped=w:tool(4,"HAMMER")
+    assert(not w.native.start(a,q,r))
+    q.args.salvage_house=true
+    w.G.AllPlayers[2]={};assert(not w.native.start(a,q,r));w.G.AllPlayers[2]=nil
+    assert(w.native.start(a,q,r) and w.action.target==h)
+    h.left=0;w.action.success()
+    local status,reason=w.native.progress(a,q,r)
+    assert(status=="completed" and reason=="work_finished")
 end)
 
 local function stow_fixture()
@@ -172,6 +197,46 @@ test("real-world tree, mining and equipment IDs are independent of coordinate li
         w.ents[id]=tree
         assert(not w.native.start(w.actor,{op="work",args={target_guid=id,work="CHOP"}}))
     end
+end)
+
+test("combat distinguishes own hits, sister hits and a lost target",function()
+    local w=fixture()
+    local a=w.actor
+    w.env.now=function() return 1 end
+    local e=w:entity(56,"spider")
+    local pet={}
+    a.components.combat={CanTarget=function() return true end,SetTarget=function() end}
+    a.components.ghostlybond={summoned=true,ghost=pet}
+    e.components.health={IsDead=function() return false end,currenthealth=100}
+    e.components.combat={}
+    local events={}
+    e.ListenForEvent=function(_,k,fn) events[k]=fn end
+    e.RemoveEventCallback=function(_,k,fn) assert(events[k]==fn);events[k]=nil end
+    local q={op="attack",args={target_guid=56}}
+    assert(w.native.start(a,q,{}))
+    for _,attacker in ipairs({a,pet,{}}) do events.attacked(e,{attacker=attacker,damage=10}) end
+    events.attacked(e,{attacker=pet,damage=20,damageresolved=0})
+    assert(q.actor_hits==1 and q.sister_hits==1)
+    q.close_combat()
+    assert(not next(events))
+    e.valid=false
+    assert(w.native.progress(a,q)=="interrupted")
+    q.target_died=true
+    assert(select(2,w.native.progress(a,q))=="target_killed")
+end)
+
+test("ice layer, unchanged work, and empty glacier are distinct",function()
+    local w=fixture();local ice=w:workable(2,"rock_ice","MINE");w.equipped=w:tool(3,"MINE")
+    local function mine(stage)
+        local q={op="work",args={target_guid=2,work="MINE"}}
+        ice.stage="medium";ice.left=1
+        assert(w.native.start(w.actor,q));ice.stage=stage;ice.left=4
+        w.action.success()
+        return select(2,w.native.progress(w.actor,q))
+    end
+    assert(mine("short")=="work_progressed")
+    assert(mine("medium")=="work_did_not_progress")
+    assert(mine("empty")=="work_finished")
 end)
 
 test("final chop keeps the original counter when DST replaces the tree with a diggable stump",function()
@@ -257,6 +322,17 @@ test("server native dispatch is versioned, deduplicated and interrupted by a new
     assert(not server.owners.A.active and w.stops>=1)
     w.pending.done();w.items[#w.items+1]=w:entity(11,"axe");server:tick()
     assert(q.last.status=="interrupted")
+end)
+
+test("camp snapshot reports sewing kit costs before any recipe query",function()
+    local w=fixture()
+    w.recipes.sewing_kit={name="sewing_kit",product="sewing_kit",
+        ingredients={{type="silk",amount=8},{type="log",amount=1},{type="houndstooth",amount=2}},level={SCIENCE=2}}
+    w.ingredients=false
+    local row=w.native.snapshot(w.actor,{}).recipes.sewing_kit
+    assert(row and not row.ready and row.product=="sewing_kit")
+    assert(row.ingredients[1].prefab=="silk" and row.ingredients[1].missing==8)
+    assert(row.ingredients[3].prefab=="houndstooth" and row.ingredients[3].missing==2)
 end)
 
 test("recipe wire budgets preserve pagination and bound the snapshot catalogue",function()

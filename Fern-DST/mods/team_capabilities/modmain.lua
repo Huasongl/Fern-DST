@@ -60,6 +60,22 @@ local function ensure_pairing_loaded()
 end
 AddPrefabPostInit("wilson",function(inst) Presentation.attach(G,inst) end)
 AddPlayerPostInit(function(inst) Presentation.attach(G,inst) end)
+AddPrefabPostInit("pighouse",function(inst)
+    if not G.TheWorld.ismastersim then return end
+    inst:ListenForEvent("onbuilt",function(house) house._jev_player_house=true end)
+    local save,load=inst.OnSave,inst.OnLoad
+    inst.OnSave=function(house,data,...)
+        if house._jev_player_house then data.jev_player_house=true end
+        if save then return save(house,data,...) end
+    end
+    inst.OnLoad=function(house,data,...)
+        if data and data.jev_player_house then house._jev_player_house=true end
+        if load then return load(house,data,...) end
+    end
+end)
+AddPrefabPostInit("trap",function(inst)
+    if G.TheWorld.ismastersim then require("jev_nextgen_primitives").attach_trap(inst) end
+end)
 AddPrefabPostInit("treasurechest",function(inst)
     if G.TheWorld.ismastersim then require("jev_home_farm").attach_storage(inst) end
 end)

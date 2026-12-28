@@ -285,6 +285,13 @@ class TaskService:
         task_id = active[1]
         if task_id is None:
             return
+        # A matching meal order must not interrupt a native roast between cook and eat.
+        pending = getattr(actor, "side_meal", None)
+        if (board and pending and pending[0] == active[0] and active[2] == "loose_pickup"
+                and any(t["target"]["type"] == "eat" and t["target"]["prefab"] == pending[1]
+                        and not t.get("depends_on") and t.get("status") not in ("done", "failed", "expired")
+                        for t in board["tasks"])):
+            return
         old = next((task for task in actor.plan["tasks"] if task["id"] == task_id), None) if actor.plan else None
         new = next((task for task in board["tasks"] if task["id"] == task_id), None) if board else None
         if old and new and all(old.get(key) == new.get(key) for key in ("priority", "focus", "depends_on")) and task_signature(old) == task_signature(new):
@@ -293,6 +300,7 @@ class TaskService:
         actor.active = (record["id"], None, "stop")
         if hasattr(actor,"trace"):
             with suppress(Exception):
+                actor.trace("action_queued", task_id=None, action_id=record["id"], op="stop", args={})
                 actor.trace("task_stop",task_id=task_id,action_id=active[0],stop_id=record["id"],
                             reason="board_cleared" if board is None else "removed" if not new else "changed")
         return task_id

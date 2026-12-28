@@ -27,7 +27,7 @@ EMERGENCY_RESERVES: dict[str, int] = {
 }
 
 # Most economical first for firepit / campfire / firesuppressor.
-# Tier 1: pinecone / twiggy_nut / acorn / spoiled_food (low-value waste)
+# Tier 1: pinecone / twiggy_nut / spoiled_food (low-value waste)
 # Tier 2: cutgrass / twigs (surplus above reserve)
 # Tier 3: log (surplus above reserve)
 # Tier 4: poop / guano (lower priority than logs/twigs; skipped if farm manure needed)
@@ -36,7 +36,6 @@ EMERGENCY_RESERVES: dict[str, int] = {
 BURNABLE_FUEL_RANK: tuple[str, ...] = (
     "pinecone",
     "twiggy_nut",
-    "acorn",
     "spoiled_food",
     "cutgrass",
     "twigs",
@@ -80,7 +79,6 @@ UPSTREAM_REFUEL_PREFABS: frozenset[str] = frozenset({
     "log",
     "charcoal",
     "pinecone",
-    "acorn",
     "twiggy_nut",
     "twigs",
     "cutgrass",
@@ -95,7 +93,6 @@ ALL_FIXTURE_TARGETS: frozenset[str] = BURNABLE_TARGETS | COLDFIRE_TARGETS
 SMALL_BURNABLES: frozenset[str] = frozenset({
     "pinecone",
     "twiggy_nut",
-    "acorn",
     "spoiled_food",
     "cutgrass",
     "twigs",

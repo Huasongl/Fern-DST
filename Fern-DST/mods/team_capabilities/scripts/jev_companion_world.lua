@@ -1403,7 +1403,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         state.enemies=native.enemies(a,player,entities)
         state.guarding=r.guard_enemy~=nil
-        if a.prefab=="wendy" and not is_self then E.sister_status(a,state) end
+        if a.prefab=="wendy" then E.sister_status(a,state) end
         state.capabilities[#state.capabilities+1]="visit_building"
         state.capabilities[#state.capabilities+1]="home"
         state.capabilities[#state.capabilities+1]="refuel"

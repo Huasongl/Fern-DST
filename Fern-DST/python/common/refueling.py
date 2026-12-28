@@ -4,7 +4,7 @@ from common.task_timing import number
 from common.thermal import refuel_pause
 
 FIRE_PREFABS = {"campfire", "firepit", "coldfire", "coldfirepit", "firesuppressor"}
-FUEL_PREFABS = {"log", "charcoal", "pinecone", "acorn", "twiggy_nut", "twigs", "cutgrass", "nitre"}
+FUEL_PREFABS = {"log", "charcoal", "pinecone", "twiggy_nut", "twigs", "cutgrass", "nitre"}
 
 
 def validate_target(target):

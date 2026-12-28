@@ -78,6 +78,23 @@ assert(p.rabbit_traps(a,{item})[1].ready)
 item._jev_trapper=41
 assert(not p.start(a,check,r))
 item._jev_trapper=a.GUID
+local put_away
+item.ListenForEvent=function(_,event,fn) if event=="onputininventory" then put_away=fn end end
+item.OnSave=function(_,data) data.original=true;return {47} end
+item.OnLoad=function(_,data) assert(data.original) end
+require("jev_nextgen_primitives").attach_trap(item)
+item._jev_trapper_user="owner"
+local saved={}
+assert(item:OnSave(saved)[1]==47)
+put_away(item)
+item:OnLoad(saved)
+a.userid="stranger"
+assert(#p.rabbit_traps(a,{item})==0)
+a.userid="owner"
+assert(p.rabbit_traps(a,{item})[1].ready)
+put_away(item)
+assert(#p.rabbit_traps(a,{item})==0)
+item._jev_trapper=a.GUID
 inv.IsFull=yes
 assert(p.step(a,check,r)=="failed")
 inv.IsFull=no

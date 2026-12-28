@@ -60,6 +60,27 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(state["portrait_coding"], coding)
         self.assertEqual(state["host_label"], label)
 
+    def test_wendy_solo_ready_then_play(self):
+        self.cfg.update(host="wendy", solo=True, daily_plan=True, phase="ready")
+        self.con.execute("DELETE FROM events WHERE actor='buddy1'")
+        self.con.commit()
+        state = self.current()
+        self.assertEqual(state["rows"], [["肥鱼", "等待入场", None]])
+        self.assertEqual(state["phase"], "准备中")
+        self.assertEqual(state["challenge"], 40)
+        self.con.execute("DELETE FROM events")
+        detail = json.dumps({"hunger": 91, "inventory": {"rocks": 6}})
+        self.con.execute("INSERT INTO events VALUES (NULL, ?, 'buddy1', 'observed_board', ?, NULL, NULL, NULL)",
+                         (self.cfg["world"], detail))
+        self.con.commit()
+        state = self.current()
+        self.assertEqual(state["phase"], "暂停中")
+        self.assertEqual(len(state["rows"]), 1)
+        self.assertEqual(state["rows"][0][2], 91)
+        self.assertEqual(state["today"][0], ["温蒂单人挑战", "第 4 / 40 天", False])
+        self.assertGreater(len(state["today"]), 1)
+        self.assertTrue(all("小克" not in board.solo_goal(i) for i in range(1, 41)))
+
     def test_default_host(self):
         expected = ("/host.png", "/host-coding.png", "小克·房主")
         self.assert_portrait(board.preview_state({}), *expected)

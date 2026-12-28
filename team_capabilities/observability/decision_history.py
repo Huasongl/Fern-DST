@@ -79,7 +79,7 @@ class Observer:
                     if not isinstance(o,dict):continue
                     slot=o.get('buddy_id')
                     kind=o.get('event')
-                    if slot not in SLOTS or kind not in ('action_result','action_queued','task_deferred'):continue
+                    if slot not in SLOTS or kind not in ('action_result','action_queued','task_deferred','task_stop'):continue
                     t=stamp(o['timestamp_utc'])
                 except (TypeError,AttributeError,ValueError,KeyError,OverflowError):continue
                 matches={w for w,ts in windows[slot] if ts-7<=t<=ts+.05}
@@ -87,10 +87,22 @@ class Observer:
                     f.seek(start);break
                 world=next(iter(matches)) if len(matches)==1 else 'unassigned'
                 aid=o.get('action_id')
-                if kind=='action_result' and aid:
+                if kind in ('action_result','task_stop') and aid:
                     row=self.conn.execute("SELECT world FROM events WHERE actor=? AND action=? AND kind='action_queued' ORDER BY id DESC LIMIT 1",(slot,aid)).fetchone()
                     if row:world=row[0]
                 detail=subset(o,'op reason status')
+                if kind == "task_stop" and isinstance(o.get("stop_id"), str):
+                    detail["stop_id"] = o["stop_id"][:64]
+                facts = o.get("evidence")
+                if isinstance(facts, dict):
+                    info = {k:facts[k] for k in ("target_guid","actor_hits","sister_hits","initial_hp",
+                            "remaining_hp","x","z","actor_x","actor_z","before","observed_after")
+                            if type(facts.get(k)) in (int,float) and abs(facts[k]) <= 2**53}
+                    for k in ("prefab","product","target_prefab"):
+                        if isinstance(facts.get(k),str) and re.fullmatch(r"[a-z0-9_]{1,64}",facts[k]):
+                            info[k]=facts[k]
+                    if info:
+                        detail["evidence"]=info
                 detail['args']=subset(o.get('args') or {},'prefab recipe_id count product products target_buddy_id x z')
                 # Per-world building references only. Never persist the rest of the RPC payload.
                 if kind=='action_queued' and isinstance(o.get('args'),dict):

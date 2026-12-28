@@ -44,3 +44,14 @@ enter(w,20)
 w.fire()
 enter(w,21)
 assert(not w.fire and count==3)
+G.TheWorld=fresh()
+w=G.TheWorld
+assert(review.install(G,{session="local",days=40}))
+for _,day in ipairs({1,20,21,40}) do
+    enter(w,day)
+    w.fire()
+    enter(w,day)
+    assert(not w.fire)
+end
+enter(w,41)
+assert(not w.fire and count==7)

@@ -67,3 +67,10 @@ Copy-Item live\live_round.example.json live\live_round.json
 - 早期鼠标和敲键盘的 SVG 片段保存在 `archive/`，页面不会加载，服务也不提供访问。
 - 页面没有浏览器写入接口。请勿把密钥、私聊、观众输入或本机路径写进公开目标。
 - 在仓库根目录运行 `.\venv\Scripts\python.exe -B -m unittest discover -s live -q`，用临时存档和临时数据库检查状态读取。
+
+
+### 温蒂单人 40 夜
+
+沿用相同的浏览器源。配置文件 live_round.json 需绑定新局的 cluster、session、world 和 start，另设 host 为 wendy、solo 为 true、phase 为 ready、daily_plan 为 true、run 为 1。出发前显示等待入场，收到本局第一份温蒂状态后才显示实际数据。任务文案只供观众参考，不向角色派单。关闭 daily_plan 后可用 goal 指定当天目标。
+
+仅在此局的本地 jev_local_review_settings.lua 中填入实际地表 session 和 days=40。没配置天数时仍按 20 夜处理。房主进入游戏后核实客户端的 FernDailyReview armed。入夜 15 秒自动请求暂停，验收和回档由操作者处理。失败时按清晨快照的 cycles 和 phase 核对目标，回到同一天清晨后增加 run，并把 start 设为这次尝试的首条事件编号，避免累计上一轮数据。

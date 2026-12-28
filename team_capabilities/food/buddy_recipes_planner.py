@@ -59,6 +59,7 @@ INGREDIENT_TAGS: tuple[str, ...] = (
     "ice",
     "dairy",
     "fish",
+    "seed",
 )
 
 # Authentic DST ingredient tag table:
@@ -157,7 +158,8 @@ INGREDIENT_VALUES: dict[str, dict[str, float]] = {
     "butter": {"dairy": 1.0},
     "goatmilk": {"dairy": 1.0},
     "twigs": {"inedible": 1.0},
-    "acorn_cooked": {"fruit": 0.5},
+    "acorn": {"seed": 1.0},
+    "acorn_cooked": {"seed": 1.0},
 }
 
 # Opportunity-cost table used for anti-waste filler efficiency (lower = cheaper).
@@ -173,6 +175,7 @@ INGREDIENT_COSTS: dict[str, float] = {
     "kelp_dried": 2.0,
     "red_cap": 2.0,
     "red_cap_cooked": 2.1,
+    "acorn": 2.2,
     "acorn_cooked": 2.2,
     "monstermeat": 2.5,
     "cookedmonstermeat": 2.6,
@@ -595,7 +598,6 @@ def _compute_tags_and_counts(items: tuple[str, ...]) -> tuple[dict[str, float], 
     watermelon_n = 0
     eggplant_n = 0
     berries_n = 0
-    acorn_cooked_n = 0
     honey_n = 0
     twigs_n = 0
 
@@ -610,8 +612,6 @@ def _compute_tags_and_counts(items: tuple[str, ...]) -> tuple[dict[str, float], 
             eggplant_n += 1
         elif item in _BERRY_PREFABS:
             berries_n += 1
-        elif item == "acorn_cooked":
-            acorn_cooked_n += 1
         elif item == "honey":
             honey_n += 1
         elif item == "twigs":
@@ -622,7 +622,6 @@ def _compute_tags_and_counts(items: tuple[str, ...]) -> tuple[dict[str, float], 
         "watermelon": watermelon_n,
         "eggplant": eggplant_n,
         "berries": berries_n,
-        "acorn_cooked": acorn_cooked_n,
         "honey": honey_n,
         "twigs": twigs_n,
         "froglegs": sum(i in ("froglegs", "froglegs_cooked") for i in items),
@@ -658,7 +657,7 @@ def _matching_dishes(tags: dict[str, float], counts: dict[str, int]) -> list[str
     if fish >= 0.5 and counts["twigs"] == 1 and inedible <= 1.0:
         matches.append("fishsticks")
     if (
-        counts["acorn_cooked"] >= 1
+        tags["seed"] >= 1
         and counts["berries"] >= 1
         and fruit >= 1.0
         and meat == 0.0

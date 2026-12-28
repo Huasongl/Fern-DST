@@ -55,6 +55,19 @@ function M.new(env)
     local function finish(r,status,reason,data)
         local q=r.active;if not q then return end
         if q.close_pond then q.close_pond() end
+        if q.op=="attack" and q.attack_target then
+            if q.close_combat then q.close_combat() end
+            local t=q.attack_target
+            local hp=t:IsValid() and t.components.health and t.components.health.currenthealth
+            data=data or {}
+            data.target_guid=q.args.target_guid
+            data.target_prefab=q.target_prefab
+            data.initial_hp=q.target_hp_before
+            if q.target_died then data.remaining_hp=0
+            elseif hp then data.remaining_hp=math.floor(hp+0.5) end
+            data.actor_hits=q.actor_hits
+            data.sister_hits=q.sister_hits
+        end
         if r.buddy and r.buddy._jev_pending_bin and r.buddy._jev_pending_bin.request==q then
             r.buddy._jev_pending_bin=nil
         end
@@ -453,7 +466,7 @@ function M.new(env)
                         local limit=q.op=="pond_fish" and 55 or q.op=="work" and q.args.continuous and 14
                             or q.op=="sleep_in_tent" and math.max(30,(tonumber((q.args or {}).max_duration_s) or 90)+20)
                             or (q.op=="kite_to_landmark" and 18
-                            or (q.op=="attack" and (q.target_prefab=="tallbird" and 66 or 14)
+                            or (q.op=="attack" and (q.target_prefab=="tallbird" and 66 or 21)
                             or ((q.op=="ignite_ground_item" or q.op=="deploy_structure_item" or q.op=="give_entity") and 14 or 8)))
                         if status then finish(r,status,reason,data)
                         elseif now-q.started>=limit then finish(r,"failed","action_timeout") end

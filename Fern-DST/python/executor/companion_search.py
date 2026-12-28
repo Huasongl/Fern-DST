@@ -742,19 +742,30 @@ class ResourceSearch:
             return self._offered_first_legs(points, max_distance, relax_recent=True)
         return origin, first_legs, queue
 
-    def _step_toward_point(self, points, target_x, target_z, max_distance):
+    def _road_credit(self, cell):
+        info = self.cells.get(cell, {})
+        if not info.get("road"):
+            return 0.
+        return 1.0 if info.get("road_kind") == "cobblestone" else .6
+
+    def _step_toward_point(self, points, target_x, target_z, max_distance, *, exact=False):
         """Route along observed grid (<=320u) toward (target_x, target_z), else pick closest safe offered leg."""
         target_cell = cell_at(target_x, target_z)
         origin, first_legs, queue = self._offered_first_legs(points, max_distance)
         if not first_legs:
             return None
+        # Give a small travel discount only to known roads. Keep the
+        # actual lengths for the route limit; never create an unoffered leg.
+        queue = [(dist - self._road_credit(cell), dist, neg, first, cell)
+                 for dist, neg, first, cell in queue]
+        heapq.heapify(queue)
         visited = {origin}
         # An unreachable portal on the opposite shore must not lure us into
         # the same dead end on consecutive passes.
         best_cell_dist = math.dist(self.position,(target_x,target_z)) - 1
         best_first = None
         while queue:
-            distance, first_distance, first, cell = heapq.heappop(queue)
+            cost, distance, first_distance, first, cell = heapq.heappop(queue)
             if cell in visited:
                 continue
             visited.add(cell)
@@ -769,8 +780,9 @@ class ResourceSearch:
                 for dx, dz in NEIGHBORS:
                     ncell = (gx + dx, gz + dz)
                     if ncell not in visited and ncell not in self.detour_cells and self.cells.get(ncell, {}).get("land"):
-                        heapq.heappush(queue, (distance + CELL, first_distance, first, ncell))
-        return first_legs.get(best_first)
+                        heapq.heappush(queue, (cost + CELL - self._road_credit(ncell),
+                                               distance + CELL, first_distance, first, ncell))
+        return None if exact else first_legs.get(best_first)
 
     def _crosses_water(self,x,z):
         ax,az=self.position
@@ -872,22 +884,10 @@ class ResourceSearch:
             return None
         # Level 1: direct local grid Dijkstra if target cell is known land within 320u
         if self.cells.get(target_cell, {}).get("land"):
-            origin, first_legs, queue = self._offered_first_legs(points, max_distance)
-            visited = {origin}
-            while queue:
-                distance, first_distance, first, cell = heapq.heappop(queue)
-                if cell in visited:
-                    continue
-                visited.add(cell)
-                if cell == target_cell:
-                    self.strategy = "waypoint"
-                    return first_legs[first]
-                if distance + CELL <= KNOWN_ROUTE_LIMIT:
-                    gx, gz = cell
-                    for dx, dz in NEIGHBORS:
-                        ncell = (gx + dx, gz + dz)
-                        if ncell not in visited and ncell not in self.detour_cells and self.cells.get(ncell, {}).get("land"):
-                            heapq.heappush(queue, (distance + CELL, first_distance, first, ncell))
+            leg = self._step_toward_point(points, target_x, target_z, max_distance, exact=True)
+            if leg is not None:
+                self.strategy = "waypoint"
+                return leg
         if connected_only:
             # A nearer point on the same shore may never reach the opposite bank.
             return None
@@ -1534,7 +1534,10 @@ class ResourceSearch:
                 else:
                     cost -= 18.0 * alignment
             elif on_road:
-                cost -= ROAD_EXPLORE_BONUS
+                cost -= ROAD_EXPLORE_BONUS + self._road_credit(cell)
+                if poi_prefabs and set(poi_prefabs) & {"pigking", "pighouse"}:
+                    # A road through a suitable biome is a lead, not proof of a village.
+                    cost -= 3 * self._road_credit(cell)
             return (first in dry, cost + (0 if dir_vec is not None else dry.get(first,0)), distance)
 
         chosen_first, goal, _, _, matches_prior, on_road = min(frontiers, key=score)

@@ -197,6 +197,13 @@ function M.new(env)
         for id,pending in pairs(self.requests) do
             local req=pending.request
             local limit=req.op=="state" and 3 or req.op=="pond_fish" and 65 or req.op=="work" and req.args and req.args.continuous and 17 or 10
+            -- A normal duel can last 20s, a tallbird duel 65s. Extend only
+            -- while fresh server snapshots still confirm this specific action.
+            local live=self.snapshot and self.snapshot.action
+            if req.op=="attack" and live and live.id==id and live.op=="attack"
+                and now-self.last_snapshot<=4 then
+                limit=70
+            end
             if now-pending.at>limit then expired[#expired+1]=id end
         end
         for _,id in ipairs(expired) do

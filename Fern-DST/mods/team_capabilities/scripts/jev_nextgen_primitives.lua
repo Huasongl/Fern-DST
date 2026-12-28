@@ -3,6 +3,26 @@
 local CampMemory=require("jev_camp_memory")
 local M = {}
 
+-- A GUID is valid only for one loaded world. Persist player ownership on
+-- the placed entity itself, never infer ownership from a matching position.
+function M.attach_trap(item)
+    local save,load=item.OnSave,item.OnLoad
+    item.OnSave=function(inst,data,...)
+        if inst._jev_trapper_user then data.jev_trapper_user=inst._jev_trapper_user end
+        if save then return save(inst,data,...) end
+    end
+    item.OnLoad=function(inst,data,...)
+        local uid=data and data.jev_trapper_user
+        if type(uid)=="string" and uid~="" then inst._jev_trapper_user=uid end
+        if load then return load(inst,data,...) end
+    end
+    item:ListenForEvent("onputininventory",function(inst)
+        inst._jev_trapper_user=nil
+        inst._jev_trapper=nil
+        inst._jev_trap_time=nil
+    end)
+end
+
 M.CAPABILITIES = {
     "use_inventory_item",
     "ignite_ground_item",
@@ -853,14 +873,16 @@ function M.new(G, E, Storage)
         local item=a.components.inventory:DropItem(entry.item,false,false,G.Vector3(hole.x,0,hole.z),true)
         if not item or not item:IsValid() or not item.components.trap or not item.components.trap.isset
                 or E.distance(item,e)>1.5 then return "failed","trap_not_set" end
-        -- Remember only this actor's own placements for this world session.
+        item._jev_trapper_user=type(a.userid)=="string" and a.userid~="" and a.userid or nil
         item._jev_trapper=a.GUID
         item._jev_trap_time=E.now()
         return "completed","rabbit_trap_set",{prefab="trap",x=hole.x,z=hole.z,guid=item.GUID}
     end
 
     local function own_trap(a,item)
-        if not item or item.prefab~="trap" or not a.GUID or item._jev_trapper~=a.GUID
+        if not item or item.prefab~="trap" or not a.GUID
+                or (item._jev_trapper_user and item._jev_trapper_user~=a.userid)
+                or (not item._jev_trapper_user and item._jev_trapper~=a.GUID)
                 or not item:IsValid() or item:HasTag("INLIMBO") or item:HasTag("fire") then return end
         local trap=item.components.trap
         if trap and (trap.isset or trap:IsSprung()) then return trap end

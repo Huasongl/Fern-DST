@@ -1,5 +1,5 @@
 """Ephemeral peer speech. Never enqueue a user command or an extra planning turn."""
-import threading,time,re
+import threading,time,re,os
 from math import hypot
 from team_capabilities.perception.safety import by_fire, immediate_risk
 from team_capabilities.runtime.buddy_config import buddy_names
@@ -100,6 +100,7 @@ class PlanConversation:
 class SoloRemarks:
     """Throttle only optional replies attached to normal solo plans."""
     def __init__(self):
+        self.interval=30 if os.environ.get("FERN_LIVE_COMMENTARY")=="1" else CHAT_INTERVAL
         self.identity=None
         self.last=-1e9
         self.recent=deque(maxlen=6)
@@ -131,7 +132,7 @@ class SoloRemarks:
                     and table.category(text,outcome)=="casual")
 
     def allow(self,text,now):
-        return self.safe and now-self.last>=CHAT_INTERVAL and text not in self.recent
+        return self.safe and now-self.last>=self.interval and text not in self.recent
 
     def sent(self,text,now):
         self.last=now

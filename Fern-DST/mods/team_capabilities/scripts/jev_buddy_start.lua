@@ -175,7 +175,7 @@ function M.host(G,get,notice)
         return
     end
     local flow=M.new({mode=mode,team=team,goal=goal})
-    if wicker then
+    if wicker or team=="host_wendy" then
         local enabled,settings=G.pcall(require,"jev_local_review_settings")
         if enabled then require("jev_daily_review").install(G,settings,notice) end
     end

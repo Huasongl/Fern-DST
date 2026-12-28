@@ -321,6 +321,7 @@ def team_plan_json_schema(request_ids: list[str] | None = None) -> dict:
             "whole_stack": {"type": "boolean"},
             "plot_id": {"type": "string"},
             "pond_guid": {"type": "integer"},
+            "hammer_guid": {"type": "integer"},
             "recipe_id": {"type": "string"},
             "allow_search": {"type": "boolean"},
             "source_prefabs": {"type": "array", "items": {"type": "string"}},

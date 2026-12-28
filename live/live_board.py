@@ -1,4 +1,4 @@
-"""Read-only browser source for the four-player livestream."""
+"""Read-only browser source for team and solo livestreams."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -94,6 +94,30 @@ daily_goals = {
     9: "搭帐篷，备好睡前口粮",
     10: "做暖石，备冬帽和过冬口粮",
 }
+
+# On-screen suggestions only. The player can override the goal for a given day.
+wendy_goals = {
+    **daily_goals,
+    1: "找金矿，建一本",
+    2: "收齐木炭，架起第一口锅",
+    3: "和阿比盖尔打肉，做第一锅肉丸",
+    4: "建石火坑，储备燃料",
+    5: "移栽浆果丛，补肥促生长",
+    8: "备好护甲，和姐姐迎战猎犬",
+    20: "核对暖石、冬装和存粮",
+    40: "核对营地和补给，完成四十夜挑战",
+}
+
+
+def solo_goal(day):
+    if day in wendy_goals:
+        return wendy_goals[day]
+    if day < 20:
+        return "备好暖石、冬装和过冬口粮"
+    if day <= 35:
+        return "维持供暖，和姐姐补足肉食"
+    return "准备雨具，恢复营地生产"
+
 
 fix_labels = {
     "heat_clear": "点树后撤出热区再等炭",
@@ -204,7 +228,7 @@ def fire_count(con, start, world):
     return len(fires)
 
 
-def daily_progress(con, start, recent, day, world):
+def daily_progress(con, start, recent, day, world, *, solo=False):
     if day not in (1, 2, 4, 6, 9):
         return []
     seen = set()
@@ -226,7 +250,7 @@ def daily_progress(con, start, recent, day, world):
                 and result.get("status", "completed") == "completed"):
             seen.add((act.get("args") or {}).get("recipe_id"))
     bags = []
-    for slot in names:
+    for slot in ((1,) if solo else names):
         item = recent.get(("buddy" + str(slot), "observed_board"))
         if not item:
             return []
@@ -340,6 +364,7 @@ def preview_state(sample):
 
 def state(*, require_paused=False):
     cfg = round_config()
+    solo = cfg.get("solo") is True and cfg.get("host") == "wendy"
     start = int(cfg["start"])
     world = cfg["world"]
     session = cfg["session"]
@@ -382,6 +407,8 @@ def state(*, require_paused=False):
         )
         recent = {}
         for a, k, d, t, task in rs:
+            if solo and a != "buddy1":
+                continue
             if a not in ("buddy1", "buddy2", "buddy3", "buddy4"):
                 continue
             if (a, k) not in recent:
@@ -391,15 +418,23 @@ def state(*, require_paused=False):
                 recent[a, k] = (info, t)
             if len(recent) == 12:
                 break
-        today = daily_progress(con, start, recent, day, world)
+        today = daily_progress(con, start, recent, day, world, solo=solo)
     finally:
         con.close()
+    if solo:
+        today.insert(0, ["温蒂单人挑战", f"第 {day} / 40 天", day == 40 and cfg["phase"] == "pass"])
+    if solo and cfg["phase"] == "ready" and ("buddy1", "observed_board") not in recent:
+        return dict(day=day, run=int(cfg["run"]), phase="准备中",
+                    rows=[["肥鱼", "等待入场", None]], vitals={}, objectives={},
+                    goal=solo_goal(day), challenge=40, today=today, fixes=[], **portrait_state(cfg))
     if not recent:
         return {}
     rows = []
     vitals = {}
     objectives = {}
     for i, n in names.items():
+        if solo and i != 1:
+            continue
         slot = "buddy" + str(i)
         board, _ = recent.get((slot, "observed_board"), ({}, None))
         action, t = recent.get((slot, "action_queued"), ({}, None))
@@ -459,10 +494,11 @@ def state(*, require_paused=False):
     if phase == "复盘中" and not paused:
         phase = "进行中"
     goal = cfg["goal"]
-    if cfg.get("daily_plan") and cfg["phase"] == "live":
-        goal = daily_goals.get(day, goal)
+    if cfg.get("daily_plan") and cfg["phase"] in ("live", "ready"):
+        goal = solo_goal(day) if solo else daily_goals.get(day, goal)
     return dict(
         today=today,
+        challenge=40 if solo else None,
         day=day,
         run=int(cfg["run"]),
         phase=phase,

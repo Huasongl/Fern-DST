@@ -107,6 +107,61 @@ class NativeBridgeTests(unittest.TestCase):
 
 
 class NativeTaskTests(unittest.TestCase):
+    @staticmethod
+    def meal_receipt(key="bite", status="completed"):
+        return dict(status=status,reason="food_eaten",data=dict(task_key=key,count=1))
+
+    def test_side_meal_coalesces_only_confirmed_berries_for_direct_meal(self):
+        o = snapshot()
+        o["capabilities"].append("eat")
+        o["buddy"]["inventory"] = {"berries": 2}
+        o["foods"] = [dict(prefab="berries",count=2)]
+        runtime = CompanionTasks()
+        runtime.adopt(board(dict(type="inventory",prefab="berries",count=3),
+                            dict(type="eat",prefab="berries",count=3)), o)
+        for key, result in (("other",self.meal_receipt()),("bite",self.meal_receipt(status="failed"))):
+            runtime.credit_side_meal("berries",key,result)
+        self.assertEqual(runtime.view(o)["ready_task_ids"], ["t0"])
+        for _ in range(2):
+            runtime.credit_side_meal("berries","bite",self.meal_receipt())
+        self.assertEqual(runtime.view(o)["ready_task_ids"], ["t1"])
+        _, op, args = runtime.next_action(o)
+        self.assertEqual((op,args["total_count"]), ("eat",2))
+        self.assertEqual(o["buddy"]["inventory"], {"berries":2})
+        runtime.on_result("t1",dict(status="completed",reason="food_eaten",
+                            data=dict(task_key=args["task_key"],count=2)),o)
+        self.assertEqual(runtime.view(o)["status"],"completed")
+
+    def test_side_meal_does_not_supply_an_unrelated_inventory_order(self):
+        o = snapshot()
+        o["buddy"]["inventory"] = {"berries": 2}
+        runtime = CompanionTasks()
+        runtime.adopt(board(dict(type="inventory",prefab="berries",count=3)), o)
+        runtime.credit_side_meal("berries","bite",self.meal_receipt())
+        self.assertEqual(runtime.view(o)["ready_task_ids"], ["t0"])
+
+    def test_pending_field_fish_survives_matching_board_and_counts_once(self):
+        from mcp_server.task_service import TaskService
+        o = snapshot()
+        o["capabilities"].append("eat")
+        o["buddy"]["inventory"] = {"pondfish":1}
+        o["foods"] = [dict(prefab="pondfish",count=1)]
+        runtime = CompanionTasks()
+        plan = runtime.adopt(board(dict(type="eat",prefab="pondfish",count=2)),o)
+        actor = SimpleNamespace(plan=None,active=("a","field_meal","loose_pickup"),
+                                side_meal=("a","pondfish","bite"),buddy_id="buddy1")
+        TaskService.stop_changed_action(None,actor,{},plan)
+        self.assertEqual(actor.active[0],"a")
+        runtime.credit_side_meal("pondfish","bite",self.meal_receipt())
+        _, op, args = runtime.next_action(o)
+        self.assertEqual((op,args["total_count"]),("eat",1))
+        self.assertTrue(args["roast_nearby"])
+        receipt = self.meal_receipt(args["task_key"])
+        runtime.on_result("t0",receipt,o)
+        o["transfer_receipts"] = [receipt["data"]]
+        self.assertEqual(runtime.view(o)["status"], "completed")
+
+
     def test_wicker_caps_are_roast_only_and_require_live_stock(self):
         for cap in ("green_cap", "blue_cap"):
             for role, fresh, health, allowed in (("wendy",1,100,False),("wickerbottom",0,100,False),

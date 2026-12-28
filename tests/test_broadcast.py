@@ -65,6 +65,20 @@ class DynamicPresenter(unittest.TestCase):
         rows["buddy1"]["observation"]["host_manager"]=True
         self.assertEqual(presenter_slot(rows),"buddy1")
 
+    def test_live_commentary_keeps_dedup_and_combat_silence(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ",FERN_LIVE_COMMENTARY="1"):
+            remarks=SoloRemarks()
+        data=single("buddy1","肥鱼")
+        remarks.update(data)
+        remarks.sent("刚到家",0)
+        self.assertFalse(remarks.allow("准备过冬",29))
+        self.assertTrue(remarks.allow("准备过冬",30))
+        self.assertFalse(remarks.allow("刚到家",31))
+        data["members"]["buddy1"]["observation"]["action"]={"op":"attack"}
+        remarks.update(data)
+        self.assertFalse(remarks.allow("准备过冬",60))
+
     def test_asides_require_safety_and_cooldown(self):
         remarks=SoloRemarks()
         data=single("buddy4","米妮")

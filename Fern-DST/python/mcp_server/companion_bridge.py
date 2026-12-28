@@ -346,8 +346,12 @@ class CompanionBridge:
                 if "follow_guids" in args and not valid_batch(nearby,args):
                     raise BridgeError("Invalid nearby gathering batch")
             if op == "work":
-                if type(args.get("target_guid")) is not int or args.get("work") not in {"CHOP", "MINE", "DIG"}:
-                    raise BridgeError("work requires target_guid and CHOP/MINE/DIG")
+                if type(args.get("target_guid")) is not int or args.get("work") not in {"CHOP", "MINE", "DIG", "HAMMER"}:
+                    raise BridgeError("work requires target_guid and CHOP/MINE/DIG/HAMMER")
+                if args["work"] == "HAMMER" and (args.get("salvage_house") is not True or not any(
+                        row.get("guid") == args["target_guid"] and row.get("prefab") == "pighouse"
+                        and row.get("work") == "HAMMER" for row in snapshot.get("work_targets", []))):
+                    raise BridgeError("A specific offered field pig house is required")
                 if not any(r.get("guid") == args["target_guid"] and r.get("work") == args["work"] for r in snapshot.get("work_targets", [])):
                     raise BridgeError("Work target was not offered")
             if op == "pond_fish":

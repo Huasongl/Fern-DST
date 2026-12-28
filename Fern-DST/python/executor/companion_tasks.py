@@ -546,6 +546,18 @@ def _enrich_camp_anchor(args, target, observed):
         args["camp_z"] = float(home["z"])
 
 
+def _drop_retry_key(target):
+    """General pickup orders only. A GUID-bound order must never change target."""
+    if (target.get("type") != "inventory" or "pickup_guid" in target
+            or target.get("recipe_id") or target.get("hammer_guid") or target.get("dig_guid")):
+        return None
+    product = target.get("prefab")
+    if product == "log":
+        return "missing_logs"  # Keep compatibility with existing task records.
+    if product in ("ice", "silk", "gears", "pigskin", "houndstooth"):
+        return "missing_" + product
+
+
 def _nearby_matches(row, target):
     if row.get("product") != target["prefab"]:
         return False
@@ -563,6 +575,10 @@ def _nearby_matches(row, target):
 
 
 def _work_matches(row, target):
+    if row.get("work") == "HAMMER" or "hammer_guid" in target:
+        return (row.get("work") == "HAMMER" and row.get("prefab") == "pighouse"
+                and target.get("prefab") == "pigskin" and target.get("hammer_guid") is not None
+                and row.get("guid") == target["hammer_guid"] and target.get("allow_search") is False)
     if target["prefab"] not in row.get("products", []):
         return False
     if "dig_guid" in target:
@@ -698,7 +714,7 @@ def validate_target(target, *, supported=CAPABILITIES):
                 "move_to": "move", "return_owner": "follow", "follow": "follow", "stay": "stay"}
     if kind not in required or required[kind] not in supported:
         raise ValueError("Unsupported companion task target/capability: " + str(kind))
-    fields = {"inventory": {"type", "prefab", "count", "recipe_id", "allow_search", "source_prefabs", "pickup_guid", "dig_guid"},
+    fields = {"inventory": {"type", "prefab", "count", "recipe_id", "allow_search", "source_prefabs", "pickup_guid", "dig_guid", "hammer_guid"},
               "move_to": {"type", "x", "z", "arrival_radius"},
               "explore": {"type", "cells", "direction", "stop_on_products", "stop_on_pois"},
               "farm_plot": {"type","plot_id"},
@@ -819,6 +835,12 @@ def validate_target(target, *, supported=CAPABILITIES):
                 or type(count) is not int or not 1 <= count <= 100):
             raise ValueError("Inventory target requires prefab and total count 1..100")
         clean = {"type": kind, "prefab": prefab, "count": count}
+        if "hammer_guid" in target:
+            if (type(target["hammer_guid"]) is not int or target["hammer_guid"] <= 0
+                    or prefab != "pigskin" or target.get("allow_search") is not False
+                    or {"recipe_id","pickup_guid","dig_guid","source_prefabs"} & target.keys()):
+                raise ValueError("Salvage requires a specific pig house for pigskin with no alternate work")
+            clean["hammer_guid"] = target["hammer_guid"]
         if "pickup_guid" in target:
             if (type(target["pickup_guid"]) is not int or target["pickup_guid"]<=0
                     or target.get("allow_search") is not False or "source_prefabs" in target or "recipe_id" in target or "dig_guid" in target):
@@ -1050,6 +1072,7 @@ class CompanionTasks:
         self.clock = clock
         self.goals = PriorityBoardExecutor(clock=clock, target_evaluator=evaluate_target, progress_evaluator=self.progress)
         self.search = ResourceSearch(clock, graph=graph)
+        self.last_battle = None
         self.team_completed_provider = team_completed_provider
         self.team_positions_provider = team_positions_provider
         self.plan = None
@@ -1064,6 +1087,7 @@ class CompanionTasks:
         )
         memo[id(self)] = clone
         clone.goals = copy.deepcopy(self.goals, memo)
+        clone.last_battle = copy.deepcopy(self.last_battle, memo)
         clone.search.paused = copy.deepcopy(self.search.paused, memo)
         clone.search.stalls = copy.deepcopy(self.search.stalls, memo)
         clone.search.recent_legs = copy.deepcopy(self.search.recent_legs, memo)
@@ -1120,6 +1144,14 @@ class CompanionTasks:
         if task.get("timing_error"):
             return
         kind = task["target"]["type"]
+        if kind == "inventory" and task["id"] in state.get("_eaten_for", {}):
+            used = state["_eaten_for"][task["id"]]
+            required = task["target"]["count"]
+            held = state["recipe_inventory"].get(task["target"]["prefab"], 0)
+            task["progress"] = {"current": min(required, held + used), "required": required}
+            if held + used >= required:
+                task.update(status="done", blocked_reason="")
+            return
         if kind=="structure" and record.get("field_fire_built"):
             task.update(progress={"current":1,"required":1}, status="done", blocked_reason="")
             return
@@ -1266,6 +1298,8 @@ class CompanionTasks:
         for receipt in state["_companion"].get("transfer_receipts", []):
             CompanionTasks._count_receipt(record, receipt)
         current, required = record.get("camp_count", 0), task["target"]["count"]
+        if kind == "eat":
+            current += len(record.get("side_meals", ()))
         task.update(progress={"current": current, "required": required},
                     status="done" if current >= required else "in_progress" if current else "ready", blocked_reason="")
 
@@ -1286,6 +1320,49 @@ class CompanionTasks:
                 return task["id"], reason, timing
         return None
 
+    def meal_source(self, meal):
+        """Only a dedicated personal ration may count servings already eaten."""
+        deps = meal.get("depends_on", ())
+        if len(deps) != 1:
+            return None
+        tasks = self.plan["tasks"]
+        source = next((t for t in tasks if t["id"] == deps[0]), None)
+        if not source or sum(deps[0] in t.get("depends_on", ()) for t in tasks) != 1:
+            return None
+        src, dst = source["target"], meal["target"]
+        if (src["type"] == "inventory" and not src.get("recipe_id")
+                and not src.get("pickup_guid") and not source.get("maintain")
+                and src["prefab"] == dst["prefab"] and src["count"] == dst["count"]):
+            return source["id"]
+
+    def credit_side_meal(self, prefab, key, action):
+        """Claim one completed automatic bite once, never a cook or an inventory loss."""
+        data = action.get("data") or {}
+        if (not self.plan or not key or action.get("status") != "completed"
+                or action.get("reason") != "food_eaten" or data.get("task_key") != key
+                or type(data.get("count")) is not int or data["count"] != 1):
+            return
+        records = self.goals.records
+        if any(key in row.get("side_meals", ()) for row in records.values()):
+            return
+        for task in self.plan["tasks"]:
+            dst = task["target"]
+            if dst["type"] != "eat" or dst["prefab"] != prefab:
+                continue
+            rec = records[task["id"]]
+            if rec.get("done") or rec.get("camp_count", 0) + len(rec.get("side_meals", ())) >= dst["count"]:
+                continue
+            source = self.meal_source(task)
+            if any(not records.get(d, {}).get("done") and d != source for d in task.get("depends_on", ())):
+                continue
+            if source and any(not records.get(d, {}).get("done")
+                              for t in self.plan["tasks"] if t["id"] == source for d in t.get("depends_on", ())):
+                continue
+            rec.setdefault("side_meals", []).append(key)
+            if rec.get("blocked", "").startswith(("food_not_carried_or_inedible", "action_failed:need_lit_fire")):
+                self.clear_task_deferrals(task["id"])
+            return
+
     def view(self, observed=None):
         if observed is not None:
             self.observed = observed
@@ -1293,6 +1370,14 @@ class CompanionTasks:
         if not self.plan or not self.observed:
             return None
         state = actor_state(self.observed)
+        # This allowance is scoped to the linked meal, never to bag or recipe stock.
+        state["_eaten_for"] = {}
+        for task in self.plan["tasks"]:
+            if task["target"]["type"] == "eat":
+                used = len(self.goals.records[task["id"]].get("side_meals", ()))
+                source = used and self.meal_source(task)
+                if source:
+                    state["_eaten_for"][source] = used
         state["_search_cells"] = len(self.search.cells)
         if self.team_completed_provider is not None:
             state["_team_completed_tasks"] = set(self.team_completed_provider())
@@ -1316,7 +1401,9 @@ class CompanionTasks:
         if due := self.due_returns(result):
             result["execution_task_ids"] = due
         result["search_memory"] = self.search.summary()
-        if self.search.graph.nodes:
+        if self.last_battle and self.last_battle.get("world_id") == (self.observed.get("world") or {}).get("world_id"):
+            result["last_battle"] = {k:v for k,v in self.last_battle.items() if k != "world_id"}
+        if self.search.graph.nodes or self.search.graph.pois or self.search.graph.sightings:
             pos = (self.observed.get("buddy") or {}).get("position") or {}
             cur_node = (self.search.graph.node_at(pos["x"], pos["z"])
                         if number(pos.get("x")) and number(pos.get("z")) else None)
@@ -1373,9 +1460,9 @@ class CompanionTasks:
             if self.search.position:
                 record["gather_origin"] = self.search.position
             target = task.get("target") or {}
-            if (target.get("type") == "inventory" and target.get("prefab") == "log"
-                    and not target.get("pickup_guid") and args.get("target_guid")):
-                record["log_attempt"] = args["target_guid"]
+            retry_key = _drop_retry_key(target)
+            if retry_key and args.get("target_guid"):
+                record["drop_attempt"] = (retry_key, args["target_guid"])
         if op == "craft" and args.get("recipe_id") == "backpack":
             self.goals.records[task["id"]]["pack_craft_pending"] = True
         if op == "unequip" and task["target"].get("recipe_id") == "backpack":
@@ -1404,7 +1491,15 @@ class CompanionTasks:
 
     def on_result(self, task_id, action, observed):
         record = self.goals.records.get(task_id)
-        log_guid = record.pop("log_attempt", None) if record else None
+        retry_key, drop_guid = record.pop("drop_attempt", (None, None)) if record else (None, None)
+        if action.get("op") == "attack" or any(t["id"] == task_id and t["target"]["type"] == "attack"
+                                                for t in (self.plan or {}).get("tasks", ())):
+            world = observed.get("world") or {}
+            proof = action.get("data") or {}
+            self.last_battle = dict(world_id=world.get("world_id"), day=world.get("day"),
+                                    status=action.get("status"), reason=action.get("reason"),
+                                    **{k:proof[k] for k in ("target_prefab", "target_guid", "actor_hits",
+                                       "sister_hits", "initial_hp", "remaining_hp") if k in proof})
         if action.get("reason") in ("enemy_targeting", "fire_damage"):
             self.search.release_area()
             self.search.break_supply_run()
@@ -1425,13 +1520,13 @@ class CompanionTasks:
                         and prior.get("blocked") == prior.get("companion_deferred") == "action_failed:need_lit_fire"):
                     self.clear_task_deferrals(meal["id"])
         origin = record.pop("gather_origin", None) if record else None
-        if log_guid and action.get("status") == "completed":
-            record.pop("missing_logs", None)
-        if log_guid and action.get("status") == "failed" and action.get("reason") == "target_unavailable":
+        if drop_guid and action.get("status") == "completed":
+            record.pop(retry_key, None)
+        if drop_guid and action.get("status") == "failed" and action.get("reason") == "target_unavailable":
             # The receipt may precede the new ground stacks. Recheck on the next observation.
-            missed = record.setdefault("missing_logs", [])
-            if len(missed) < 2 and log_guid not in missed:
-                missed.append(log_guid)
+            missed = record.setdefault(retry_key, [])
+            if len(missed) < 2 and drop_guid not in missed:
+                missed.append(drop_guid)
                 return True
         if origin and action.get("reason") == "action_timeout":
             self.search.observe(observed)
@@ -1556,16 +1651,15 @@ class CompanionTasks:
     def refresh_log_orders(self, submitted):
         # A vanished ground stack restricts the immediate retry to nearby
         # pickups. Once that retry is exhausted, a newly submitted general
-        # wood order may use ordinary work targets again, even with the same ID.
+        # order may use ordinary work targets again, even with the same ID.
         for task in submitted["tasks"]:
-            target = task["target"]
-            if (target.get("type") != "inventory" or target.get("prefab") != "log"
-                    or "pickup_guid" in target or target.get("recipe_id")):
+            key = _drop_retry_key(task["target"])
+            if not key:
                 continue
             record = self.goals.records.get(task["id"], {})
-            if (record.get("missing_logs") and record.get("companion_deferred") == "recovery_item_unavailable"
+            if (record.get(key) and record.get("companion_deferred") == "recovery_item_unavailable"
                     and record.get("blocked") in ("", "recovery_item_unavailable")):
-                record.pop("missing_logs")
+                record.pop(key)
                 self.clear_task_deferrals(task["id"])
 
     @staticmethod
@@ -1650,6 +1744,16 @@ class CompanionTasks:
         if (not row.get("supported") or row.get("product") != target["prefab"] or bool(row.get("placement")) != placement):
             return "needs_replan", {"reason": "query_supported_recipe:" + target["recipe_id"]}
         if not row.get("ready"):
+            # A held pickaxe may be absent from the builder's ingredient slots.
+            if (target["recipe_id"] == "heatrock" and row.get("reason") == "ingredients_missing"
+                    and "unequip" in capabilities(observed) and not observed.get("escape")
+                    and any(i.get("prefab") == "pickaxe" and i.get("missing") == 1
+                            for i in row.get("ingredients") or ())):
+                pick = next((e for e in observed.get("equipment") or ()
+                             if e.get("prefab") == "pickaxe" and e.get("equipped")
+                             and e.get("guid") and e.get("can_unequip") is True), None)
+                if pick:
+                    return CompanionTasks.unequip_action(pick, observed)
             intermediate = CompanionTasks._auto_intermediate_craft(target["recipe_id"], observed)
             if intermediate is not None:
                 return "craft", {"recipe_id": intermediate}
@@ -2019,8 +2123,8 @@ class CompanionTasks:
                         task, observed, navigation,
                         fire_prefabs=("firepit", "campfire") if need_heat else ("coldfirepit", "coldfire"),
                         place_kind="heat" if need_heat else "cool",
-                        fuels=(("log", "charcoal", "twigs", "cutgrass", "pinecone", "acorn", "twiggy_nut") if need_heat
-                               else ("nitre", "log", "charcoal", "twigs", "cutgrass", "pinecone", "acorn", "twiggy_nut")),
+                        fuels=(("log", "charcoal", "twigs", "cutgrass", "pinecone", "twiggy_nut") if need_heat
+                               else ("nitre", "log", "charcoal", "twigs", "cutgrass", "pinecone", "twiggy_nut")),
                         missing_reason="heat_source_required" if need_heat else "cooling_source_required",
                         fuel_reason="fuel_required_for_heat" if need_heat else "fuel_required_for_cooling",
                         fuel_threshold=0.45 if want_charge else 0.25,
@@ -2040,7 +2144,7 @@ class CompanionTasks:
                             task, observed, navigation,
                             fire_prefabs=("firepit", "campfire"),
                             place_kind="heat",
-                            fuels=("log", "charcoal", "twigs", "cutgrass", "pinecone", "acorn", "twiggy_nut"),
+                            fuels=("log", "charcoal", "twigs", "cutgrass", "pinecone", "twiggy_nut"),
                             missing_reason="heat_source_required",
                             fuel_reason="fuel_required_for_heat",
                             fuel_threshold=0.25,
@@ -2243,7 +2347,7 @@ class CompanionTasks:
                 if roast and target["count"]>1:
                     record["single_roasts"] = True
                 return task, kind, {"prefab": raw_cap if roast_cap else target["prefab"],
-                                   "total_count": 1 if roast else target["count"],
+                                   "total_count": 1 if roast else target["count"] - len(record.get("side_meals", ())),
                                    "task_key": record["transfer_key"],
                                    **({"container_guid": target["container_guid"]} if kind in STORAGE_TARGETS else {}),
                                    **({"roast_nearby": True} if roast or (kind=="eat" and task["id"].startswith("0_snack_")
@@ -2271,7 +2375,8 @@ class CompanionTasks:
                     return not self.search.shore_check(r.get("x"), r.get("z"))
                 candidates = [r for r in visible if accessible(r)]
                 works = [r for r in workable if accessible(r)]
-                missed = self.goals.records[task["id"]].get("missing_logs") if target["prefab"] == "log" else None
+                key = _drop_retry_key(target)
+                missed = self.goals.records[task["id"]].get(key) if key else None
                 if missed:
                     # Only retry an actual ground pickup within reach. Never switch to
                     # another tree or take a teammate's stack as a recovery action.
@@ -2281,8 +2386,8 @@ class CompanionTasks:
                                   and r.get("can_take") is True and number(r.get("distance")) and 0 <= r["distance"] <= 9
                                   and not any(r.get(k) for k in ("container_guid","owner","owner_guid","private","reserved"))]
                     if (not candidates or observed.get("escape") or observed.get("guarding")
-                            or "log" in (observed.get("_unsafe_products") or ())
-                            or "log" in (observed.get("_team_claimed_products") or ())):
+                            or target["prefab"] in (observed.get("_unsafe_products") or ())
+                            or target["prefab"] in (observed.get("_team_claimed_products") or ())):
                         return task, "needs_replan", {"reason":"recovery_item_unavailable"}
                 if target.get("recipe_id") == "backpack" and self.goals.records[task["id"]].get("recover_pack"):
                     pack = ground_pack(observed)
@@ -2339,6 +2444,8 @@ class CompanionTasks:
                                 continue
                             return task, "equip", {"item_guid": tools[0]["guid"]}
                         work_args = {"target_guid": work["guid"], "work": work["work"]}
+                        if work["work"] == "HAMMER":
+                            work_args["salvage_house"] = True
                         if "dig_guid" in target and work["work"] == "DIG":
                             work_args["nursery"] = True
                         return task, "work", work_args
@@ -2376,7 +2483,7 @@ class CompanionTasks:
                         record = self.goals.records[task["id"]]
                         sp = target.get("source_prefabs")
                         point = self.search.select_known(target["prefab"], observed, source_prefabs=sp,
-                            needed=max(1, target["count"] - bag.get(target["prefab"], 0)))
+                            needed=max(1, target["count"] - task["progress"]["current"]))
                         if point is None:
                             point = self.search.select(
                                 target["prefab"], observed,

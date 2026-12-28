@@ -40,6 +40,7 @@ function M.work(G,E,a,q,r,tool,first)
         local action=G.BufferedAction(a,e,G.ACTIONS[kind],tool)
         if not action:IsValid() then return end
         q.work_before=q.work_component:GetWorkLeft()
+        if q.ice_stage then q.ice_stage=e.stage end
         q.native_succeeded=nil
         action.options.no_predict_fastforward=true
         M.work(G,E,a,q,r,tool,action)

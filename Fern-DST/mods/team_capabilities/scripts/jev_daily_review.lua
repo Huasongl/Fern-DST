@@ -11,17 +11,18 @@ function M.install(G,settings,notice)
     if settings.session~=session or not net.SetServerPaused then return end
     world._jev_daily_review=true
     local last
+    local limit=settings.days==40 and 40 or 20
     world:WatchWorldState("isnight",function(w,night)
         if not night or G.TheWorld~=w or not w.state.cycles then return end
         local day=w.state.cycles+1
-        if day>20 or day==last then return end
+        if day>limit or day==last then return end
         last=day
         w:DoTaskInTime(15,function()
             if G.TheWorld~=w or not w.state.isnight or w.state.cycles+1~=day
                 or not net:GetIsHosting() or not net:GetIsServerAdmin() or net:IsServerPaused() then return end
             G.print("[FernDailyReview] pause_requested day="..day)
             net:SetServerPaused(true)
-            if notice then notice("第"..day.."天已请求暂停，等待四人复盘。") end
+            if notice then notice("第"..day.."天已请求暂停，等待复盘。") end
         end)
     end)
     G.print("[FernDailyReview] armed")

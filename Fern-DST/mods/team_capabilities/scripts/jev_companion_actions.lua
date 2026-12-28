@@ -8,7 +8,7 @@ local Buildings=require("jev_layout/buildings")
 local TREES={evergreen={"log","pinecone"},evergreen_sparse={"log","pinecone"},deciduoustree={"log","acorn"},twiggytree={"log","twigs","twiggy_nut"}}
 local ROCKS={rock1={"rocks","flint","nitre"},rock2={"rocks","flint","goldnugget"},rock_flintless={"rocks"},rock_flintless_med={"rocks"},rock_flintless_low={"rocks"},rock_ice={"ice"}}
 local DIGGABLES={grass={"dug_grass"},sapling={"dug_sapling"},berrybush={"dug_berrybush"},berrybush2={"dug_berrybush2"},berrybush_juicy={"dug_berrybush_juicy"}}
-local WORK_ACTIONS={"CHOP","MINE","DIG"}
+local WORK_ACTIONS={"CHOP","MINE","DIG","HAMMER"}
 local FIRE_PREFABS={campfire=true,firepit=true,coldfire=true,coldfirepit=true,firesuppressor=true}
 -- Ice Flingomatic whitelist mods (e.g. workshop-1845106626) add the "burnt" tag
 -- to hearths so flingomatics ignore them; hearths cannot burn into burnt structures.
@@ -17,7 +17,7 @@ local function is_burnt(e) return e:HasTag("burnt") and not HEARTH_PREFABS[e.pre
 local DEPLOYABLES={dug_grass=true,dug_sapling=true,dug_berrybush=true,dug_berrybush2=true,dug_berrybush_juicy=true,pinecone=true,acorn=true,twiggy_nut=true}
 local FERTILIZERS={spoiled_food=true,poop=true,guano=true,compost=true,glommerfuel=true}
 local DRYABLE_MEATS={meat=true,smallmeat=true,monstermeat=true,drumstick=true,froglegs=true,fishmeat=true,fishmeat_small=true}
-local FUEL_PREFABS={log=true,charcoal=true,pinecone=true,acorn=true,twiggy_nut=true,twigs=true,cutgrass=true,nitre=true}
+local FUEL_PREFABS={log=true,charcoal=true,pinecone=true,twiggy_nut=true,twigs=true,cutgrass=true,nitre=true}
 local SAFE_MEALS={
     meatballs=true,ratatouille=true,perogies=true,baconeggs=true,bonestew=true,
     honeyham=true,honeynuggets=true,taffy=true,trailmix=true,dragonpie=true,
@@ -32,6 +32,14 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"berries","berries","berries","smallmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","berries","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"ice","ice","ice","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"acorn","acorn","acorn","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"acorn","acorn","berries","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"acorn","berries","berries","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"ice","ice","berries","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"ice","berries","berries","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"ice","ice","acorn","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"ice","acorn","acorn","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"ice","acorn","berries","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","berries","froglegs"},cook_seconds=15},
     {product="frogglebunwich",ingredients={"carrot","carrot","carrot","froglegs"},cook_seconds=40},
     {product="frogglebunwich",ingredients={"carrot","froglegs","twigs","twigs"},cook_seconds=40},
@@ -358,7 +366,7 @@ function M.new(G,E)
         return equip and healthy(item) and not equip:IsRestricted(a)
     end
     local function supports_work(item,kind)
-        return item.components.tool and item.components.tool:CanDoAction(G.ACTIONS[kind])
+        return G.ACTIONS[kind] and item.components.tool and item.components.tool:CanDoAction(G.ACTIONS[kind])
     end
     function A.work_tools(a)
         local inv=a.components.inventory
@@ -375,6 +383,24 @@ function M.new(G,E)
         end
         return kinds
     end
+    -- Offer only remote, isolated pig houses to a solo managed host.
+    -- Never infer permission to dismantle from a general request for materials.
+    local function field_house(a,e)
+        local home=a._jev_companion_places and a._jev_companion_places.home
+        if e.prefab~="pighouse" or e._jev_player_house or not home or not home.x or not home.z
+            or not G.AllPlayers or #G.AllPlayers~=1 or G.AllPlayers[1]~=a
+            or not E.is_host_manager or not E.is_host_manager(a)
+            or not G.TheWorld.state.isday or not G.TheSim then return false end
+        local x,z=position(e)
+        if (x-home.x)^2+(z-home.z)^2<40^2 then return false end
+        for _,other in ipairs(G.TheSim:FindEntities(x,0,z,12,nil,{"INLIMBO","FX"})) do
+            if other~=e and other~=a and (other:HasTag("structure") or other.prefab=="pigking"
+                or other.prefab=="pigman" or other:HasTag("player") or other:HasTag("hostile")) then
+                return false
+            end
+        end
+        return true
+    end
     function A.work_target(a,guid)
         local e=G.Ents[guid]
         if not usable(a,e,E.resource_radius) or e:HasTag("stump") then return end
@@ -385,6 +411,8 @@ function M.new(G,E)
         local kind,products
         if TREES[e.prefab] and w:GetWorkAction()==G.ACTIONS.CHOP then kind,products="CHOP",burnt and {"charcoal"} or TREES[e.prefab]
         elseif not burnt and ROCKS[e.prefab] and w:GetWorkAction()==G.ACTIONS.MINE then kind,products="MINE",ROCKS[e.prefab]
+        elseif not burnt and G.ACTIONS.HAMMER and w:GetWorkAction()==G.ACTIONS.HAMMER and field_house(a,e) then
+            kind,products="HAMMER",{"pigskin"}
         elseif not burnt and DIGGABLES[e.prefab] and w:GetWorkAction()==G.ACTIONS.DIG then kind,products="DIG",DIGGABLES[e.prefab] end
         if not kind then return end
         local x,z=position(e)
@@ -1048,7 +1076,32 @@ function M.new(G,E)
             if min_hp<0.15 then min_hp=0.15 elseif min_hp>0.85 then min_hp=0.85 end
             local hp_ratio=a.components.health and a.components.health.GetPercent and a.components.health:GetPercent() or 1
             if hp_ratio<min_hp then return false,"low_health_retreat" end
+            if target.prefab=="tallbird" and E.single_bird and not E.single_bird(a,target,E.now()) then
+                return false,"unsafe_single_bird"
+            end
             q.attack_target=target
+            -- Record hits on this target only. Damage alone cannot identify the attacker.
+            if target.ListenForEvent and target.RemoveEventCallback then
+                q.sister_hits=0
+                q.actor_hits=0
+                local function attacked(_,hit)
+                    if not hit or (hit.damageresolved or hit.damage or 0)<=0 then return end
+                    local bond=a.components.ghostlybond
+                    if hit.attacker==a then q.actor_hits=q.actor_hits+1
+                    elseif bond and bond.summoned and bond.ghost and hit.attacker==bond.ghost then
+                        q.sister_hits=q.sister_hits+1
+                    end
+                end
+                local function died() q.target_died=true end
+                target:ListenForEvent("attacked",attacked)
+                target:ListenForEvent("death",died)
+                q.close_combat=function()
+                    if target:IsValid() then
+                        target:RemoveEventCallback("attacked",attacked)
+                        target:RemoveEventCallback("death",died)
+                    end
+                end
+            end
             q.target_prefab=target.prefab
             q.target_hp_before=target.components.health and target.components.health.currenthealth or 0
             local max_hp=target.components.health and target.components.health.maxhealth or 0
@@ -1059,7 +1112,6 @@ function M.new(G,E)
             q.min_health_ratio=min_hp
             q.combat_deadline=E.now()+(q.kite_hits and 20 or 12)
             if target.prefab=="tallbird" and E.single_bird then
-                if not E.single_bird(a,target,E.now()) then return false,"unsafe_single_bird" end
                 q.combat_deadline=E.now()+65
                 return true
             end
@@ -1114,6 +1166,9 @@ function M.new(G,E)
         elseif op=="work" then
             local row=valid_guid(args.target_guid) and A.work_target(a,args.target_guid)
             if not row or row.work~=args.work then return false,"work_target_unavailable" end
+            if row.work=="HAMMER" and (not r or not managed_host(a,r) or args.salvage_house~=true) then
+                return false,"house_not_selected"
+            end
             if args.nursery and row.work=="DIG" then
                 local home=a._jev_companion_places and a._jev_companion_places.home
                 if not row.wild_ready or not home or (row.x-home.x)^2+(row.z-home.z)^2<=144
@@ -1125,6 +1180,7 @@ function M.new(G,E)
             if not tool or not healthy(tool) or not supports_work(tool,row.work) then return false,"equipped_tool_required" end
             q.work_target=G.Ents[row.guid];q.work_before=row.remaining
             q.work_component=q.work_target.components.workable
+            if row.prefab=="rock_ice" then q.ice_stage=q.work_target.stage end
             local act=G.BufferedAction(a,q.work_target,G.ACTIONS[row.work],tool)
             if args.continuous==true and (row.work=="CHOP" or row.work=="MINE")
                 and r and (r.portal_auto or managed_host(a,r)) and (tonumber(E.action_delay_ms) or 0)==0 then
@@ -1235,7 +1291,9 @@ function M.new(G,E)
             end
         elseif q.op=="attack" then
             local target=q.attack_target
-            local dead=not target or not target:IsValid() or (target.components.health and target.components.health:IsDead())
+            local gone=not target or not target:IsValid()
+            local dead=q.target_died or (not gone and target.components.health and target.components.health:IsDead())
+            if gone and not dead then return "interrupted","enemy_unavailable" end
             if dead then
                 if a.components.combat and a.components.combat.target==target then a.components.combat:SetTarget(nil) end
                 return "completed","target_killed",{target_guid=q.args.target_guid,target_prefab=q.target_prefab}
@@ -1396,6 +1454,13 @@ function M.new(G,E)
             -- The final chop replaces CHOP workable with a fresh DIG workable on the stump.
             -- Compare the original component; the new stump's counter is unrelated.
             local w=q.work_component
+            -- Each mined ice layer drops loot and resets the *same* workable.
+            if q.native_succeeded and q.ice_stage and e and e:IsValid() then
+                local size={tall=3,medium=2,short=1,empty=0}
+                if size[e.stage] and size[q.ice_stage] and size[e.stage]<size[q.ice_stage] then
+                    return "completed",e.stage=="empty" and "work_finished" or "work_progressed"
+                end
+            end
             if w and w:GetWorkLeft()<q.work_before then
                 return "completed",w:GetWorkLeft()<=0 and "work_finished" or "work_progressed"
             end
@@ -1438,6 +1503,7 @@ function M.new(G,E)
             -- The snapshot is byte-limited and newest recipes are read first.
             -- Keep the real bed recipe visible, and request a garland only when affordable.
             watch(a,"tent")
+            watch(a,"sewing_kit")
             local inv=a.components.inventory
             if inv and inv.Has and inv:Has("petals",12) then watch(a,"flowerhat") end
             if inv and inv.Has and inv:Has("pigskin",1) then watch(a,"footballhat") end

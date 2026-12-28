@@ -70,11 +70,13 @@ def subset(obj, fields):
 
 def brief(row):
     o = row.get("observation") or {}
-    b = o.get("buddy") or {}
+    b = dict(o.get("buddy") or {})
+    b.update(subset(o, "sister_summoned sister_health sister_health_max sister_target sister_combat_hits sister_distance sister_active"))
     return dict(
         **subset(
             b,
-            "prefab position health health_max hunger hunger_max sanity sanity_max temperature dead inventory free_slots pack_free_slots",
+            "prefab position health health_max hunger hunger_max sanity sanity_max temperature dead inventory free_slots pack_free_slots "
+            "sister_summoned sister_health sister_health_max sister_target sister_combat_hits sister_distance sister_active",
         ),
         tasks=[dict(subset(t, "id target status depends_on blocked_reason"),
                     **({"activity":t["title"]} if t.get("title") in (
@@ -276,12 +278,15 @@ class Router:
         o = row["observation"]
         if answer.get("request") == ch.nonce:
             ch.version = None
+            stage = "plan_format"
             try:
                 plan = answer["plan"]
                 if not isinstance(plan, dict) or not plan.get("tasks") or set(plan) - {"tasks", "reply", "goal", "cancel_task_ids"}:
                     raise ValueError("expected one task board")
                 from team_capabilities.survival.buddy_evening import check_plan
+                stage = "evening_check"
                 check_plan(plan,row)
+                stage = "role_check"
                 blocked_ops = restricted_actions_for(slot, for_roster(cfg, rows))
                 valid_peers = {s for s in buddy_slots(cfg) if s != slot}
                 for t in plan["tasks"]:
@@ -289,21 +294,23 @@ class Router:
                         raise ValueError("operation outside role")
                     if "target_buddy_id" in t and t.get("target_buddy_id") not in valid_peers:
                         raise ValueError("operation outside role")
+                stage = "board_validation"
                 result = validate_team_plan({"assignments": {slot: plan}}, dict(members=rows, request_ids=[slot]))
                 patch = result["assignments"][0]["plan"]
                 if (lease(self.folder, slot, cfg=cfg) or {}).get("id") != owner:
                     return True
+                stage = "board_submit"
                 ack = await client.rpc("submit_task_board", board={"assignments": {slot: patch}}, versions={slot: version})
                 if not ack.get("accepted"):
                     raise ValueError("not accepted")
             except Exception as e:
-                put(box / "receipt.json", dict(request=ch.nonce, accepted=False, error=type(e).__name__))
+                put(box / "receipt.json", dict(request=ch.nonce, accepted=False, error=type(e).__name__, stage=stage))
                 return True
             put(box / "receipt.json", dict(request=ch.nonce, accepted=True))
             if patch.get("reply"):
                 await client.rpc("send_planning_reply", text=patch["reply"], version=ack["versions"][slot], buddy_id=slot)
             return True
-        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside")
+        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal")
         obs["world"] = subset(o.get("world", {}), "day phase season remaining_days_in_season seconds_until_next_phase")
         obs["recipes"] = {
             k: subset(r, "product ingredients ready placement reason")
@@ -311,6 +318,9 @@ class Router:
             if r.get("supported")
         }
         obs["pois"] = (o.get("perception") or {}).get("pois", [])
+        if len(rows) == 1 and (o.get("buddy") or {}).get("prefab") == "wendy":
+            from team_capabilities.planning.solo_build import camp_facts
+            obs["camp_facts"] = camp_facts(row)
         peers = {k: brief(v) for k, v in rows.items() if k != slot}
         primary_peer = next(iter(peers.values()), {})
         put(

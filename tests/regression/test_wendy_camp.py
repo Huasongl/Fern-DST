@@ -26,6 +26,18 @@ class WendyCamp(TestCase):
     def auto(self):
         return field_meal(self.o,[self.task],100,None,0)
 
+    def test_trail_and_camp_keep_fillers_until_emergency(self):
+        from executor.team_runner import trail_stop
+        self.b.update(hunger=25,inventory=dict(ice=2,berries=1,monstermeat=1))
+        self.o["foods"]=[dict(prefab=p,count=1,hunger_delta=5,sanity_delta=0,health_delta=0)
+                         for p in ("ice","berries")]
+        self.assertIsNone(trail_stop(self.o,None,[],ores=()))
+        self.assertIsNone(field_meal(self.o,[],100,None,0))
+        self.b["inventory"]["berries"]=2
+        self.assertEqual(trail_stop(self.o,None,[],ores=()),("eat","berries"))
+        self.b.update(hunger=0,inventory=dict(ice=2,berries=1,monstermeat=1))
+        self.assertEqual(trail_stop(self.o,None,[],ores=())[0],"eat")
+
     def test_pending_pot_uses_real_slots_and_counts(self):
         self.assertIsNone(self.auto())
         self.b["inventory"]["froglegs"]=2
