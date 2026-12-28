@@ -19,6 +19,7 @@ EXPLORATION_RESOURCE_PREFABS = set(COLLECT_PRODUCTS) | {
 SAFE_FOOD_PREFABS = ("meatballs", "ratatouille", "cookedmeat", "cookedsmallmeat", "berries_cooked", "berries_juicy_cooked",
                      "carrot_cooked", "berries", "berries_juicy", "carrot", "seeds_cooked", "seeds")
 ROAST_ONLY_MEATS = ("meat", "smallmeat", "froglegs", "drumstick", "pondfish", "fishmeat_small")
+OPTIONAL_ROAST_MEATS = ("plantmeat", "monstermeat")
 RAW_COOKABLE_FOOD_PREFABS = ("meat", "smallmeat", "berries", "berries_juicy", "carrot")
 MINE_PRODUCTS = {"rock1": {"rocks", "flint", "nitre"}, "rock2": {"rocks", "flint", "goldnugget"},
                  "rock_flintless": {"rocks"}, "rock_flintless_med": {"rocks"}, "rock_flintless_low": {"rocks"}}

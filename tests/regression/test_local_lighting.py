@@ -28,6 +28,16 @@ class LocalLighting(unittest.TestCase):
         patch = Forager("buddy2").patch(self.row, 100)
         return patch["tasks"][0]["target"]
 
+    def test_unlit_portal_is_not_shelter(self):
+        self.o["equipment"]=[]
+        self.o["buddy"].update(hunger=83, inventory=dict(twigs=3,cutgrass=1))
+        self.assertEqual(self.step(),dict(self.search,prefab="cutgrass"))
+        self.o["world"]["seconds_until_next_phase"]=12
+        self.assertIsNone(self.step())
+        self.o["places"]["buildings"]=[dict(id="pit",prefab="firepit",status="observed",x=35,z=0)]
+        self.o["refueling"]=dict(targets=[dict(building_id="pit",distance=11,lit=True)])
+        self.assertEqual(self.step(),dict(type="move_to",x=35,z=0,arrival_radius=2))
+
     def test_last_twig_search_reaches_forager(self):
         self.row["_offer"] = ("矿区连采", dict(type="inventory", prefab="rocks"))
         for phase, left in (("day", 42), ("dusk", 90), ("dusk", 45)):

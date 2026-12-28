@@ -2,7 +2,7 @@
 
 Pure, deterministic, zero-I/O, zero-mutation validation gateway that inspects raw
 LLM-proposed action dictionaries before submission to the executor, catching:
-1. Role & slot restriction violations (forager restrictions, ``farm_plot`` buddy2-only constraint).
+1. Role & slot restriction violations (forager restrictions, ``farm_plot`` observed farmer constraint).
 2. Live entity ID hallucinations (``building_id``, ``plot_id``, ``container_guid``) and
    unverified / player-private chest access protection.
 3. Crock Pot, seed, and fuel safety redlines (no seeds / ``monsterlasagna`` / ``wetgoop``
@@ -10,7 +10,7 @@ LLM-proposed action dictionaries before submission to the executor, catching:
    or generic ``seeds`` above the starvation redline).
 4. Night-Light Lock (prevents unequipping/swapping active hand light to non-light hand tools
    during dark nights without a head light, nearby firepit, or full moon).
-5. Anti-Arson (hard block on ``ignite_tree``) and active ``hazard_zones`` structure placement guard.
+5. Observed ignition target and torch checks and active ``hazard_zones`` structure placement guard.
 """
 from __future__ import annotations
 
@@ -274,6 +274,19 @@ def _resolve_restricted_actions(role: Any, restricted_actions: Any) -> set[str]:
     if _clean_lower(role) == "forager":
         return {str(x).strip().lower() for x in DEFAULT_FORAGER_BLOCKED if isinstance(x, str)}
     return set()
+
+
+def ignition_options(obs: dict[str, Any]) -> tuple[list[int], bool]:
+    """Use the game's current safety scan. Never infer flammability from a map mark."""
+    camp = _as_dict(obs.get("camp_work"))
+    torch = any(isinstance(item, dict) and item.get("prefab") == "torch" and item.get("usable") is True
+                for item in _as_list(obs.get("equipment")))
+    if camp.get("available") is not True or "ignite_tree" not in _as_list(obs.get("capabilities")):
+        return [], torch
+    candidates = [tree["guid"] for tree in _as_list(camp.get("trees"))
+                  if isinstance(tree, dict) and _valid_int_id(tree.get("guid"))
+                  and tree.get("status") == "ignitable" and not tree.get("unsafe_reason")]
+    return candidates, torch
 
 
 def _extract_observed_buildings(obs: dict[str, Any]) -> tuple[bool, dict[str, dict[str, Any]]]:
@@ -665,20 +678,31 @@ def validate_action(
             f"角色/权限受限：角色 {role} ({slot}) 禁止执行 {action_type}",
         )
 
-    if action_type == "farm_plot" and slot_norm != "buddy2":
+    actor = _as_dict(obs_map.get("buddy"))
+    solo_farmer = (slot_norm == "buddy1" and actor.get("prefab") == "wendy"
+                   and obs_map.get("host_manager") is True and bool(actor.get("guid"))
+                   and actor["guid"] == _as_dict(obs_map.get("owner")).get("guid")
+                   and _as_dict(obs_map.get("farm")).get("solo_storage") is True)
+    if action_type == "farm_plot" and slot_norm != "buddy2" and not (
+        slot_norm in {"buddy1", "buddy3", "buddy4"} and not obs_map.get("is_self")
+        and (actor.get("prefab") == "wickerbottom" or solo_farmer)
+        and "farm_plot" in (obs_map.get("capabilities") or ())
+        and _extract_farm_options(obs_map)[0]
+    ):
         return _reject(
             cleaned,
             RULE_FARM_PLOT_SLOT,
-            f"农田槽位限制：当前桥接仅允许 buddy2 执行 farm_plot，禁止 {slot} 调用",
+            f"农田槽位限制：{slot} 未获得当前营地的农田操作",
         )
 
-    # ---- Rule 5 (early hard block): Anti-Arson ----
+    # The executor checks the tree again after equipping, just before LIGHT.
     if action_type == "ignite_tree":
-        return _reject(
-            cleaned,
-            RULE_ANTI_ARSON,
-            "严禁纵火：ignite_tree 已被安全防火墙永久硬拦截",
-        )
+        trees, torch = ignition_options(obs_map)
+        guid = cleaned.get("tree_guid")
+        if not _valid_int_id(guid) or guid not in trees:
+            return _reject(cleaned, RULE_ANTI_ARSON, "请按最新观测选择 ignitable 树的 tree_guid，避开建筑、队友和火源。")
+        if not torch:
+            return _reject(cleaned, RULE_ANTI_ARSON, "当前没有可用火把，先备好火把再复查树木。")
 
     # ---- Rule 2: Live Entity ID Anti-Hallucination ----
     has_building_table, observed_buildings = _extract_observed_buildings(obs_map)

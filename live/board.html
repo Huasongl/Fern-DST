@@ -24,11 +24,22 @@ footer b{display:inline-block;background:#163d38;border:2px solid #ecc684;color:
 footer.review #coding{opacity:1}
 #recovery{position:absolute;top:44%;left:28px;width:490px;padding:19px 24px;color:#fff1d2;background:#142628f5;border:2px solid #ffc77c;border-radius:18px;box-shadow:0 4px 22px #0006;font-size:27px;line-height:1.6}
 #recovery b{display:block;font-size:32px;color:#ffce84}#recovery small{color:#a6eddb}
+main section{display:grid;grid-template-columns:50px minmax(0,1fr) repeat(3,48px);column-gap:4px;align-items:center;font-size:20px;font-variant-numeric:tabular-nums}
+main section span,main section i{min-width:0}
+main section b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;font-size:21px}
+article b small{display:block;color:#ffda8c;font-size:17px;line-height:1.16}
+article b:has(small){font-size:18px;line-height:1.2}
+main>section{font-size:19px}
+article span:nth-child(3){color:#ffda8c}
+article span:nth-child(4){color:#ffaaa3}
+article span:nth-child(5){color:#c2b8ff}
+article span.low{background:#702e27;color:#fff3df;border-radius:5px;padding-right:3px}
+#today .mission{display:block;font-size:22px;color:#fff5dc;margin-bottom:3px}
 </style>
 <body>
 <div id="recovery" hidden role="status"><b></b>正在重连原存档…<br><small>直播继续，稍后回到游戏</small></div>
 <div class="stack" hidden>
-<main><header><div></div><strong></strong></header><p></p><section>队员<b style="font-size:20px;color:#cebda1">最近行动</b>饱食</section><article></article></main>
+<main><header><div></div><strong></strong></header><p></p><section><i>队员</i><b style="font-size:19px;color:#cebda1">最近行动</b><span>饱食</span><span>生命</span><span>理智</span></section><article></article></main>
 <div id="progress" role="status" hidden></div>
 <aside id="today" hidden><h2>今日任务</h2><div></div></aside>
 <aside id="fixes" hidden><h2>本轮已修复</h2><ul></ul></aside></div>
@@ -95,16 +106,28 @@ function display(d) {
   rows.textContent = "";
   for (const [name, label, hunger] of d.rows) {
     const row = document.createElement("section");
-    for (const [tag, value] of [["i", name], ["b", label], ["span", hunger ?? "—"]]) {
+    const stats = (d.vitals || {})[name] || {};
+    for (const [tag, value] of [["i", name], ["b", label], ["span", hunger], ["span", stats.health], ["span", stats.sanity]]) {
       const e = document.createElement(tag);
-      e.textContent = value;
-      if (tag === "span" && hunger != null && hunger < 30) e.style.color = "#ff9065";
+      e.textContent = value ?? "—";
+      if (tag === "b" && d.objectives?.[name]) {
+        const goal = document.createElement("small");
+        goal.textContent = d.objectives[name];
+        e.prepend(goal);
+      }
+      if (tag === "span" && Number.isFinite(value) && value < 30) e.className = "low";
       row.append(e);
     }
     rows.append(row);
   }
   const todo = q("#today div");
   todo.textContent = "";
+  if (!stage && d.goal) {
+    const mission = document.createElement("section");
+    mission.className = "mission";
+    mission.textContent = d.goal;
+    todo.append(mission);
+  }
   for (const [name, value, done] of d.today || []) {
     const line = document.createElement("section");
     const v = document.createElement("span");

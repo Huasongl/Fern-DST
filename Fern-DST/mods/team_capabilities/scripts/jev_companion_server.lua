@@ -1,6 +1,6 @@
 -- One authoritative actor/executor per actual RPC sender.
 local M={}
-local OPS={check_rabbit_trap=true,summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
+local OPS={jump_wormhole=true,check_rabbit_trap=true,summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
     recipes=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,search=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,visit_building=true,refuel=true,set_home=true,
     cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,
     use_inventory_item=true,ignite_ground_item=true,drop_item_stack=true,deploy_structure_item=true,give_entity=true,kite_to_landmark=true,sleep_in_tent=true}
@@ -90,11 +90,13 @@ function M.new(env)
             actor:Remove()
         end
     end
-    local function evade(r,now)
+    local function evade(r,now,fire)
         if not env.threats or not env.escape_point then return false end
-        if r.active and r.active==r.frog_equip then return false end
+        if not fire and r.active and r.active==r.frog_equip then return false end
         local hp_ratio=env.health_ratio and env.health_ratio(r.buddy) or 1
-        if r.active and r.active.op=="attack" then
+        if fire then
+            r.combat_stance_until=nil
+        elseif r.active and r.active.op=="attack" then
             local min_hp=tonumber((r.active.args or {}).min_health_ratio) or 0.35
             if hp_ratio>=min_hp then return false end
         elseif r.active and r.active.op=="equip" and r.active.combat_gear then
@@ -109,10 +111,14 @@ function M.new(env)
         elseif r.combat_stance_until and now<r.combat_stance_until and hp_ratio>=(r.combat_min_hp or 0.35) then
             return false
         end
-        if now<(r.next_threat_scan or 0) then return r.escape~=nil end
+        if not fire and now<(r.next_threat_scan or 0) then return r.escape~=nil end
         r.next_threat_scan=now+.25
         local threats=env.threats(r.buddy,r)
+        if fire then table.insert(threats,1,fire) end
         local escape=r.escape
+        if fire and escape and not escape.fire then
+            escape=nil
+        end
         if #threats==0 then
             if not escape then return false end
             if now<escape.safe_after then return true end
@@ -121,14 +127,14 @@ function M.new(env)
             return false
         end
         if not escape then
-            escape={status="escaping",threat_prefab=threats[1].prefab}
+            escape={status="escaping",threat_prefab=threats[1].prefab,fire=fire~=nil}
             r.escape=escape
             -- Save the interrupted leg before finish clears it. This is a steering hint only.
             local leg=r.active
             if leg and (leg.op=="move" or leg.op=="search") and finite(leg.x) and finite(leg.z) then
                 escape.goal={x=leg.x,z=leg.z}
             end
-            if r.active then finish(r,"interrupted","enemy_targeting") else halt(r) end
+            if r.active then finish(r,"interrupted",fire and "fire_damage" or "enemy_targeting") else halt(r) end
             r.follow_progress=nil;r.follow_state=nil
             if env.trace then
                 env.trace("buddy_escape_start",{buddy_guid=r.buddy.GUID,threat_prefab=escape.threat_prefab,
@@ -268,7 +274,10 @@ function M.new(env)
         if r.hound_job and env.hound_cancel then env.hound_cancel(r,now) end
         local function dispatch_action(rec,req,ts)
             local a_args=req.args or {}
-            if req.op=="search" then
+            if req.op=="jump_wormhole" then
+                if not env.wormhole or not valid_guid(a_args.target_guid) then return false,"invalid_wormhole" end
+                return env.wormhole.start(rec.buddy,req,ts)
+            elseif req.op=="search" then
                 local products=a_args.products
                 if type(products)~="table" or #products>6 or not finite(a_args.timeout_seconds)
                     or a_args.timeout_seconds<.2 or a_args.timeout_seconds>8 then return false,"invalid_search" end
@@ -392,7 +401,8 @@ function M.new(env)
                     -- Abigail has her own brain. Keep her covering the retreat
                     -- even when Wendy's movement is owned by evade or darkness.
                     if env.sister_cover then env.sister_cover(r,now) end
-                    local guard=env.guard_target and env.guard_target(r,now)
+                    local fire=env.fire_threat and env.fire_threat(r.buddy)
+                    local guard=not fire and env.guard_target and env.guard_target(r,now)
                     if guard and guard.prefab=="tallbird" and r.active and r.active.op=="attack"
                         and r.active.attack_target==guard then guard=nil end
                     if not guard and r.guard_enemy then
@@ -404,7 +414,7 @@ function M.new(env)
                         if r.active then finish(r,"interrupted","enemy_targeting") end
                         r.escape=nil;r.hound_job=nil
                         env.guard_fight(r,guard,now)
-                    elseif evade(r,now) then
+                    elseif evade(r,now,fire) then
                         -- Emergency movement owns locomotion until the threat drops.
                     elseif seeking_light then
                         r.hound_job=nil
@@ -419,6 +429,9 @@ function M.new(env)
                             local ok,reason=fn(r,q,now)
                             if not ok then finish(r,"failed",reason or "action_rejected") end
                         end
+                    elseif q.op=="jump_wormhole" then
+                        local status,reason,data=env.wormhole.progress(r.buddy,q,now)
+                        if status then finish(r,status,reason,data) end
                     elseif q.op=="search" then
                         if now>=(q.next_sense or 0) then
                             q.next_sense=now+.25
@@ -431,7 +444,7 @@ function M.new(env)
                     elseif q.op=="visit_building" then
                         local status,reason,data=env.visit_progress(r.buddy,q)
                         if status then finish(r,status,reason,data) end
-                    elseif q.op=="move" and env.arrived(r.buddy,q.x,q.z) then finish(r,"completed","arrived")
+                    elseif q.op=="move" and env.arrived(r.buddy,q.x,q.z,q) then finish(r,"completed","arrived")
                     elseif q.op=="collect" then
                         local status,reason,data=Continuous.progress_collect(env,r.buddy,r,q,now)
                         if status then finish(r,status,reason,data) end
@@ -538,6 +551,13 @@ function M.new_team(env)
         if skin==nil then skin=(id~="self" and env.infer_skin) and env.infer_skin(name) or "" end
         local slot={id=id,name=name,skin=skin,host_manager=host_manager==true};local wrapped={}
         -- Resolve from the current owner's live roster, never by character or name.
+        slot.solo_host=function()
+            if not slot.host_manager or owner.slots[id]~=slot then return false end
+            for key,peer in pairs(owner.slots) do
+                if key~=id and key~="self" and peer.actor and peer.actor:IsValid() then return false end
+            end
+            return true
+        end
         slot.camp_manager=function()
             local manager=(owner.slots.buddy1 and owner.slots.buddy1.host_manager and owner.slots.buddy1) or owner.slots.buddy2
             local state=manager and manager.engine and manager.engine.owners[owner.userid]

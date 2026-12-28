@@ -74,6 +74,17 @@ def by_id(result):
 
 
 class ProductionRulesTests(unittest.TestCase):
+    def test_visible_safe_tree_is_an_option_not_inventory(self):
+        obs = make_obs(buildings=[dict(id="building:1",prefab="researchlab",status="observed",x=0,z=0)],
+                       inventory=dict(charcoal=2,cutstone=3,twigs=9),
+                       equipment=[dict(prefab="torch",usable=True)],
+                       recipes={"cookpot":recipe("cookpot",dict(charcoal=6,cutstone=3,twigs=6),placement=True)})
+        obs["capabilities"].append("ignite_tree")
+        obs["camp_work"] = dict(available=True,trees=[dict(guid=102910,status="ignitable")])
+        node = by_id(pr.evaluate_production(obs,make_obs()))["cookpot"]
+        self.assertEqual(node["status"],"needs_materials")
+        self.assertEqual(node["still_to_gather"],{"charcoal":4})
+
     def test_missing_charcoal_defers_cookpot_and_advances_alternatives(self):
         obs = make_obs(
             buildings=[{"id": "building:1", "prefab": "researchlab", "status": "observed", "x": 0, "z": 0}],
@@ -92,7 +103,8 @@ class ProductionRulesTests(unittest.TestCase):
 
         self.assertEqual(nodes["cookpot"]["status"], "deferred")
         self.assertEqual(nodes["cookpot"]["block_reason"], "missing_rare_material:charcoal")
-        self.assertIn("严禁主动烧树", nodes["cookpot"]["resume_condition"])
+        self.assertIn("ignite_tree(tree_guid)", nodes["cookpot"]["resume_condition"])
+        self.assertNotIn("阿吉", nodes["cookpot"]["resume_condition"])
         self.assertIn("shovel", nodes["cookpot"]["alternatives"])
         self.assertIn("farm_cycle", nodes["cookpot"]["alternatives"])
 

@@ -6,7 +6,8 @@ from unittest.mock import patch
 from test_companion import FakePeer, ImmediateWorker, state, TOKEN
 from executor.companion_tasks import CompanionTasks, validate_board
 from executor.companion_search import ResourceSearch
-from executor.team_runner import CompanionAgent
+from executor.team_runner import CompanionAgent, _loose_ore, _resource_radius
+from common.gather_chain import batch
 from mcp_server.companion_bridge import CompanionBridge
 from transport.http_bridge import BridgeError
 
@@ -41,6 +42,33 @@ def board(*tasks):
 
 
 class SearchTasksTests(unittest.TestCase):
+    def test_outer_ring_pickup_chain_respects_quota_and_room_radius(self):
+        o=observation()
+        o["world"]={"phase":"day"}
+        o["buddy"].update(free_slots=10,hunger=85,health=100,inventory={})
+        o["nearby"]=[dict(guid=g,prefab="goldnugget",product="goldnugget",can_take=True,
+                          kind="pickup",distance=x,x=x,z=0) for g,x in enumerate((17,19,20),1)]
+        pos=o["buddy"]["position"]
+        self.assertFalse(_loose_ore(o["nearby"][0],pos,_resource_radius(o)))
+        o["perception"]["resource_radius"]=20
+        self.assertTrue(all(_loose_ore(row,pos,_resource_radius(o)) for row in o["nearby"]))
+        self.assertFalse(_loose_ore(dict(o["nearby"][0],x=21),pos,_resource_radius(o)))
+        target=dict(type="inventory",prefab="goldnugget",count=2)
+        self.assertEqual(batch(o,dict(target_guid=1),set(),target=target)["follow_guids"],[2])
+        target["count"]=1
+        self.assertNotIn("follow_guids",batch(o,dict(target_guid=1),set(),target=target))
+
+    def test_clear_frontier_prefers_long_leg_but_keeps_short_passes(self):
+        s=ResourceSearch()
+        s.position=(0,0)
+        s.fanout=s.quiet_scan=True
+        legs={"near":dict(x=4,z=0),"far":dict(x=16,z=0)}
+        costs=s._leg_costs(legs,[],products={"goldnugget"})
+        self.assertLess(costs["far"],costs["near"])
+        directed=s._leg_costs(legs,[],products={"goldnugget"},directed=True)
+        self.assertEqual(directed["far"],directed["near"])
+        self.assertIn("near",s._leg_costs({"near":legs["near"]},[],products={"goldnugget"}))
+
     def home_route(self, x, z):
         o=observation()
         o["capabilities"]+=["home","visit_building"]
@@ -179,6 +207,29 @@ class SearchTasksTests(unittest.TestCase):
         now[0]=60
         search.observe(o)
         self.assertFalse(search._crosses_detour(dict(x=16,z=0)))
+
+    def test_bishop_sighting_prevents_reentry_before_and_after_target_lock(self):
+        now=[0]
+        search=ResourceSearch(clock=lambda:now[0])
+        o=observation()
+        o["perception"]["hazards"]=[dict(prefab="bishop",x=19,z=0,radius=18)]
+        search.observe(o)
+        self.assertTrue(search._crosses_detour(dict(x=8,z=0)))
+        self.assertFalse(search._crosses_detour(dict(x=-12,z=0)))
+        self.assertIn((9,0),search.detour_cells)
+        now[0]=10
+        o["escape"]=dict(threat_prefab="rook")
+        o["perception"]["hazards"]=[dict(prefab="rook",x=-12,z=0,radius=8)]
+        search.observe(o)
+        o.pop("escape")
+        o["perception"]["hazards"]=[]
+        now[0]=60
+        search.observe(o)
+        self.assertFalse(search._crosses_detour(dict(x=-12,z=0)))
+        self.assertTrue(search._crosses_detour(dict(x=8,z=0)))
+        now[0]=91
+        search.observe(o)
+        self.assertFalse(search.detours)
 
     def test_repeated_grass_sighting_with_no_pickup_skips_landing(self):
         search = ResourceSearch(clock=lambda:100)

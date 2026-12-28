@@ -297,7 +297,7 @@ COMPACT_TASK_TYPES = [
     "visit_building", "move_to", "return_owner", "follow", "stay",
     "set_home", "return_home", "stay_home",
     "refuel", "hunger_ratio", "health_ratio", "thermal_comfort",
-    "cook_meal", "ignite_tree", "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat",
+    "cook_meal", "harvest_meal", "ignite_tree", "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat",
     "attack", "defend_owner",
     "use_inventory_item", "ignite_ground_item", "drop_item_stack",
     "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent",

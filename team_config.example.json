@@ -35,7 +35,6 @@
         "receive_item",
         "attack",
         "defend_owner",
-        "ignite_tree",
         "withdraw",
         "deposit",
         "inspect_storage",
@@ -79,7 +78,6 @@
       "restricted_actions": [
         "give_owner",
         "receive_item",
-        "ignite_tree",
         "withdraw",
         "deposit",
         "inspect_storage",
@@ -104,7 +102,6 @@
       "restricted_actions": [
         "give_owner",
         "receive_item",
-        "ignite_tree",
         "withdraw",
         "deposit",
         "inspect_storage",

@@ -71,6 +71,8 @@ def bootstrap(base):
         subprocess.run([sys.executable,"-m","venv",str(base/"venv")],check=True)
     deps=["mcp==2.3.0","pillow>=12.3,<13","PySide6-Essentials>=6.8,<7",
           "pywin32>=308","sounddevice>=0.5,<1","websockets>=15,<16","numpy>=2,<3"]
+    if (BUNDLE/"requirements.txt").is_file():
+        deps = ["-r", str(BUNDLE/"requirements.txt")]
     subprocess.run([str(py),"-m","pip","install","--disable-pip-version-check",*deps],check=True)
     return py
 
@@ -185,6 +187,30 @@ def finish_merge(base,game,key,portable):
     put(record,json.dumps(dict(game=str(game),portable=portable,layout=2,files={KEY:sha(target)})))
 
 
+def bundled_files():
+    """Only install indexed portable files. Exclude saves, pairing and local overrides."""
+    index = HERE / "files.json"
+    if not index.exists():
+        if (HERE.parent / "modmain.lua").exists():
+            raise RuntimeError("模组安装清单丢失，请重新解压。")
+        return None  # older, separate runtime package
+    files = []
+    for name, digest in json.loads(index.read_text(encoding="utf8")).items():
+        rel = Path(name)
+        if (rel.anchor or ".." in rel.parts or ":" in name or
+                rel.name in {"team_config.json", "jev_companion_config.lua", "jev_buddy_wake_key.lua"}):
+            raise RuntimeError("模组安装清单路径异常。")
+        source = HERE.parent / rel
+        if not source.resolve().is_relative_to(HERE.parent) or not source.is_file() or sha(source) != digest:
+            raise RuntimeError("模组内容不完整或已更改，请重新解压。")
+        files.append(rel)
+    for required in ("modmain.lua", "skills/play-dst/SKILL.md", "skills/play-dst/references/wendy-camp.md", "host/runtime/main.py",
+                     *(f"skills/play-dst/references/{r}.md" for r in ("wendy","wathgrithr","wickerbottom"))):
+        if Path(required) not in files:
+            raise RuntimeError("模组缺少控制器或角色攻略。")
+    return files
+
+
 def install_runtime(base,game):
     repo=base/"Fern-DST"
     src=BUNDLE if BUNDLE.is_dir() else HERE.parent
@@ -193,13 +219,25 @@ def install_runtime(base,game):
     source=src/"Fern-DST"/CORE
     validate_paths(base,game,old)
     core=game/CORE
+    files = bundled_files() if BUNDLE.exists() else None
+    if files:
+        source = HERE.parent
     if not BUNDLE.exists():
         verify_core(base,game,source)
-    elif not old.get("portable") and ((base/"main.py").exists() or core.exists()):
+    elif not old.get("portable") and ((base/"main.py").exists() or
+            (core.exists() and not (files and core.resolve() == source))):
         raise RuntimeError("发现独立安装的主模组或控制器，已保留原文件。请使用与该版本配套的升级包。")
     py=bootstrap(base)
     if BUNDLE.exists():
-        for p in BUNDLE.rglob("*"):
+        if files:
+            for rel in files:
+                data = (source / rel).read_bytes()
+                put(core / rel, data)
+                if rel.parts[0] != "host" and rel.name != "Install.cmd":
+                    put(base / "Fern-DST" / CORE / rel, data)
+            put(core / "host/files.json", (HERE / "files.json").read_bytes())
+        runtime_files = (source / rel for rel in files if rel.is_relative_to("host/runtime")) if files else BUNDLE.rglob("*")
+        for p in runtime_files:
             if p.is_file():
                 rel=p.relative_to(BUNDLE)
                 if any(x in rel.parts for x in ("__pycache__","logs",".env","venv")) or p.name in ("team_config.json","jev_companion_config.lua","jev_buddy_wake_key.lua"):
@@ -209,6 +247,8 @@ def install_runtime(base,game):
                     put(core/p.relative_to(BUNDLE/"Fern-DST"/CORE),p.read_bytes())
         put(base/"Play.cmd",'@echo off\r\ncd /d "%~dp0"\r\nset PYTHONUTF8=1\r\n"venv\\Scripts\\python.exe" "main.py"\r\npause\r\n')
         put(base/"Stop-Session.cmd",'@echo off\r\n> "%~dp0end-session.flag" echo stop\r\n')
+    if files and not (base/"voice.json").exists():
+        put(base/"voice.json",json.dumps({"enabled": False, "ptt": False}))
     cfg=base/"team_config.json"
     if not cfg.exists():
         use="codex" if shutil.which("codex") or not shutil.which("agy") else "agy"

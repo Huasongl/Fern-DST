@@ -20,3 +20,21 @@ assert(choose(hint).x<0,"retreat when both sides are blocked")
 G.TheWorld.Pathfinder.IsClear=yes
 enemy.prefab="hound"
 assert(choose(hint).id==direct.id,"keep other escape tactics")
+enemy.prefab="bishop"
+enemy.radius=P.bishop_radius(enemy.prefab)
+assert(enemy.radius==18 and not P.bishop_radius("knight"))
+assert(choose(hint).id==direct.id,"do not flank across a bishop's firing line")
+enemy.prefab="bishop_nightmare"
+assert(P.bishop_radius(enemy.prefab)==18 and choose(hint).id==direct.id)
+enemy.prefab="bishop"
+enemy.x=19
+enemy.targeting_buddy=true
+local wide_hint={goal={x=40,z=0}}
+assert(choose(wide_hint).x<0,"retreat while the bishop is still pursuing")
+enemy.targeting_buddy=false
+local wide=choose(wide_hint)
+assert(wide.x==0 and math.abs(wide.z)>=12 and (wide.x-enemy.x)^2+wide.z^2>=22^2,
+       "take the wide flank only once clear of the inner zone")
+assert(choose(wide_hint).id==wide.id,"keep the same wide flank")
+G.TheWorld.Pathfinder.IsClear=function(_,x,y,z,tx,ty,tz) return tx<0 and tz==0 end
+assert(choose(wide_hint).x<0,"no safe flank available")

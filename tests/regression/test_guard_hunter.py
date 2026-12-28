@@ -105,7 +105,7 @@ class GuardHunter(TestCase):
         self.o["world"].update(phase="dusk",seconds_until_next_phase=12)
         self.assertIsNone(route(self.row,"buddy4",()))
 
-    def test_empty_board_gets_short_food_leg_while_planner_waits(self):
+    def test_empty_board_does_not_force_direction_while_planner_waits(self):
         self.row.update(_independent_cook=True)
         self.b.update(hunger=16.7,hunger_max=120,health=198,position=dict(x=-416,z=51.76))
         self.o["places"]["home"].update(x=-422,z=-134)
@@ -121,12 +121,9 @@ class GuardHunter(TestCase):
             client=SimpleNamespace(pending=True,local_routines=True,versions={"buddy4":"v1","buddy2":"v1"},
                                    rpc=AsyncMock(return_value=dict(accepted=True)))
             f.search_at=f.cooldown=0
-            self.assertTrue(asyncio.run(f.step(client,dict(members=self.rows))))
-            patch=client.rpc.call_args.kwargs["board"]["assignments"]["buddy4"]
-            validate_plan(patch,self.row)
-            self.assertEqual(patch["tasks"][0]["target"]["direction"],"south")
-            self.assertEqual(client.versions,{"buddy2":"v1"})
-        self.assertEqual(f.dusk_food_day,3)
+            self.assertFalse(asyncio.run(f.step(client,dict(members=self.rows))))
+            client.rpc.assert_not_called()
+            self.assertEqual(client.versions,{"buddy4":"v1","buddy2":"v1"})
 
     def test_guard_checks_live_pond_and_waits_only_for_imminent_spawn(self):
         from team_capabilities.combat.buddy_hunts import wait_for_frog
@@ -143,6 +140,10 @@ class GuardHunter(TestCase):
         f=Forager("buddy4")
         self.b["position"]["x"]=9
         client=SimpleNamespace(pending=True,local_routines=True,versions={"buddy4":"v1"},rpc=AsyncMock())
+        self.assertFalse(asyncio.run(f.step(client,dict(members=self.rows))))
+        self.assertEqual(client.versions,{"buddy4":"v1"})
+        self.assertFalse(f.frog_wait)
+        client.pending=False
         self.assertTrue(asyncio.run(f.step(client,dict(members=self.rows))))
         client.rpc.assert_not_called()
         self.assertTrue(f.frog_wait)
@@ -253,6 +254,34 @@ class GuardHunter(TestCase):
         self.b["hunger"]=29.84
         self.o["world"]["seconds_until_next_phase"]=70
         self.assertIsNone(route(self.row,"buddy4",()))
+
+    def test_opening_dusk_reserves_last_twig_before_spare_axe(self):
+        self.row["_independent_cook"]=True
+        self.b.update(hunger=67,hunger_max=120)
+        self.bag.update(cutgrass=1,twigs=1,flint=4,rocks=7,goldnugget=3)
+        self.pick()
+        self.o["world"].update(phase="dusk",seconds_until_next_phase=70)
+        self.o["recipes"]["axe"]=recipe("axe",dict(twigs=1,flint=1))
+        self.o["recipes"]["axe"]["ready"]=True
+        self.sync()
+        self.assertEqual(self.patch(),dict(type="inventory",prefab="twigs",count=2,allow_search=True))
+        self.o["world"]["seconds_until_next_phase"]=20
+        self.assertIsNone(first_guard(self.row,"buddy4",()))
+        self.bag["twigs"]=2
+        self.o["recipes"]["spear_wathgrithr"]["ready"]=True
+        self.sync()
+        self.assertEqual(self.patch()["recipe_id"],"spear_wathgrithr")
+
+    def test_first_day_scout_heads_for_reported_ore_while_short_on_flint(self):
+        self.row["_independent_cook"]=True
+        self.b.update(hunger=102,hunger_max=120,position=dict(x=200,z=2))
+        self.bag.update(twigs=3,cutgrass=1)
+        self.o["world"].update(seconds_until_next_phase=105)
+        self.sync()
+        self.hh["gold_sites"]=[dict(x=240,z=2)]
+        self.assertEqual(self.patch(),dict(type="move_to",x=234,z=2))
+        self.o["nearby"]=[dict(prefab="flint",kind="pickup",product="flint",guid=88,distance=3,x=203,z=2)]
+        self.assertEqual(self.patch()["prefab"],"flint")
 
     def test_dusk_at_mine_uses_gold_before_lab(self):
         from team_capabilities.camp.buddy_camp_dispatch import CampDispatch
@@ -494,6 +523,100 @@ class GuardHunter(TestCase):
             dict(prefab="spear_wathgrithr",guid=26,slot="hands",usable=True,equipped=False,damage=42)]
         self.sync()
 
+    def _quarry(self):
+        from team_capabilities.camp.goal_queue import GoalQueue
+        self.row.update(_independent_cook=True,_urgent_offers={})
+        self.b.update(hunger=7,hunger_max=120,position=dict(x=0,z=2))
+        self.kit()
+        self.hh["hunt_marks"]=[dict(kind="pond",x=-27,z=2,age=0)]
+        world=self.o["world"]["world_id"]
+        self.row["hunting_regions"]=[dict(world_id=world,kind="Rocky",x=x,z=2) for x in (218,252)]
+        queue=GoalQueue()
+        def refresh():
+            queue.begin(world,self.rows)
+            queue.observe(self.rows,SimpleNamespace(overnight={}))
+            return self.row["_goal_queue"]["大肉"]
+        return refresh
+
+    def test_resume_quarry_after_lighting_until_meat_in_bag(self):
+        refresh=self._quarry()
+        def sites():return [p["x"] for p in refresh()["未核实岩地"]]
+        self.assertEqual(sites(),[218,252])
+        light=dict(id="torch",title="个人照明",status="ready",target=dict(type="equip",prefab="torch"))
+        self.row["current_task_board"]["tasks"]=[light]
+        refresh()
+        self.assertIsNone(Forager("buddy4").patch(self.row,200))
+        light["status"]="done"
+        self.b["hunger"]=0
+        self.assertEqual(sites(),[218,252])
+        self.b["position"]["x"]=218
+        self.assertEqual(sites(),[252])
+        self.o["enemies"]=[dict(self.frog,prefab="tallbird",health=800,x=226)]
+        refresh()
+        self.assertEqual(self.patch()["target_guid"],33)
+        self.o["enemies"]=[]
+        self.o["nearby"]=[dict(product="meat",prefab="meat",guid=58,kind="pickup",can_take=True,
+                               distance=2,x=220,z=2)]
+        self.assertEqual(refresh()["大肉在包"],0)
+        self.assertEqual(self.patch()["pickup_guid"],58)
+        self.bag["meat"]=2
+        self.assertEqual(refresh()["大肉在包"],2)
+
+    def test_armed_hunter_after_light_uses_real_camp_and_personal_dispatch(self):
+        from . import test_squad_night_charcoal as squad
+        self._quarry()
+        team=squad.NightCharcoal()
+        team.setUp()
+        for slot,r in self.rows.items():
+            r["observation"].update(host_manager=slot=="buddy2",owner=dict(guid=22))
+            r["observation"]["world"].update(phase="day",day=2,seconds_until_next_phase=180)
+        team.rows=self.rows
+        self.row["current_task_board"]["tasks"]=[
+            dict(id="light",title="个人照明",status="done",target=dict(type="equip",prefab="torch"))]
+        self.assertNotIn("buddy4",team.plan(100))
+        self.row["household"]["hunt_marks"]=[dict(kind="pond",x=-27,z=2,age=0)]
+        client=SimpleNamespace(pending=True,camp=team.camp,local_routines=True,versions={"buddy4":"v1"},
+                               rpc=AsyncMock(return_value=dict(accepted=True)))
+        actor=Forager("buddy4")
+        self.assertFalse(asyncio.run(actor.step(client,dict(members=self.rows),restricted=team.limits["buddy4"])))
+        client.rpc.assert_not_called()
+        self.assertEqual(client.versions,{"buddy4":"v1"})
+        self.assertEqual(len(self.row["_goal_queue"]["大肉"]["未核实岩地"]),2)
+
+    def test_quarry_unreachable_leg_released_once_only_for_owned_task(self):
+        refresh=self._quarry()
+        refresh()
+        task=dict(id="0_snack_leg",title="核实猎场",status="blocked",target=dict(type="move_to",x=218,z=2),
+                  blocked_reason="distant_move_to_unreachable")
+        self.row["current_task_board"]["tasks"]=[task]
+        self.row["review_reason"]="search_or_prerequisite_blocked"
+        self.assertEqual([p["x"] for p in refresh()["未核实岩地"]],[252])
+        actor=Forager("buddy4")
+        self.assertIsNone(actor.stalled_batch(self.row,100))
+        actor.owned={task["id"]}
+        self.assertIsNone(actor.stalled_batch(self.row,101))
+        self.assertEqual(actor.stalled_batch(self.row,105),task)
+        self.row["current_task_board"]["tasks"]=[]
+        self.b["position"]["x"]=252
+        self.assertEqual(refresh()["未核实岩地"],[])
+        self.o["world"]["day"]+=1
+        self.assertEqual([p["x"] for p in refresh()["未核实岩地"]],[218])
+
+    def test_map_hunt_clues_only_current_surveyed_land(self):
+        from executor.pond_sites import hunting_regions
+        from executor.world_graph import CELL
+        world=self.o["world"]["world_id"]
+        graph=SimpleNamespace(world_id=world,nodes={},cells={})
+        for i,name in enumerate(("GenericRockyNoThreat","BGRocky","Rocky")):
+            graph.nodes[name]=dict(room_type=name,cells={(10*i,0),(10*i+1,0),(10*i,1)})
+            for p in graph.nodes[name]["cells"]:
+                graph.cells[p]=dict(land=p[1]==0,node_id=name)
+        hints=hunting_regions(graph,self.o)
+        self.assertEqual([(p["kind"],p["x"]) for p in hints],[("Rocky",20*CELL),("BGRocky",10*CELL)])
+        self.assertFalse(any("guid" in p for p in hints))
+        graph.world_id="other"
+        self.assertFalse(hunting_regions(graph,self.o))
+
     def test_half_fed_guard_can_scout_a_nest_edge_but_prefers_ready_pond(self):
         self.row["_independent_cook"]=True
         self.b.update(hunger=58,hunger_max=120)
@@ -545,7 +668,7 @@ class GuardHunter(TestCase):
         self.hh["gold_sites"]=[dict(x=-298,z=-150)]
         self.assertGreater(self.patch()["x"],-381)
         self.b["hunger"]=21
-        self.assertIsNone(first_guard(self.row,"buddy4",()))
+        self.assertGreater(self.patch()["x"],-381)
         self.o["work_targets"]=[dict(guid=4,prefab="rock2",work="MINE",products=["goldnugget"],distance=5)]
         self.assertFalse(first_guard(self.row,"buddy4",())["allow_search"])
         self.o["world"]["israining"]=True
@@ -627,7 +750,7 @@ class GuardHunter(TestCase):
         self.o["enemies"]=[dict(self.frog,prefab="tallbird",health=800)]
         self.assertEqual(self.patch()["target_guid"],33)
 
-    def test_short_on_meat_close_frog_before_science_but_no_desperate_raid(self):
+    def test_short_on_meat_close_frog_and_visible_bird_before_science(self):
         self.row["_independent_cook"]=True
         self.pick()
         self.o["enemies"]=[dict(self.frog,hostile=False)]
@@ -639,7 +762,59 @@ class GuardHunter(TestCase):
         self.assertEqual(route(self.row,"buddy4",())["target_guid"],33)
         self.kit()
         self.o["enemies"]=[dict(self.frog,prefab="tallbird",health=800)]
+        self.assertEqual(self.patch()["target_guid"],33)
+
+    def test_day_two_region_survives_restart_and_beats_pond_even_when_starving(self):
+        from executor.pond_sites import gold_regions
+        from executor.world_graph import WorldGraph
+        world=self.o["world"]["world_id"]
+        graph=WorldGraph()
+        graph.reset(world)
+        graph._add_cell(dict(gx=12,gz=1,land=True,node_id="quarry"))
+        graph.nodes["quarry"]["products"].add("goldnugget")
+        self.row.update(_independent_cook=True,_urgent_offers={},gold_regions=gold_regions(graph,self.o))
+        self.b.update(hunger=0,hunger_max=120)
+        self.bag.update(twigs=4,flint=3)
+        self.o["world"]["day"]=2
+        self.o["recipes"]["pickaxe"]["ready"]=True
+        self.sync()
+        self.assertEqual(self.patch()["recipe_id"],"pickaxe")
+        self.pick()
+        self.hh["hunt_marks"]=[dict(kind="pond",x=-30,z=2,age=2)]
+        self.assertGreater(self.patch()["x"],0)
+        self.o["work_targets"]=[dict(guid=4,prefab="rock2",work="MINE",products=["goldnugget"],distance=5)]
+        self.assertFalse(self.patch()["allow_search"])
+        self.o["world"]["world_id"]="new"
+        self.assertFalse(gold_regions(graph,self.o))
+
+    def test_spear_alone_one_bird_eat_or_take_second_then_go_home(self):
+        self.row.update(_independent_cook=True,_urgent_offers={})
+        self.b.update(hunger=0,hunger_max=120,health=96)
+        self.o["places"]["home"].update(x=-36,z=2)
+        self.kit()
+        self.o["equipment"]=[g for g in self.o["equipment"] if g["prefab"]!="wathgrithrhat"]
+        bird=dict(self.frog,prefab="tallbird",health=800)
+        self.o["enemies"]=[bird]
+        self.assertEqual(self.patch()["target_guid"],33)
+        self.o["enemies"].append(dict(bird,guid=34))
         self.assertIsNone(route(self.row,"buddy4",()))
+        self.o["enemies"]=[dict(bird,guid=34)]
+        self.bag["meat"]=2
+        self.b.update(hunger=75,health=185)
+        self.assertEqual(route(self.row,"buddy4",())["target_guid"],34)
+        self.bag["meat"]=4
+        self.assertEqual(route(self.row,"buddy4",())["type"],"return_home")
+
+    def test_missed_hunt_only_releases_own_stale_target(self):
+        actor=Forager("buddy4")
+        task=dict(id="0_snack_missed",status="blocked",title="猎取蛙腿",
+                  blocked_reason="enemy_not_in_view",target=dict(type="attack",target_guid=40))
+        self.row.update(review_reason="search_or_prerequisite_blocked",current_task_board=dict(tasks=[task]))
+        self.assertIsNone(actor.stalled_batch(self.row,100))
+        actor.owned.add(task["id"])
+        self.assertEqual(actor.stalled_batch(self.row,101),task)
+        self.row["interaction"]["instruction"]="stay"
+        self.assertIsNone(actor.stalled_batch(self.row,102))
 
     def test_guard_frogs_use_current_health_not_headcount(self):
         self.pick()
@@ -705,6 +880,20 @@ class GuardHunter(TestCase):
         self.bag["pickaxe"]=1
         self.kit()
         self.assertFalse(needs_guard_pick(self.o))
+
+    def test_retry_hunt_records_origin_even_without_pending_plan(self):
+        self.row.update(review_reason="search_or_prerequisite_blocked", _independent_cook=True)
+        self.b.update(position=dict(x=1,z=2))
+        client=SimpleNamespace(pending=False,rpc=AsyncMock(return_value=dict(accepted=True)))
+        actor=Forager("buddy4")
+        target=dict(type="move_to",x=12,z=2)
+        job=dict(id="0_snack_hunt",title="核实猎场",target=target)
+        with patch.object(actor,"patch",return_value=dict(tasks=[job],cancel_task_ids=[])):
+            self.assertTrue(asyncio.run(actor.step(client,dict(members=self.rows))))
+        client.rpc.assert_awaited_once()
+        self.b["position"]["x"]=12
+        self.assertEqual([p for _,p in actor.hunt_steps],[target,dict(x=1,z=2)])
+        self.assertEqual(actor.owned,{job["id"]})
 
     def test_pending_planner_and_restrictions(self):
         client=SimpleNamespace(pending=True,local_routines=True,versions={"buddy4":"v1","buddy2":"v1"},

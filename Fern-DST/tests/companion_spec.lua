@@ -296,11 +296,11 @@ test("real world adapter offers safe live resources and counts the companion inv
     end
     g.prefab="grass";g.x=2;g.components={pickable={product="cutgrass",caninteractwith=true,
         CanBePicked=function() return true end,IsStuck=function() return false end}}
-    local item={prefab="cutgrass",GUID=88,components={stackable={StackSize=function() return 2 end}}}
-    b.prefab="wilson";b.sg={};b.components={inventory={FindItems=function() return {item} end},
+    local item={prefab="cutgrass",GUID=88,IsValid=function() return true end,components={stackable={StackSize=function() return 2 end}}}
+    b.prefab="wilson";b.sg={};b.components={inventory={IsFull=function() return false end,GetEquippedItem=function() end,FindItems=function(_,predicate) return predicate(item) and {item} or {} end},
         health={IsDead=function() return false end,currenthealth=100,maxhealth=150},
         locomotor={PushAction=function(_,action) b.issued=action end,GoToPoint=function() end,Clear=function() end,Stop=function() end}}
-    local G={TheSim={FindEntities=function() return {p,b,g} end},Ents={[99]=g},GetTime=function() return 1 end,
+    local G={EQUIPSLOTS={},TheSim={FindEntities=function() return {p,b,g} end},Ents={[99]=g},GetTime=function() return 1 end,
         TheWorld={state={cycles=0,phase="day",time=.2},Map={IsPassableAtPoint=function() return true end,IsAboveGroundAtPoint=function() return true end}},
         ACTIONS={PICK="pick",PICKUP="pickup"},BufferedAction=function(a,target,action) return {doer=a,target=target,action=action} end}
     local adapter=W.new(G,function() end,C.validate_text)
@@ -322,17 +322,25 @@ test("Mod entry wires slash commands, real actor snapshots and compliant local H
         function a:GetDistanceSqToInst(other) return (self.x-other.x)^2+(self.z-other.z)^2 end
         function a:HasTag() return false end
     end
-    buddy.prefab="wilson";buddy.sg={}
-    buddy.components={inventory={FindItems=function() return {} end},health={IsDead=function() return false end,currenthealth=150,maxhealth=150},
+    buddy.ListenForEvent=function() end;buddy.prefab="wilson";buddy.sg={}
+    buddy.components={inventory={IsFull=function() return false end,GetEquippedItem=function() end,FindItems=function() return {} end},health={IsDead=function() return false end,currenthealth=150,maxhealth=150},
         locomotor={Clear=function() end,Stop=function() end,GoToPoint=function() end}}
     function buddy:ClearBufferedAction() end
     local compliant=0
-    local function encode(value) packets[#packets+1]=value;return tostring(#packets) end
+    local frames=0
+    local function encode(value)
+        packets[#packets+1]=value
+        local encoded=tostring(#packets)
+        if value.state and value.state.buddy then encoded=encoded..string.rep(" ",70000) end
+        return encoded
+    end
     local codec={encode=encode,decode=function(value) return packets[tonumber(value)] end,
         encode_compliant=function(value) compliant=compliant+1;return encode(value) end}
+    local old_json=package.loaded.json
+    package.loaded.json=codec
     local last_http,heartbeat,world_removed
     local net_paused=false
-    local G={IsPaused=function() return true end,
+    local G={EQUIPSLOTS={},IsPaused=function() return true end,
         TheNet={IsServerPaused=function() return net_paused end,IsDedicated=function() return false end},
         TheFrontEnd={StartUpdatingWidget=function(_,widget) heartbeat=widget end,
             StopUpdatingWidget=function(_,widget) assert(heartbeat==widget);heartbeat=nil end},
@@ -346,14 +354,20 @@ test("Mod entry wires slash commands, real actor snapshots and compliant local H
             Map={IsPassableAtPoint=function() return true end,IsAboveGroundAtPoint=function() return true end}},
         Ents={},TheSim={FindEntities=function() return {player,buddy} end}}
     G.SendModRPCToServer=function(_,encoded) requests.request(player,encoded) end
-    G.SendModRPCToClient=function(_,userid,encoded) assert(userid=="A");client_handlers.reply(encoded) end
+    G.SendModRPCToClient=function(_,userid,encoded)
+        assert(userid=="A" and #encoded<65536)
+        if encoded:sub(1,1)=="~" then frames=frames+1 end
+        client_handlers.reply(encoded)
+    end
     G.TheSim.QueryServer=function(_,url,callback,method,encoded)
         assert(url=="http://127.0.0.1:8766/v1/exchange" and method=="POST")
         last_http=codec.decode(encoded)
         callback(encode({session_id=last_http.session_id,sequence=last_http.sequence,feedback={}}),true,200)
     end
     local init
+    setmetatable(G,{__index=_G})
     local env=setmetatable({GLOBAL=G,print=function() end,
+        AddPlayerPostInit=function() end,Asset=function() return {} end,GetModConfigData=function() return nil end,
         require=function(name)
             if name=="json" then return codec end
             if name=="jev_companion_config" then return {enabled=true,url="http://127.0.0.1:8766/v1/exchange",token=string.rep("t",32)} end
@@ -412,7 +426,9 @@ test("Mod entry wires slash commands, real actor snapshots and compliant local H
     net_paused=false;now=now+1;for _,fn in ipairs(ticks) do fn() end
     assert(server_ticks==2 and not last_http.state.paused)
     text="你好";screen:Run();assert(forwarded==1)
+    assert(frames>=2,"large snapshots must pass through the framed RPC path")
     world_removed();assert(not heartbeat)
+    package.loaded.json=old_json
 end)
 local function summon_world()
     local w=world();w.buddy=nil;w.spawns=0

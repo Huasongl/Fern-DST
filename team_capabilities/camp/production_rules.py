@@ -7,8 +7,8 @@ budgets, explicit block reasons, resume conditions, and safe alternatives.
 
 Design guarantees:
 - Never hardcodes recipe ingredient costs (always reads live observation.recipes).
-- Only the local safety controller authorizes ignition. A solo Wendy with a
-  science station can keep gathering charcoal for her first pot.
+- Surface usable charcoal sources to the planner. Only the current world scan
+  can authorize a tree, and the model chooses whether to light it.
 - Never recommends crafting a hoe or tilling empty soil when no sowable seeds are
   available or seed reserves would be exhausted.
 - Reports exact safe fertilizer sources when soil nutrients are deficient.
@@ -696,15 +696,19 @@ def _evaluate_recipe_node(
     rare_missing = sorted(set(still_missing) & non_blocking)
     tech_locked = r.get("reason") == "technology_or_unlock_required"
 
-    if solo_pot and rid == "cookpot" and not unmet and rare_missing == ["charcoal"]:
-        return _node(spec, "needs_materials", missing_materials=dict(needed),
-                     handoff_from_peer=handoff, still_to_gather=still_missing,
-                     resume_condition="按实际库存补木炭，回营核实科技与配方后建锅",
-                     alternatives=spec.get("alternatives", ()))
+    if rid == "cookpot" and not unmet and rare_missing == ["charcoal"]:
+        from team_capabilities.execution.buddy_action_validator import ignition_options
+        trees, torch = ignition_options(obs)
+        # A tree makes this project actionable. It never counts as inventory.
+        if solo_pot or (trees and torch):
+            return _node(spec, "needs_materials", missing_materials=dict(needed),
+                         handoff_from_peer=handoff, still_to_gather=still_missing,
+                         resume_condition="按实际库存补木炭，可自主选安全树制炭，回营核实科技与配方后建锅",
+                         alternatives=spec.get("alternatives", ()))
 
     if rare_missing:
         if "charcoal" in rare_missing:
-            resume = "捡炭或砍焦树，木炭入包后复查。模型严禁主动烧树，孤树烧炭由阿吉本地任务判定。"
+            resume = "按缺口捡炭、砍焦树或自主选安全树用 ignite_tree(tree_guid) 制炭。点燃后离火，烧完砍树拾炭，入包后复查。"
         else:
             resume = f"安全取得稀缺材料 {', '.join(rare_missing)} 后恢复，暂不阻塞其他生产"
         return _node(

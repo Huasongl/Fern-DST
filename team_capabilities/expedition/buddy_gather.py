@@ -13,6 +13,20 @@ FINISHED = {"done","expired","failed","cancelled"}
 PREFIX = "bulk_"
 
 
+def project_limit(row, product, have):
+    """Bound a local refill by the next construction shortage and yield for reassessment."""
+    queue = (row.get("_goal_queue") or {}).get("建造") or {}
+    if not queue:
+        return STACK[product]
+    gaps = [g["单项目估缺"][product] for g in queue.values()
+            if g.get("状态")=="备料" and (g.get("单项目估缺") or {}).get(product,0)>0]
+    if gaps:
+        return min(STACK[product],have+min(4,gaps[0]))
+    # Leave direct kit and survival requests intact. Incidental pickups do not
+    # authorize an expedition for a full stack or a second team stockpile.
+    return min(SOLO_START[product],have+2)
+
+
 def first_gold_shift(row):
     """Opening duty in a verified four-buddy world, independent of the current job."""
     from team_capabilities.camp.buddy_supply import needs_lab
@@ -88,8 +102,9 @@ def safe_mining_window(row, *, stack_limit=14, min_food=.50, guard_trip=False):
     # Do not apply the general worker percentage to a revived Wigfrid a second time.
     revived = (guard_trip and row.get("_independent_cook") and b.get("prefab")=="wathgrithr"
                and w.get("phase")=="day" and b.get("health",0)>=40)
+    from team_capabilities.combat.buddy_hunts import guard_needs_protein
     return ((revived or safe_work_health(b))
-            and hunger_ready(o, min_food, min_raw=0.35, row=row)
+            and ((revived and guard_needs_protein(row)) or hunger_ready(o, min_food, min_raw=0.35, row=row))
             and b.get("sanity", 0) > 0.35 * b.get("sanity_max", 1))
 
 
@@ -235,10 +250,21 @@ class GatherQueue:
             candidates=[mission]
         from team_capabilities.camp.buddy_production_shift import surplus
         candidates=[p for p in candidates if not surplus(row,p)]
+        building = not solo_start and (row.get("_goal_queue") or {}).get("建造")
+        if building:
+            candidates=[p for p in candidates if p in opts and project_limit(row,p,bag[p])>bag[p]]
+            needed={p for g in building.values() if g.get("状态")=="备料" for p in g.get("单项目估缺",{})}
+            candidates=[p for p in candidates if p in needed] or candidates
         p=next((p for p in candidates if p not in reserved),next(iter(candidates),None))
         if not p:return
         self.queue.remove(p)
         self.queue.insert(0,p)
-        target=dict(type="inventory",prefab=p,count=limits[p],allow_search=can_search)
+        count=limits[p]
+        if building:
+            count=project_limit(row,p,bag[p])
+            can_search=False
+        target=dict(type="inventory",prefab=p,count=count,allow_search=can_search)
+        if not solo_start and count<STACK[p]:
+            return dict(id=PREFIX+uuid4().hex[:12],title="建家短采",focus=True,priority=1,target=target)
         return dict(id=PREFIX+uuid4().hex[:12],title="开局小批采集" if solo_start else "整组采集",focus=True,priority=1,
                     search_budget_seconds=50,search_budget_distance=140,target=target)

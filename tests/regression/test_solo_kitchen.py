@@ -15,6 +15,13 @@ from .test_production_rules import recipe
 
 
 class SoloKitchen(unittest.TestCase):
+    def test_wendy_drop_stack_rpc(self):
+        try:
+            from lupa.lua51 import LuaRuntime
+        except ImportError:
+            self.skipTest("requires Lua 5.1")
+        LuaRuntime(unpack_returned_tuples=True).execute("dofile('tests/regression/drop_stack_rpc.lua')")
+
     def setUp(self):
         f = self.f = test_solo_quarry.SoloQuarry()
         f.setUp()
@@ -56,6 +63,146 @@ class SoloKitchen(unittest.TestCase):
         self.o["equipment"].append(dict(prefab="axe",guid=5,usable=True,tools=["CHOP"]))
         self.o["camp_work"] = dict(available=True,charcoal_scan_radius=8,trees=[
             dict(x=81,z=0,distance=6,status="ignitable",prefab="evergreen",guid=150)])
+
+    def test_reissued_log_order_after_failed_loose_stack(self):
+        c=CompanionTasks()
+        self.bag.pop("log",None)
+        plan=dict(goal="取木材",tasks=[dict(id="wood",priority=1,title="取木材",
+                  target=dict(type="inventory",prefab="log",count=2))])
+        clean=validate_plan(plan,self.f.row)
+        c.adopt(clean,self.o)
+        r=c.goals.records["wood"]
+        r["missing_logs"]=[81]
+        c.refresh_log_orders(clean)
+        self.assertEqual(r["missing_logs"],[81])
+        c.defer_task("wood","recovery_item_unavailable")
+        c.refresh_log_orders(dict(tasks=[]))
+        exact=dict(clean["tasks"][0],target=dict(clean["tasks"][0]["target"],pickup_guid=81))
+        c.refresh_log_orders(dict(tasks=[exact]))
+        self.assertEqual(r["missing_logs"],[81])
+        c.adopt(clean,self.o)
+        self.assertNotIn("missing_logs",c.goals.records["wood"])
+        self.assertFalse(c.goals.records["wood"]["blocked"])
+
+    def test_refuel_unblocks_meal_and_same_tick_dispatch_has_receipt_key(self):
+        self.o["capabilities"] += ["eat","refuel"]
+        self.bag.update(meat=1)
+        self.o["foods"]=[dict(prefab="meat",count=1,hunger_delta=25,health_delta=1,sanity_delta=-10)]
+        plan=dict(goal="烤肉",tasks=[
+            dict(id="meal",priority=1,title="吃饭",depends_on=["wood"],
+                 target=dict(type="eat",prefab="meat",count=1)),
+            dict(id="wood",priority=1,title="添柴",
+                 target=dict(type="refuel",building_id="building:11",fuel_prefab="log",count=1))])
+        c=CompanionTasks()
+        c.adopt(validate_plan(plan,self.f.row),self.o)
+        c.defer_task("meal","action_failed:need_lit_fire")
+        c.on_result("wood",dict(status="failed",reason="need_lit_fire"),self.o)
+        self.assertTrue(c.goals.records["meal"]["blocked"])
+        c.on_result("wood",dict(status="completed",reason="fuel_added",data=dict(count=1)),self.o)
+        self.assertFalse(c.goals.records["meal"]["blocked"])
+        ready=dict(plan["tasks"][0],status="ready")
+        c.view=Mock(return_value=dict(status="active",tasks=[ready],execution_task_ids=["meal"]))
+        c.goals.records["meal"].pop("transfer_key",None)
+        task,op,args=c.next_action(self.o)
+        self.assertEqual(op,"eat")
+        self.assertTrue(args["task_key"])
+        self.assertEqual(args,c.next_action(self.o)[2])
+
+    def test_monster_meat_order_uses_nearby_fire_but_does_not_displace_safe_food(self):
+        self.o["capabilities"] += ["eat","hunger"]
+        self.b.update(hunger=5)
+        self.bag.update(monstermeat=2,meatballs=1)
+        self.o["foods"]=[dict(prefab="monstermeat",count=2,hunger_delta=18.75,health_delta=-15,sanity_delta=-15),
+                         dict(prefab="meatballs",count=1,hunger_delta=62.5,health_delta=3,sanity_delta=5)]
+        def action(target):
+            c=CompanionTasks()
+            plan=dict(goal="补餐",tasks=[dict(id="meal",priority=1,title="吃饭",target=target)])
+            c.adopt(validate_plan(plan,self.f.row),self.o)
+            _,op,args=c.next_action(self.o)
+            self.assertEqual(op,"eat")
+            return args
+        ratio=dict(type="hunger_ratio",at_least=.75)
+        self.assertEqual(action(ratio)["prefab"],"meatballs")
+        self.o["foods"].pop()
+        del self.bag["meatballs"]
+        self.o["refueling"]=dict(targets=[dict(prefab="campfire",lit=True,distance=2.82)])
+        for target in (ratio, dict(type="eat",prefab="monstermeat",count=2)):
+            args=action(target)
+            self.assertEqual((args["prefab"],args["total_count"],args.get("roast_nearby")),("monstermeat",1,True))
+
+    def test_leafy_meat_can_use_nearby_fire_without_requiring_one(self):
+        self.o["capabilities"] += ["eat","hunger"]
+        self.b.update(hunger=5)
+        self.bag.update(plantmeat=2)
+        self.o["foods"]=[dict(prefab="plantmeat",count=2,hunger_delta=12.5,health_delta=0,sanity_delta=-10)]
+        for target in (dict(type="eat",prefab="plantmeat",count=1),dict(type="hunger_ratio",at_least=.75)):
+            c=CompanionTasks()
+            plan=dict(goal="补餐",tasks=[dict(id="meal",priority=1,title="吃饭",target=target)])
+            c.adopt(validate_plan(plan,self.f.row),self.o)
+            _,op,args=c.next_action(self.o)
+            self.assertEqual((op,args["prefab"],args["total_count"],args.get("roast_nearby")),("eat","plantmeat",1,True))
+
+    def test_optional_roast_batch_keeps_counting_mode_when_a_fire_changes(self):
+        self.o["capabilities"].append("eat")
+        self.bag["plantmeat"]=2
+        self.o["foods"]=[dict(prefab="plantmeat",count=2,hunger_delta=12.5,health_delta=0,sanity_delta=-10)]
+        plan=dict(goal="补餐",tasks=[dict(id="meal",priority=1,title="吃饭",
+                  target=dict(type="eat",prefab="plantmeat",count=2))])
+        for lit in (False,True):
+            fire=dict(prefab="firepit",lit=lit,distance=3)
+            self.o["refueling"]=dict(targets=[fire])
+            self.o["transfer_receipts"]=[]
+            c=CompanionTasks()
+            c.adopt(validate_plan(plan,self.f.row),self.o)
+            task,op,args=c.next_action(self.o)
+            self.assertEqual(args["total_count"],1 if lit else 2)
+            c.note_action(task,op,args)
+            receipt=dict(task_key=args["task_key"],count=1)
+            c.on_result(task["id"],dict(status="completed",reason="food_eaten",data=receipt),self.o)
+            self.o["transfer_receipts"]=[receipt]
+            fire["lit"]=not lit
+            _,_,second=c.next_action(self.o)
+            self.assertEqual(second["total_count"],args["total_count"])
+            self.assertEqual(second["task_key"]!=args["task_key"],lit)
+            self.o["transfer_receipts"].append(dict(task_key=second["task_key"],count=second["total_count"]))
+            self.assertEqual(c.view(self.o)["tasks"][0]["status"],"done")
+
+    def test_birchnut_uses_cooked_diet_and_one_serving(self):
+        self.o["capabilities"] += ["eat"]
+        self.bag.update(acorn=2)
+        self.o["foods"]=[]
+        plan=dict(goal="烤桦栗果",tasks=[dict(id="nuts",priority=1,title="吃饭",
+                  target=dict(type="eat",prefab="acorn",count=2))])
+        for can_roast in (False,True):
+            self.o["can_roast_acorn"]=can_roast
+            c=CompanionTasks()
+            c.adopt(validate_plan(plan,self.f.row),self.o)
+            _,op,args=c.next_action(self.o)
+            if can_roast:
+                self.assertEqual((op,args["prefab"],args["total_count"],args["roast_nearby"]),("eat","acorn",1,True))
+            else:
+                self.assertNotEqual(op,"eat")
+
+    def test_two_roasts_preserve_progress_across_duplicate_receipts(self):
+        self.o["capabilities"] += ["eat"]
+        self.bag.update(meat=2)
+        self.o["foods"]=[dict(prefab="meat",count=2,hunger_delta=25,health_delta=1,sanity_delta=-10)]
+        plan=dict(goal="烤肉",tasks=[dict(id="meal",priority=1,title="吃饭",
+                  target=dict(type="eat",prefab="meat",count=2))])
+        c=CompanionTasks()
+        c.adopt(validate_plan(plan,self.f.row),self.o)
+        task,op,args=c.next_action(self.o)
+        self.assertEqual((op,args["total_count"],args["roast_nearby"]),("eat",1,True))
+        self.assertEqual(args,c.next_action(self.o)[2])
+        c.note_action(task,op,args)
+        first=dict(task_key=args["task_key"],count=1)
+        c.on_result(task["id"],dict(status="completed",reason="food_eaten",data=first),self.o)
+        self.o["transfer_receipts"]=[first,first]
+        _,op,second=c.next_action(self.o)
+        self.assertNotEqual(args["task_key"],second["task_key"])
+        self.assertEqual(c.view(self.o)["tasks"][0]["progress"]["current"],1)
+        self.o["transfer_receipts"].append(dict(task_key=second["task_key"],count=1))
+        self.assertEqual(c.view(self.o)["tasks"][0]["status"],"done")
 
     def test_ratio_meals_roast_raw_meat_one_receipt_per_serving(self):
         self.o["capabilities"] += ["eat","hunger","heal"]
@@ -567,6 +714,39 @@ class SoloKitchen(unittest.TestCase):
         self.assertIsNotNone(shift.charcoal_site)
         shift.observe("new",{},105)
         self.assertIsNone(shift.charcoal_site)
+
+    def test_ai_owns_fire_and_can_replace_blocked_inventory(self):
+        from executor.board_contract import validate_team_plan
+        from team_capabilities.planning.buddy_advisor_bridge import validate_plan_firewall
+        from team_capabilities.survival.buddy_evening import check_plan
+        self.tree()
+        self.bag.update(charcoal=2,cutstone=3,twigs=9)
+        self.client.external_backend = object()
+        self.assertNotEqual((self.plan() or {}).get("type"),"ignite_tree")
+        self.f.row["current_task_board"]=dict(tasks=[dict(id="day12_pot_charcoal", status="blocked",
+            blocked_reason="ignitable_tree_found",priority=1,title="补炭",depends_on=[],
+            target=dict(type="inventory",prefab="charcoal",count=6,allow_search=True))])
+        self.assertNotEqual((self.plan(now=130) or {}).get("type"),"ignite_tree")
+        raw = dict(reply="这棵可以烧。",cancel_task_ids=["day12_pot_charcoal"],
+                   tasks=[dict(id="fire",type="ignite_tree",tree_guid=150,priority=1)])
+        ctx = dict(members=self.f.rows,request_ids=["buddy1"])
+        plan = validate_team_plan(dict(assignments=dict(buddy1=raw)),ctx)["assignments"][0]["plan"]
+        check_plan(plan,self.f.row)
+        validate_plan_firewall(plan,self.f.row,slot="buddy1",cfg=self.cfg)
+        runner=CompanionTasks()
+        runner.adopt(plan,self.o)
+        self.assertEqual(runner.next_action(self.o)[1:],("ignite_tree",{"tree_guid":150}))
+        shift = self.camp.projects.shift
+        self.f.row["current_task_board"] = dict(tasks=[dict(plan["tasks"][0],status="in_progress")])
+        shift.observe(self.o["world"]["world_id"],self.f.rows,131)
+        self.assertNotIn(150,shift.overnight)
+        self.o["camp_work"]["trees"][0].update(status="burning")
+        shift.observe(self.o["world"]["world_id"],self.f.rows,132)
+        self.assertTrue(shift.overnight[150]["confirmed"])
+        self.assertEqual(self.bag["charcoal"],2)
+        self.o["camp_work"]["trees"][0].update(status="unsafe",unsafe_reason="near_player")
+        with self.assertRaises(ValueError):
+            validate_plan_firewall(plan,self.f.row,slot="buddy1",cfg=self.cfg)
 
     def test_charcoal_search_hands_off_to_local_ignition_only(self):
         self.day_eight()

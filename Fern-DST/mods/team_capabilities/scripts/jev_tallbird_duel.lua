@@ -51,8 +51,9 @@ function Duel.fresh_bat(item)
 end
 
 function Duel.safe(G,E,a,target,guard)
-    if G.TheWorld.state.isnight or E.health_ratio(a)<.4 or
-        (a.components.hunger and a.components.hunger:IsStarving()) then return false end
+    local hunt=not guard and a.prefab=="wathgrithr" and a._jev_companion_owner and G.TheWorld.state.isday
+    if G.TheWorld.state.isnight or E.health_ratio(a)<(hunt and .25 or .4) or
+        (not hunt and a.components.hunger and a.components.hunger:IsStarving()) then return false end
     if a.prefab=="wathgrithr" and a._jev_companion_owner then
         local inv=a.components.inventory
         local function ready(slot,prefab)
@@ -63,7 +64,8 @@ function Duel.safe(G,E,a,target,guard)
             end)
         end
         local bat=inv and Duel.fresh_bat(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
-        if not (bat or ready(G.EQUIPSLOTS.HANDS,"spear_wathgrithr")) or not ready(G.EQUIPSLOTS.HEAD,"wathgrithrhat") then return false end
+        local spear=ready(G.EQUIPSLOTS.HANDS,"spear_wathgrithr")
+        if not (bat or spear) or not (hunt and spear or ready(G.EQUIPSLOTS.HEAD,"wathgrithrhat")) then return false end
         if not clear_area(G,E,a,target) then return false end
     elseif a.prefab=="wendy" then
         local bond=a.components.ghostlybond

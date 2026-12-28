@@ -7,6 +7,7 @@ from team_capabilities.camp.buddy_camp_pantry import (
     CampPantry, CAMP_RADIUS, CAMP_FIRE_HANDOFF_RADIUS, MEAL_STEP_LIMIT, PANTRY_FOODS, allowed_transfer, lit_camp_fire,
 )
 from team_capabilities.camp.buddy_camp_projects import CampProjects, _burnt_tree, _nearby, project_stock
+from team_capabilities.camp.goal_queue import GoalQueue
 from team_capabilities.camp.buddy_production_shift import can_tend_charcoal
 from team_capabilities.combat.buddy_hunts import COOKED, guard_short
 from team_capabilities.food.buddy_kitchen import idle_meal
@@ -57,9 +58,8 @@ def _charcoal_retreat(obs, tasks, denied):
         scan_radius = 8
     if not _valid(scan_radius) or scan_radius <= 0:
         return
-    watch_radius = min(7.5, scan_radius - .5)
-    # The burnt-tree search reaches 12 units even when the ignition scan is smaller.
-    fallback_radius = max(watch_radius, 11.5)
+    # Keep the tree in the 15-unit work scan, outside the ten-unit heater.
+    fallback_radius = 15
     trees = [t for t in camp.get("trees") or ()
              if _point(t) and t.get("status") == "burning"]
     fires = [(t, 4.5) for t in trees]
@@ -67,7 +67,7 @@ def _charcoal_retreat(obs, tasks, denied):
         if _point(h) and h.get("kind") == "fire":
             radius = h.get("radius")
             fires.append((h, max(4.5, radius + .5) if _valid(radius) else 4.5))
-    if not any(_distance(pos, f) <= limit for f, limit in fires):
+    if not any(_distance(pos, f) <= max(10,limit) for f, limit in fires):
         return
     watch = trees or [h for h, _ in fires]
 
@@ -79,7 +79,7 @@ def _charcoal_retreat(obs, tasks, denied):
         points.extend(dict(c, x=c["gx"] * size, z=c["gz"] * size)
                       for c in grid.get("cells") or ()
                       if c.get("land") is True and _valid(c.get("gx")) and _valid(c.get("gz"))
-                      and 0 < max(abs(c["gx"] - gx), abs(c["gz"] - gz)) <= 2)
+                      and 0 < max(abs(c["gx"] - gx), abs(c["gz"] - gz)) <= 4)
     failed = [t["target"] for t in tasks if t.get("status") in ("failed", "expired", "blocked")
               and (t.get("target") or {}).get("type") == "move_to"]
 
@@ -91,7 +91,7 @@ def _charcoal_retreat(obs, tasks, denied):
             return False
         dx, dz = p["x"] - pos["x"], p["z"] - pos["z"]
         for fire, limit in fires:
-            if _distance(p, fire) < limit + .5:
+            if _distance(p, fire) < max(limit + .5, min(10,_distance(pos,fire)+1)):
                 return False
             # Never walk deeper into the fire to reach a safe endpoint.
             along = ((fire["x"] - pos["x"]) * dx + (fire["z"] - pos["z"]) * dz) / (dx*dx + dz*dz)
@@ -100,8 +100,8 @@ def _charcoal_retreat(obs, tasks, denied):
         return True
 
     def priority(p):
-        close_watch = any(_distance(p, f) <= watch_radius for f in watch)
-        return (not close_watch, _distance(pos, p))
+        clearance = min(_distance(p,f) for f,_ in fires)
+        return (-min(clearance,12), _distance(pos, p))
 
     best = min(filter(safe, points), key=priority, default=None)
     if best:
@@ -258,6 +258,8 @@ def _preview(row,slot,*,expedition=False):
     return view
 
 
+
+
 def _blocked_planting(row):
     """A temporary charcoal turn may coexist with a fully stalled forestry chain."""
     board = row.get("current_task_board") or {}
@@ -386,9 +388,13 @@ def duplicate_build(row,target):
         "researchlab","researchlab2","firepit","coldfirepit","icebox","birdcage")
 
 
-def camp_constraint(row,slot,target):
+def camp_constraint(row,slot,target,*,independent_plan=False):
     if spends_reserve(row, [target]) or duplicate_build(row,target):
         return False
+    # Independent AI plans passed check_sharing. The local steward's radius
+    # and the pantry scheduling policy apply only to automatic chores.
+    if independent_plan:
+        return True
     if not row.get("_camp_team") or not survival_goal(row) or (row.get("interaction") or {}).get("instruction"):
         return True
     if target.get("type")=="give_buddy" and target.get("prefab") in PANTRY_FOODS:
@@ -404,6 +410,7 @@ class CampDispatch:
         self.memory = ScienceMemory(journal)
         self.science = ScienceStart()
         self.projects = CampProjects()
+        self.goals = GoalQueue()
         self.steward = CampSteward()
         self.pantry = CampPantry()
         self.receivers = set()
@@ -423,6 +430,8 @@ class CampDispatch:
         """Only accepted boards spend a turn. Inventory still comes from observation."""
         title = task.get("title")
         target = task.get("target") or {}
+        if row.get("_goal_queue") and title in (SCIENCE, "营地建设"):
+            self.goals.accepted(slot, task)
         if title in ("营地建设", SCIENCE, "矿区连采", "首金协作") and target.get("type") == "inventory":
             if target.get("prefab") in ("rocks", "goldnugget"):
                 self.memory.record_mining(slot, target["prefab"], now)
@@ -521,12 +530,13 @@ class CampDispatch:
     def _solo_plan(self,row,now,denied,cfg):
         from team_capabilities.camp.solo_kitchen import propose
         shift=self.projects.shift
-        allow_fire=cfg.get("controlled_charcoal",True) is True and "ignite_tree" not in denied
+        allow_fire=(not cfg.get("_ai_ignition") and cfg.get("controlled_charcoal",True) is True
+                    and "ignite_tree" not in denied)
         self.nursery.observe(row["observation"])
         # Finding a tree ends the native search. Allow a fresh local action to
         # replace only that blocked camp job, never a player or model assignment.
         live = [t for t in _tasks(row) if t.get("status") not in FINISHED]
-        if len(live) == 1:
+        if allow_fire and len(live) == 1:
             job = live[0]
             previous = job.get("target") or {}
             if (job.get("id","").startswith(CAMP_PREFIX) and job.get("status")=="blocked"
@@ -560,6 +570,7 @@ class CampDispatch:
         for row in rows.values():
             row.pop("_camp_team",None)
             row.pop("_camp_slot",None)
+            row.pop("_goal_queue",None)
             for key in ("_claimed_pots","_peer_building_pot","_peer_planting","_duo_kitchen","_independent_cook","_guard_short"):
                 row.pop(key,None)
         if not self.enabled:
@@ -603,7 +614,13 @@ class CampDispatch:
             return {}
         occupied = set(busy)
         claimed = set()
+        independent = (cfg or {}).get("independent_squad")
+        if independent and self.goals.begin(world, rows):
+            # Same world, earlier save. Never carry a later fire reservation back.
+            self.projects = CampProjects()
         self.projects.shift.observe(world,rows,now)
+        if independent:
+            self.goals.observe(rows, self.projects.shift)
         bank_busy = False
         planned = {}
         limits = {}
@@ -637,13 +654,18 @@ class CampDispatch:
                 view = _blocked_planting(r)
             if not view and emergency:
                 view = _meal_preview(r,k)
+            limits[k]=local_permissions(k,r,restrictions.get(k,()))
+            if independent and r.get("_goal_queue") and cfg.get("controlled_charcoal",True) is True:
+                from team_capabilities.camp.buddy_production_shift import local_charcoal
+                opportunity = local_charcoal(r,limits[k])
+                if opportunity:
+                    r["_goal_queue"]["附近可收炭"] = opportunity
             if view is None:
                 occupied.add(k)
             else:
                 self.views[k] = view
             planned[k]=view if view and not view.get("_forestry_gap") else r
-            limits[k]=local_permissions(k,r,restrictions.get(k,()))
-            # Native local offers only. Never relax the model's action permissions.
+            # Local fire recovery remains available when the model owns ignition.
             if view is not None and (cfg or {}).get("controlled_charcoal",True) is True:
                 standard = set(DEFAULTS.get(k, ()))
                 denied = set(restrictions.get(k, ()))
@@ -653,8 +675,7 @@ class CampDispatch:
                     normal = True  # Wendy with the standard shared storage preset.
                 if normal and r.get("_independent_cook"):
                     view["_night_charcoal"] = True
-                if normal and (k == "buddy3" or (view.get("_night_charcoal") and
-                                                r["observation"]["world"].get("phase") == "night")):
+                if normal and not (cfg or {}).get("_ai_ignition") and (k == "buddy3" or view.get("_night_charcoal")):
                     view["_local_charcoal"] = True
         occupied.update(self.receivers)
         self.science.preferred = self.memory.start(rows, now)
@@ -665,10 +686,21 @@ class CampDispatch:
                     planned[k]["_resume_mining"] = r["_resume_mining"]
                 else:
                     planned[k].pop("_resume_mining", None)
+        tending = any((t.get("target") or {}).get("type") in ("deploy","fertilize")
+                      and t.get("status") in ("ready","in_progress","scheduled")
+                      for r in rows.values() for t in _tasks(r))
+
         def take(title,targets):
             nonlocal bank_busy
             for slot,t in targets.items():
                 if slot in occupied or slot not in self.views or not t:
+                    continue
+                if independent and (slot in handoff_only or t.get("target_buddy_id") in handoff_only):
+                    from team_capabilities.execution.buddy_autonomy import urgent_intervention
+                    if not urgent_intervention(rows[slot], title, t, rows):
+                        continue
+                if independent and t["type"] in ("deploy","fertilize") and (
+                        tending or any(order["type"] in ("deploy","fertilize") for _,order in self.orders.values())):
                     continue
                 r=self.views[slot]
                 if r.get("_forestry_gap") and (title != "营地建设" or t != r.get("_charcoal_turn")):
@@ -711,7 +743,7 @@ class CampDispatch:
                         continue
                     bank_busy=True
                 if t["type"]=="give_buddy":
-                    if slot=="buddy4" and r.get("_independent_cook"):
+                    if r.get("_independent_cook") and r["observation"]["buddy"].get("prefab")=="wathgrithr":
                         from team_capabilities.combat.buddy_hunts import GUARD_KIT, guard_needs_protein
                         b = r["observation"]["buddy"]
                         gear = {g.get("prefab") for g in r["observation"].get("equipment") or () if g.get("usable")}
@@ -834,26 +866,92 @@ class CampDispatch:
         # Keep every other assignment, including optional gifts, behind model review.
         occupied.update(handoff_only)
         # Every lit field buddy can light a different nearby tree. No team rendezvous.
-        from team_capabilities.camp.buddy_production_shift import dawn_charcoal
+        from team_capabilities.camp.buddy_production_shift import dawn_charcoal, kitchen_gap
         reserved_fires = set()
-        for slot, view in sorted(self.views.items()):
+        shift = self.projects.shift
+        def pot_priority(slot):
+            row = self.views[slot]
+            bag = row["observation"]["buddy"].get("inventory") or {}
+            owns = any((t.get("target") or {}).get("prefab") == "cookpot"
+                       and t.get("status") not in FINISHED for t in _tasks(rows[slot]))
+            return (not owns, slot != shift.pot_lead,
+                    -min(6,bag.get("charcoal",0)), -min(9,bag.get("rocks",0)+3*bag.get("cutstone",0)),
+                    -min(6,bag.get("twigs",0)), slot)
+        eligible = sorted((s for s,v in self.views.items() if v.get("_night_charcoal")), key=pot_priority)
+        for slot in eligible:
+            view = self.views[slot]
             if slot in occupied or not view.get("_night_charcoal"):
                 continue
             phase = view["observation"]["world"].get("phase")
-            if phase == "night":
+            # Winona already resolves heat, stowing and nearby burnt trees in
+            # _hold_for_charcoal / early_squad_charcoal, including mixed clusters.
+            if phase == "day" and slot != "buddy3" and independent and can_tend_charcoal(view):
+                # Finish the daylight fire step before replacing it with bulk work.
+                o = view["observation"]
+                own = [m for m in shift.overnight.values() if m.get("slot")==slot
+                       and m.get("confirmed") and m["day"]==o["world"]["day"] and "day_left" in m]
+                if own:
+                    tasks = _tasks(rows[slot])
+                    caps = set(o.get("capabilities") or ()) - set(limits[slot])
+                    step = _charcoal_retreat(o, tasks, limits[slot])
+                    if (not step and any(m.get("stow_pending") for m in own)
+                            and not _burnt_tree(view, limits[slot])):
+                        step = stow_torch(o,caps,tasks,tending=True)
+                    if step:
+                        issue("营地建设", lambda: {slot:step})
+                        if slot in occupied:
+                            continue
+            if phase in ("day","dusk") and (slot != "buddy3" or phase=="dusk"):
+                issue("营地建设", lambda: {slot: dawn_charcoal(view, shift, limits[slot], now=now)})
+                if slot in occupied:
+                    continue
+            if phase == "night" and view.get("_local_charcoal"):
                 view["_reserved_fires"] = frozenset(reserved_fires)
                 issue("营地建设", lambda: {slot: self._ignition(view)})
                 if slot in self.orders:
                     reserved_fires.add(self.orders[slot][1]["tree_guid"])
-            elif phase == "day" and slot != "buddy3":
-                issue("营地建设", lambda: {slot: dawn_charcoal(view, self.projects.shift, limits[slot])})
+            elif phase in ("day","dusk") and not reserved_fires:
+                o = view["observation"]
+                if slot == "buddy3" and phase == "day":
+                    # Let Winona's specialist route resolve recovery, a ready axe
+                    # and the opening science vein before choosing a fresh tree.
+                    if (_nearby(view,"charcoal") or _burnt_tree(view,limits[slot])
+                            or any(m["confirmed"] and m["slot"] == slot for m in shift.overnight.values())
+                            or ((o.get("recipes") or {}).get("axe") or {}).get("ready")
+                            or any(v.get("product")=="goldnugget" or v.get("prefab")=="rock2"
+                                   for v in [*(o.get("nearby") or ()), *(o.get("work_targets") or ())])):
+                        continue
+                gap_info = kitchen_gap(view)
+                if not gap_info.get("待建") or "cookpot" not in gap_info["待建"]:
+                    continue
+                if phase == "day" and slot != "buddy3" and can_tend_charcoal(view):
+                    local = None
+                    if gap_info.get("首锅缺炭"):
+                        local = _nearby(view, "charcoal") or _burnt_tree(view, limits[slot])
+                    if not local and slot == shift.pot_lead:
+                        if gap_info.get("首锅还缺原石"):
+                            local = _nearby(view,"rocks")
+                        if not local and (view["observation"]["buddy"].get("inventory") or {}).get("twigs",0) < 6:
+                            local = _nearby(view,"twigs")
+                    if local:
+                        issue("营地建设",lambda:{slot:local})
+                        if slot in occupied:
+                            continue
+                if not view.get("_local_charcoal"):
+                    continue
+                view["_pot_errand"] = True
+                issue("营地建设", lambda: {slot:self._ignition(view)})
+                if slot in self.orders:
+                    reserved_fires.add(self.orders[slot][1]["tree_guid"])
+                else:
+                    view.pop("_pot_errand",None)
         if any((r["observation"].get("world") or {}).get("phase") in ("dusk","night")
                for r in planned.values()):
             issue(REST,lambda:self._beds(planned,limits,occupied,cfg or {"buddies":{}},rows))
         # Collect confirmed charcoal before an expedition. In daylight a new
         # ignition can wait for a ready science handoff, but not for gold discovery.
         charcoal = None
-        if miner and miner.get("_local_charcoal") and miner.get("_independent_cook") and "buddy3" not in occupied:
+        if not reserved_fires and miner and miner.get("_local_charcoal") and miner.get("_independent_cook") and "buddy3" not in occupied:
             from team_capabilities.camp.buddy_production_shift import early_squad_charcoal
             charcoal = early_squad_charcoal(miner, self.projects.shift, limits["buddy3"], now)
             if charcoal:
@@ -863,7 +961,7 @@ class CampDispatch:
                 gold_at_hand = (obs["buddy"].get("inventory") or {}).get("goldnugget") or any(
                     v.get("product")=="goldnugget" or v.get("prefab")=="rock2"
                     for v in [*(obs.get("nearby") or ()), *(obs.get("work_targets") or ())])
-                if (fresh_day_fire or charcoal["type"]=="explore" or charcoal.get("recipe_id")=="axe" and not self.projects.shift.overnight) and gold_at_hand and obs["world"]["phase"]=="day":
+                if (fresh_day_fire or charcoal["type"]=="explore" or charcoal.get("recipe_id")=="axe" and not self.projects.shift.overnight) and gold_at_hand and obs["world"]["phase"]=="day" and obs["world"].get("day",1)==1:
                     from team_capabilities.camp.buddy_supply import trail_stop
                     stop = trail_stop(miner,"buddy3",limits["buddy3"])
                     if stop and stop.get("prefab") in ("goldnugget","pickaxe"):
@@ -940,7 +1038,7 @@ class CampDispatch:
 
     def _ignition(self,row):
         from team_capabilities.camp.buddy_production_shift import squad_night_tree
-        if row["observation"]["world"].get("phase") == "night":
+        if row.get("_pot_errand") or row["observation"]["world"].get("phase") == "night":
             return squad_night_tree(row,self.projects.shift)
         return self.projects.shift.squad_tree(row)
 
@@ -955,7 +1053,7 @@ class CampDispatch:
             from team_capabilities.camp.buddy_production_shift import isolated_tree
             solo=slot=="buddy1" and self.solo_quarry is not None and (set(self.views)=={"buddy1"} or self.views[slot].get("_duo_kitchen"))
             night_helper = (self.views[slot].get("_night_charcoal")
-                            and row["observation"]["world"].get("phase") == "night")
+                            and (self.views[slot].get("_pot_errand") or row["observation"]["world"].get("phase") == "night"))
             fresh = _preview(row, slot)
             if ((slot!="buddy3" and not solo and not night_helper) or not self.views[slot].get("_local_charcoal")
                     or not gap and not fresh):
@@ -968,6 +1066,7 @@ class CampDispatch:
                     return
             elif not solo:
                 current = dict(fresh or row, _local_charcoal=True,
+                               _pot_errand=self.views[slot].get("_pot_errand"),
                                _independent_cook=self.views[slot].get("_independent_cook"),
                                _night_charcoal=night_helper, _reserved_fires=self.views[slot].get("_reserved_fires", ()))
                 if self._ignition(current)!=target:

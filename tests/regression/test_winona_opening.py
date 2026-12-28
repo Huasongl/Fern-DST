@@ -751,6 +751,19 @@ class WinonaOpening(unittest.TestCase):
         self.o["recipes"]["torch"]["ready"]=True
         self.assertEqual(self.plan(110).get("recipe_id"),"torch")
 
+    def test_second_morning_prepared_builder_continues_nearby_charcoal_search(self):
+        self.phase(2,"day",215)
+        self.o["buddy"].update(hunger=102,hunger_max=150,position=dict(x=0,z=0))
+        self.bag.update(goldnugget=3,rocks=7,twigs=4,log=14)
+        self.o["camp_work"]["trees"]=[]
+        self.o["perception"]["points"]=[dict(x=4,z=0)]
+        self.o["capabilities"]+=["search","move"]
+        self.camp.projects.shift.surveys[(2,"day")]=1
+        self.assertEqual(self.plan(100).get("type"),"explore")
+        self.o["buddy"]["position"]["x"]=36
+        self.o["camp_work"]["trees"]=[dict(self.tree,x=42)]
+        self.assertEqual(self.plan(110).get("tree_guid"),150)
+
     def test_dawn_short_scout_then_close_woods_before_food_expedition(self):
         self.phase(3, "day", 235)
         self.bag.clear()
@@ -940,6 +953,12 @@ class WinonaOpening(unittest.TestCase):
         self.bag["dug_grass"]=4
         self.assertEqual(self.plan(102)["count"],4)
         self.assertEqual(self.native()[0],"deploy")
+        self.o["capabilities"].append("fertilize")
+        self.bag["poop"]=1
+        self.o["farm"]["nursery"].update(plants={"grass":4},barren={"grass":1},
+            target=dict(guid=907,prefab="grass",x=8,z=2))
+        self.assertEqual(self.plan(107),dict(type="fertilize",count=1,plant_guid=907))
+        self.assertEqual(self.native(),("fertilize",dict(target_guid=907,fertilizer_prefab="poop",nursery=True)))
 
     def night_fire(self):
         self.phase(1, "night", 45)

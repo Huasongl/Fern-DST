@@ -17,7 +17,7 @@ from team_capabilities.runtime.buddy_config import (
     buddy_slots,
     is_valid_provider,
     load_config,
-    restricted_actions_for,
+    restricted_actions_for, for_roster,
 )
 
 HERE = PROJECT_ROOT
@@ -74,9 +74,13 @@ def brief(row):
     return dict(
         **subset(
             b,
-            "prefab position health health_max hunger hunger_max sanity sanity_max temperature dead inventory",
+            "prefab position health health_max hunger hunger_max sanity sanity_max temperature dead inventory free_slots pack_free_slots",
         ),
-        tasks=[subset(t, "id target status") for t in (row.get("current_task_board") or {}).get("tasks", [])][-8:],
+        tasks=[dict(subset(t, "id target status depends_on blocked_reason"),
+                    **({"activity":t["title"]} if t.get("title") in (
+                        "一本建设","分区移栽","建家短采","护卫备战","单鸟狩猎","猎取蛙腿","拾取猎获","外出找猎场","核实猎场",
+                        "个人照明","备好火把","备火把材料","首金协作","矿区连采","农田取水","补野炊材料") else {}))
+               for t in (row.get("current_task_board") or {}).get("tasks", [])][-8:],
     )
 
 
@@ -278,7 +282,7 @@ class Router:
                     raise ValueError("expected one task board")
                 from team_capabilities.survival.buddy_evening import check_plan
                 check_plan(plan,row)
-                blocked_ops = restricted_actions_for(slot, cfg)
+                blocked_ops = restricted_actions_for(slot, for_roster(cfg, rows))
                 valid_peers = {s for s in buddy_slots(cfg) if s != slot}
                 for t in plan["tasks"]:
                     if t.get("type") in blocked_ops:
@@ -299,7 +303,7 @@ class Router:
             if patch.get("reply"):
                 await client.rpc("send_planning_reply", text=patch["reply"], version=ack["versions"][slot], buddy_id=slot)
             return True
-        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling")
+        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside")
         obs["world"] = subset(o.get("world", {}), "day phase season remaining_days_in_season seconds_until_next_phase")
         obs["recipes"] = {
             k: subset(r, "product ingredients ready placement reason")

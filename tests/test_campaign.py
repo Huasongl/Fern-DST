@@ -46,6 +46,33 @@ def crew():
 
 
 class Campaign(unittest.TestCase):
+    def test_late_builds_recalculate_and_fish_requires_personal_rod(self):
+        rows=crew()
+        for r in rows.values():
+            r["observation"]["world"].update(day=16)
+            r["household"]["buildings"]=["cookpot","firepit","researchlab2","tent"]
+        rows["buddy4"]["observation"]["buddy"]["inventory"].update(spear_wathgrithr=1,wathgrithrhat=1)
+        s=Survey()
+        state=s.summary(rows,40,{})
+        for p in ("charcoal","rocks","goldnugget","log","twigs"):
+            self.assertEqual(state["needs"][p],0)
+        proposed=dict(jobs={k:dict(job="fish") for k in rows})
+        self.assertEqual(normalize(proposed,state)["buddy4"]["job"],"local")
+        rows["buddy4"]["observation"]["buddy"]["inventory"]["fishingrod"]=1
+        later=s.summary(rows,42,{})
+        self.assertNotEqual(event_key(state),event_key(later))
+        self.assertEqual(normalize(proposed,later)["buddy4"]["job"],"fish")
+        self.assertEqual(normalize(proposed,later)["buddy1"]["job"],"local")
+
+    def test_shared_nursery_does_not_count_carried_roots_or_multiple_witnesses_as_planted(self):
+        rows=crew()
+        rows["buddy1"]["observation"]["buddy"]["inventory"].update(dug_grass=3,dug_berrybush2=1)
+        for k in ("buddy2","buddy3"):
+            rows[k]["observation"]["farm"]=dict(nursery=dict(full=True,plants=dict(grass=4),barren=dict(grass=2)))
+        state=Survey().summary(rows,40,{})
+        self.assertEqual(state["nursery"],dict(carried=dict(buddy1=dict(grass=3,berrybush=1)),
+                                                planted=dict(grass=4),barren=dict(grass=2)))
+
     def test_durable_sites_outlive_scans_and_reload_but_not_loss_or_a_new_world(self):
         from team_capabilities.perception.survey_cache import SurveyCache
         rows=crew()
@@ -462,9 +489,10 @@ class Campaign(unittest.TestCase):
         base=survey.summary(rows,40,{})
         self.assertEqual(base['areas'][0]['items']['goldnugget'],3)
         rows['buddy3']['observation']['buddy']['inventory']['goldnugget']+=1
+        self.assertEqual(event_key(base),event_key(survey.summary(rows,41,{})))
         rows['buddy2']['observation']['places']['buildings']=[dict(prefab='researchlab',status='observed')]
         now=survey.summary(rows,42,{})
-        self.assertEqual(event_key(base),event_key(now))
+        self.assertNotEqual(event_key(base),event_key(now))
         self.assertIn('researchlab',now['buildings'])
         self.assertFalse(payload(now,base)['areas'])
         self.assertRaises(ValueError,normalize,dict(jobs={}),now)
@@ -503,7 +531,7 @@ class Background(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(d.pending)
             self.assertIsNone(d.sid)
             self.assertEqual(d.failures,1)
-            self.assertEqual(rows['buddy3']['_strategy']['job'],'mine')
+            self.assertEqual(rows['buddy3']['_strategy']['job'],'local')
             self.assertFalse(metric.call_args.kwargs['ok'])
             self.assertGreater(d.next_call,3)
             d.reset()
@@ -515,7 +543,7 @@ class Background(unittest.IsolatedAsyncioTestCase):
             return json.dumps(dict(jobs={k:dict(job='scout') for k in SLOTS})), 'test', {}
         with patch('team_capabilities.observability.model_metrics.record'):
             d.update(rows,0,run,{})
-            self.assertEqual(rows['buddy3']['_strategy']['job'],'mine')
+            self.assertEqual(rows['buddy3']['_strategy']['job'],'local')
             rows['buddy3']['intent_version']=2
             await asyncio.wait_for(asyncio.shield(d.pending),2)
             d.update(rows,3,run,{})

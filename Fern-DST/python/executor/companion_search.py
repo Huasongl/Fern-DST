@@ -17,6 +17,10 @@ KNOWN_ROUTE_LIMIT = 320
 CLOCKWORKS = frozenset(("knight","rook","bishop"))
 CLOCKWORK_BUFFER = 12
 CLOCKWORK_MEMORY = 45
+BISHOPS = frozenset(("bishop", "bishop_nightmare"))
+BISHOP_BUFFER = 22
+BISHOP_MEMORY = 90
+BISHOP_CELLS = tuple((x,z) for x in range(-6,7) for z in range(-6,7))
 KNOWN_SOURCE_TTL = 900
 ORE_SOURCE_TTL = 1600
 EMPTY_AREA_TTL = 300
@@ -114,8 +118,13 @@ def _habitat_bonus(sources, info, tiles, priors):
             return 23.0
     if "evergreen" in sources and (tile in ("FOREST","DECIDUOUS") or room in ("BGForest","BGDeepForest","BGDeciduous")):
         return 23.0
-    if "grass" in sources and (tile == "SAVANNA" or room in ("BGSavanna","Plain")):
-        return 23.0
+    if "grass" in sources:
+        if tile == "SAVANNA" or room in ("BGSavanna", "Plain", "BeefalowPlain"):
+            return 32.0
+        if tile == "GRASS" or room == "BGGrass":
+            return 25.0
+        if tile == "FOREST" or room in ("BGForest", "BGDeepForest"):
+            return 0.0
     if "sapling" in sources and (tile in ("GRASS","FOREST") or room in ("BGGrass","BGForest")):
         return 20.0
     return weak
@@ -161,6 +170,8 @@ class ResourceSearch:
             self.graph._food_claims = {}
         if not hasattr(self.graph, "_frontier_claims"):
             self.graph._frontier_claims = {}
+        if not hasattr(self.graph, "_grass_routes"):
+            self.graph._grass_routes = {}
         if not hasattr(self.graph, "_search_trails"):
             self.graph._search_trails = {}
         if not hasattr(self.graph, "_landing_scans"):
@@ -168,6 +179,7 @@ class ResourceSearch:
         self.frontier_choice = None
         self.fanout = False
         self.quiet_scan = False
+        self.grass_range = 0
         self.survey_home = None
         self.food_choice = None
         self.actor = self.bearing = self.cargo_origin = None
@@ -264,6 +276,8 @@ class ResourceSearch:
         self.fanout = bool(self.actor and not observed.get("is_self") and state.get("season")=="autumn"
                            and number(day) and 1<=day<=10 and state.get("phase")=="day")
         self.quiet_scan = _quiet_scan(observed)
+        left = state.get("seconds_until_next_phase")
+        self.grass_range = min(180, max(0, (left-25)*2)) if number(left) else 0
         self.graph.observe(observed)
         ids = perception.get("tile_ids")
         self.tiles = {n: k for k,n in ids.items() if type(n) is int} if isinstance(ids,dict) else {}
@@ -296,6 +310,7 @@ class ResourceSearch:
             self.graph._empty_search_areas.clear()
             self.graph._scan_passes.clear()
             self.graph._frontier_claims.clear()
+            self.graph._grass_routes.clear()
             self.graph._search_trails.clear()
             self.graph._landing_scans.clear()
             self.graph._scout_legs.clear()
@@ -460,7 +475,7 @@ class ResourceSearch:
             products = {p for p in products if not p.startswith("dug_")}
         if self.fanout:
             leg["_landing"] = products.intersection(OPENING_PROBES)
-        leg["_empty"] = (products.intersection(leg["products"]), x, z, min(15, radius))
+        leg["_empty"] = (products.intersection(leg["products"]), x, z, min(20, radius))
 
     def _landing_costs(self, first_legs, products):
         """Prefer another landing on a comparable route, including after a replan."""
@@ -650,38 +665,48 @@ class ResourceSearch:
 
     def _observe_clockworks(self, observed, now):
         # A pursuit closes a local corridor for this actor only, not the shared map.
-        while self.detours and self.detours[0][0] <= now:
-            self.detours.popleft()
+        # Ranged and melee sightings have different lifetimes.
+        if any(end <= now for end, _, _ in self.detours):
+            self.detours = deque((d for d in self.detours if d[0] > now), maxlen=self.detours.maxlen)
         escape = observed.get("escape") or {}
         kind = escape.get("threat_prefab") if isinstance(escape, dict) else None
-        if kind in CLOCKWORKS and not self._preview:
+        if not self._preview:
             hazards = (observed.get("perception") or {}).get("hazards") or ()
-            threats = [h for h in hazards if h.get("prefab") in CLOCKWORKS
-                       and number(h.get("x")) and number(h.get("z"))]
-            centers = [(h["x"], h["z"]) for h in threats if math.dist(self.position,(h["x"],h["z"]))<=16]
-            if not centers and self.inflight:
-                centers = [self.position]
-            for center in centers:
-                if not any(math.dist(center, old)<CELL*2 for _,old in self.detours):
-                    self.detours.append((now+CLOCKWORK_MEMORY,center))
+            centers = []
+            for h in hazards:
+                if not (number(h.get("x")) and number(h.get("z"))):continue
+                center=(h["x"],h["z"])
+                ranged=h.get("prefab") in BISHOPS
+                if ranged or (kind in CLOCKWORKS and h.get("prefab") in CLOCKWORKS
+                              and math.dist(self.position,center)<=16):
+                    centers.append((center,ranged))
+            if not centers and self.inflight and (kind in CLOCKWORKS or kind in BISHOPS):
+                centers.append((self.position,kind in BISHOPS))
+            for center,ranged in centers:
+                radius=BISHOP_BUFFER if ranged else CLOCKWORK_BUFFER
+                previous=next((d for d in self.detours if d[2]==radius and math.dist(center,d[1])<CELL*2),None)
+                if previous:
+                    if not ranged:continue
+                    self.detours.remove(previous)
+                self.detours.append((now+(BISHOP_MEMORY if ranged else CLOCKWORK_MEMORY),center,radius))
         self.detour_cells.clear()
-        for _,(x,z) in self.detours:
+        for _,(x,z),radius in self.detours:
             gx,gz=cell_at(x,z)
-            for i,j in VISION:
-                if (CELL*(gx+i)-x)**2+(CELL*(gz+j)-z)**2 < CLOCKWORK_BUFFER**2:
+            for i,j in (BISHOP_CELLS if radius==BISHOP_BUFFER else VISION):
+                if (CELL*(gx+i)-x)**2+(CELL*(gz+j)-z)**2 < radius**2:
                     self.detour_cells.add((gx+i,gz+j))
 
     def _crosses_detour(self, point):
         if not self.detours or not self.position:return False
         ax,az=self.position
         dx,dz=point["x"]-ax,point["z"]-az
-        for _,(x,z) in self.detours:
+        for _,(x,z),radius in self.detours:
             rx,rz=ax-x,az-z
             dot=rx*dx+rz*dz
             # Allow an actor still inside the buffer to move out, including sideways.
             if dot>=0:continue
             t=min(1., -dot/(dx*dx+dz*dz))
-            if (rx+t*dx)**2+(rz+t*dz)**2<CLOCKWORK_BUFFER**2:return True
+            if (rx+t*dx)**2+(rz+t*dz)**2<radius**2:return True
         return False
 
     def point_paused(self, point):
@@ -981,6 +1006,12 @@ class ResourceSearch:
             filtered = sources.intersection(source_prefabs)
             if filtered:
                 sources = filtered
+        # Bias the first pick's loose-flint search toward rocky ground. The
+        # inventory matcher still requires an actual pickup or a usable tool.
+        if (product=="flint" and not source_prefabs and "MINE" not in tools
+                and (observed.get("world") or {}).get("day")==1
+                and (observed.get("buddy") or {}).get("prefab")=="wathgrithr"):
+            sources.add("rock2")
         # Prefer woodland only as a route hint. A live tree is never counted
         # as available charcoal and ignition still requires a separate action.
         if (product == "charcoal" and not source_prefabs and "CHOP" in tools
@@ -1088,6 +1119,11 @@ class ResourceSearch:
                 cost+=30.0
             cost += self._repeat_cost(p, products, now)
             if self.fanout and not directed:
+                if self.quiet_scan and products and not (spread and self.bearing):
+                    # Prefer a full stride on comparable safe frontiers. No
+                    # minimum step: a bend or narrow pass may need a short hop.
+                    length = math.hypot(p["x"]-self.position[0], p["z"]-self.position[1])
+                    cost += max(0., 12. - length)
                 # Reward an immediately useful scan as well as the eventual
                 # frontier. A short known corridor can still be the best route.
                 gx,gz=cell_at(p["x"],p["z"])
@@ -1106,7 +1142,7 @@ class ResourceSearch:
             if spread and self.bearing:
                 dx, dz = p["x"] - self.position[0], p["z"] - self.position[1]
                 length = math.hypot(dx, dz)
-                # Leave the overlapping 15-unit scan circles near spawn. A short
+                # Leave the overlapping scan circles near spawn. A short
                 # leg is still legal when a coast or obstacle narrows the path.
                 cost += 1.5 * max(0.0, 14.0 - length)
                 cost -= 12.0 * (dx*self.bearing[0] + dz*self.bearing[1]) / max(1.0, length)
@@ -1242,6 +1278,48 @@ class ResourceSearch:
         split = [row for row in candidates if row[0] in forks]
         return split or candidates
 
+    def _grass_patches(self):
+        """A surveyed plain can still have grass. Recheck it, never promise a pickup."""
+        now = self.graph.clock()
+        taken = {node for actor,(node,_,_,until) in self.graph._grass_routes.items()
+                 if actor != self.actor and until > now}
+        # Only complete, recent scans count. New sightings invalidate these misses.
+        misses = {}
+        for (product,cell),(_,_,_,until) in self.graph._empty_search_areas.items():
+            if product == "cutgrass" and until > now:
+                node = self.cells.get(cell,{}).get("node_id")
+                misses[node] = misses.get(node,0)+1
+        targets = {}
+        for name in self.graph.product_nodes("cutgrass") - taken:
+            node = self.graph.nodes[name]
+            if node["room_type"] not in ("Plain","BGSavanna","BeefalowPlain","BGGrass","BarePlain"):
+                continue
+            if not node["cells"] or misses.get(name,0) >= 2:
+                continue
+            center = (node["sum_x"]/len(node["cells"]), node["sum_z"]/len(node["cells"]))
+            # A small inner band makes the approach stable across successive legs.
+            # Stop steering once the next local scan can already see the center.
+            distance = math.dist(self.position,center)
+            if not 12 < distance <= min(160,self.grass_range):
+                continue
+            for cell in node["cells"]:
+                if math.dist((cell[0]*CELL,cell[1]*CELL),center) <= 8:
+                    targets[cell] = (name, 24*misses.get(name,0) + (24 if node["room_type"]=="BarePlain" else 0))
+        return targets
+
+    def _grass_forks(self, candidates, legs):
+        """Prefer a different first corridor, but keep a sole bridge or beach exit."""
+        now = self.graph.clock()
+        x,z = self.position
+        ahead = [(px-x,pz-z) for actor,(_,px,pz,until) in self.graph._grass_routes.items()
+                 if actor!=self.actor and until>now and 3 <= math.hypot(px-x,pz-z) <= 24]
+        if not ahead:
+            return candidates
+        def separate(key):
+            dx,dz = legs[key]["x"]-x,legs[key]["z"]-z
+            return all(dx*ax+dz*az < .8*math.hypot(dx,dz)*math.hypot(ax,az) for ax,az in ahead)
+        return [item for item in candidates if separate(item[0])] or candidates
+
     def route_to_frontier(self, points, memory, sources, max_distance, *, mode="any", avoid_positions=None, products=None, needed=1):
         # Rank destinations along observed land. Only dispatch the first,
         # server-offered leg; later legs are revalidated from the new position.
@@ -1252,6 +1330,10 @@ class ResourceSearch:
         landing_costs = self._landing_costs(first_legs, products) if not source_cells and mode != "known_only" else {}
         queue = self._rank_seeds(queue, landing_costs)
         wide = bool(products and self.quiet_scan and mode != "known_only")
+        grass = (wide and self.fanout and self.world_id and self.world_id==self.graph.world_id
+                 and not source_cells and tuple(products)==("cutgrass",) and "grass" in sources)
+        patches = self._grass_patches() if grass else {}
+        revisits = []
         route_limit = KNOWN_ROUTE_LIMIT if source_cells or wide else LOCAL_ROUTE_LIMIT
         # A dedicated equipped miner can follow walked land to the unexplored edge
         # of a proven quarry. Historical room products never authorize a work action.
@@ -1269,7 +1351,8 @@ class ResourceSearch:
         candidates = []
         while queue:
             distance, penalty, neg_first_dist, first, cell = heapq.heappop(queue)
-            if distance > LOCAL_ROUTE_LIMIT and candidates and not (source_cells or trail or quarry):
+            if (distance > LOCAL_ROUTE_LIMIT and candidates and not (source_cells or trail or quarry)
+                    and (not patches or distance > self.grass_range)):
                 break
             if cell in visited:
                 continue
@@ -1280,6 +1363,8 @@ class ResourceSearch:
                 source = next(r for r in memory if cell_at(r["x"], r["z"]) == cell)
                 self._known_destination(source, first_legs[first], needed)
                 return first_legs[first]
+            if cell in patches and distance <= self.grass_range:
+                revisits.append((first,cell,distance,-neg_first_dist,patches[cell][1]))
             if mode != "known_only" and (wide or distance <= LOCAL_ROUTE_LIMIT) and any(next_cell not in self.cells for next_cell in neighbors):
                 matches_prior = _habitat_bonus(sources, self.cells[cell], self.tiles, priors)
                 candidates.append((first, cell, distance, -neg_first_dist, matches_prior))
@@ -1289,6 +1374,15 @@ class ResourceSearch:
                         heapq.heappush(queue, (distance + CELL, penalty, neg_first_dist, first, next_cell))
         if mode == "known_only":
             return None
+        if grass:
+            if revisits:
+                costs = self._leg_costs(first_legs,avoid_positions,products=products)
+                first, goal, *_ = min(self._grass_forks(revisits, first_legs),
+                    key=lambda r: (r[2]+r[4]+costs[r[0]]+landing_costs.get(r[0],0.),-r[3],r[1]))
+                self.frontier_choice = (first,goal)
+                self.strategy = "room_prior"
+                return first_legs[first]
+            candidates = self._grass_forks(candidates, first_legs)
         original_candidates = candidates
         candidates = self._split_candidates(candidates, first_legs, products)
         if trail:
@@ -1492,11 +1586,17 @@ class ResourceSearch:
             legs = self.graph._scout_legs
             now = self.graph.clock()
             claims=self.graph._frontier_claims
+            for who,(_,_,_,until) in list(self.graph._grass_routes.items()):
+                if who==self.actor or until<=now:
+                    del self.graph._grass_routes[who]
             for who,(_,_,until) in list(claims.items()):
                 if who==self.actor or until<=now:
                     del claims[who]
             if self.fanout and self.frontier_choice and self.frontier_choice[0]==args.get("point_id"):
                 claims[self.actor]=(*self.frontier_choice[1],now+TEAM_LEG_TTL)
+                if "cutgrass" in (args.get("products") or ()) and number(args.get("x")) and number(args.get("z")):
+                    node = self.cells.get(self.frontier_choice[1],{}).get("node_id")
+                    self.graph._grass_routes[self.actor] = (node,args["x"],args["z"],now+TEAM_LEG_TTL)
             self.frontier_choice=None
             food=FOOD_PROBES.intersection(args.get("products") or ())
             self.graph._food_claims.pop(self.actor,None)
@@ -1623,6 +1723,7 @@ class ResourceSearch:
                 if status!="completed" or reason!="search_leg_arrived":
                     self.release_area()
                     self.graph._frontier_claims.pop(self.actor, None)
+                    self.graph._grass_routes.pop(self.actor,None)
                 if status!="completed" or reason!="search_leg_arrived":
                     self.graph._food_claims.pop(self.actor,None)
             identity = self.inflight["point_id"]

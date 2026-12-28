@@ -12,7 +12,7 @@ from common.paths import PROJECT_ROOT
 from executor.board_contract import expand_assignment, validate_plan as validate_companion
 from executor.compact_tasks import TASK_OPTIONS
 from executor.companion_tasks import capabilities, CompanionTasks
-from executor.pond_sites import hunting_sites, pond_sites
+from executor.pond_sites import gold_regions, hunting_regions, hunting_sites, pond_sites
 from executor.priority_board import idle_review_reason, task_signature
 from executor.team_runner import CycleDiagnostics, DirectBridgeClient, TeamRunner
 from transport.http_bridge import BridgeError
@@ -64,6 +64,7 @@ class TaskService:
         self.host = self.make_host()
         diagnostics = CycleDiagnostics(self.host)
         cycle = 0
+        fast_poll = False
         try:
             while True:
                 try:
@@ -75,9 +76,14 @@ class TaskService:
                     else:
                         await self.host.cycle()
                     diagnostics.recovered()
+                    # Fetch a fresh snapshot after arrival. Never skip two
+                    # sleeps in a row or spin on a paused/stale observation.
+                    fast_poll = (not fast_poll and not self.host.state.get("paused")
+                                 and any(a.supply_leg is not None for a in self.host.agents.values()))
                 except Exception as exc:
+                    fast_poll = False
                     diagnostics.error(exc)
-                await asyncio.sleep(self.poll)
+                await asyncio.sleep(0 if fast_poll else self.poll)
         finally:
             with suppress(Exception):
                 await asyncio.wait_for(self.close_host(), timeout=2)
@@ -138,6 +144,7 @@ class TaskService:
         if replace:
             runtime.plan = clean
             runtime.goals.adopt(clean)
+            runtime.refresh_log_orders(clean)
             board = clean
         else:
             board = runtime.adopt(clean, observed)
@@ -232,6 +239,13 @@ class TaskService:
                 landmarks = hunting_sites(getattr(self.host, "world_graph", None), observed)
                 if landmarks:
                     members[identity]["hunting_sites"] = landmarks
+                if (observed.get("buddy") or {}).get("prefab") == "wathgrithr":
+                    regions = gold_regions(graph, observed)
+                    if regions:
+                        members[identity]["gold_regions"] = regions
+                    scouting = hunting_regions(graph, observed)
+                    if scouting:
+                        members[identity]["hunting_regions"] = scouting
             team = self.bridge.observe()["state"]["control"]
             return {"members": members, "interaction": team}
 

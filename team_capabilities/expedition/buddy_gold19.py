@@ -40,8 +40,10 @@ def science_safe(row, *, stack_limit=14, min_food=.50, guard_trip=False):
     o = row['observation']
     b = o.get('buddy') or {}
     hp, base = b.get('health'), b.get('health_max')
-    if not all(_valid(v) and v>0 for v in (hp,base,b.get('sanity'),b.get('hunger'),
+    if not all(_valid(v) and v>0 for v in (hp,base,b.get('sanity'),
                                             b.get('sanity_max'),b.get('hunger_max'))):
+        return False
+    if not _valid(b.get("hunger")) or b["hunger"]<0 or (not guard_trip and b["hunger"]==0):
         return False
     return safe_mining_window(row,stack_limit=stack_limit,min_food=min_food,guard_trip=guard_trip) and not expedition_risk(o)
 
@@ -69,8 +71,11 @@ def mining_step(row, slot, caps, product, shortage=1, *, pack_limit=PACK_WARNING
                 return 0,target
     if not {'work','equip'} <= caps:
         return
+    # A lit first-day hunter can camp in the field. Keep the daylight buffer
+    # but don't charge a return trip to the portal on every mining leg.
+    field_trip=(guard_trip and row.get('_independent_cook') and b.get('prefab')=='wathgrithr')
     search = (w['phase']=='day' and {'move','search'} <= caps and
-              left >= 65 + _distance(b.get('position'),home)/3)
+              left >= 65 + (0 if field_trip else _distance(b.get('position'),home)/3))
     if has_pick(o):
         if any(reserved[p] for p in PICK):
             return

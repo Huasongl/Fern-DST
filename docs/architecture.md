@@ -1,8 +1,19 @@
 # 从游戏观测到下一步动作
 
+[四人任务队列与建锅示例](task-queues.md) · [十二个目录的职责与扩展入口](../team_capabilities/README.md)
+
 [项目首页](../README.md) · [安装与更新](../DEPLOY.md) · [扩展源码](../team_capabilities/) · [上游源码](../Fern-DST/)
 
 ## 先判断改动属于哪里
+
+| 层次 | 负责什么 | 新增内容举例 |
+| --- | --- | --- |
+| 通用动作与观察 | 游戏报告能做什么，执行并返回实际结果 | 钓鱼要知道渔具、可用水域、是否成功入包。驯牛、航行需要分别实现和验收 |
+| [角色资料](character-play.md) | 按实际人物描述优势、代价、条件能力与建家机会 | 温蒂看姐姐是否参战，薇克巴顿核实个人科技 |
+| AI 规划 | 结合建设缺口与伙伴状态决定目标和下一段任务 | 已有锅料时选合适的人施工，也可优先解决晚餐 |
+| [队列与紧急处理](task-queues.md) | 执行已接受的任务，记住结果和中断点。必要时先救急 | 缺光先照明，补光后重新选择。普通任务不能抢占正在等待的规划结果 |
+
+接手前的 Fern 已有模型编排任务、任务依赖、基础点火与施肥。扩展应优先补足角色资料、缺失的观测、动作和回执。凡是根据固定座位、日期或方位替模型决定下一步的改动，都应检查能否改成现场信息。
 
 如果一个功能对只有一名伙伴、没有中文语音、没有 Codex 的用户也有用，先查 Fern-DST 现有接口。涉及游戏合法性、动作回执、任务板校验和通信协议的修复，放在上游子树对应位置，单独提交。四人分工、模型选择、中文台词和设备设置留在扩展包。
 
@@ -31,6 +42,7 @@
 | [combat](../team_capabilities/combat/) | 狩猎、装备、护卫与猎犬防御 | `buddy_hunts.py` · `guard_equipment.py` |
 | [survival](../team_capabilities/survival/) | 三维、夜间安全、季节、生存应急 | `buddy_evening.py` · `buddy_winter.py` |
 | [voice](../team_capabilities/voice/) | 语音输入输出、文字交流和试听 | `buddy_talk.py` · `fish_game_voice.py` · `speech_cost.py` · `team_room.py` |
+| [broadcast](../team_capabilities/broadcast/) | 直播展示摘要、互动边界与过期处理 | `state.py` · `presenter.py` · `server.py` |
 | [observability](../team_capabilities/observability/) | 运行指标、决策历史、狩猎报告 | `model_metrics.py` · `decision_history.py` · `hunt_report.py` |
 
 [路径定义](../team_capabilities/paths.py) 提供安装目录和上游目录。业务模块使用完整包路径导入。工具可以从项目根目录使用 `python -m team_capabilities.observability.model_metrics` 这类方式运行。

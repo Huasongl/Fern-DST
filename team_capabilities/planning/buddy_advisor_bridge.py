@@ -1487,6 +1487,7 @@ def _resolve_firewall_context(
     role: str | None,
     camp_anchor: Any,
     hazard_zones: Any,
+    cfg: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str, str, Any, Any, list[str] | None]:
     row_dict = _as_dict(row)
     obs = _as_dict(row_dict.get("observation")) if "observation" in row_dict else row_dict
@@ -1517,11 +1518,11 @@ def _resolve_firewall_context(
             resolved_slot = "buddy4"
 
     explicit_role = _clean_str(role or row_dict.get("role") or hub_dict.get("role") or core_dict.get("role")).lower()
-    cfg = None
-    try:
-        cfg = load_config()
-    except Exception:
-        cfg = None
+    if cfg is None:
+        try:
+            cfg = load_config()
+        except Exception:
+            cfg = None
 
     if explicit_role:
         resolved_role = explicit_role
@@ -1614,6 +1615,7 @@ def validate_plan_firewall(
     role: str | None = None,
     camp_anchor: Any = None,
     hazard_zones: Any = None,
+    cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Validate every task in ``plan['tasks']`` against next-gen primitives and hard safety rules.
 
@@ -1635,6 +1637,7 @@ def validate_plan_firewall(
             role=role,
             camp_anchor=camp_anchor,
             hazard_zones=hazard_zones,
+            cfg=cfg,
         )
     )
 
@@ -1666,7 +1669,10 @@ def validate_plan_firewall(
             if (not {"spear_wathgrithr","wathgrithrhat"}<=owned or obs.get("enemies") or obs.get("escape")
                     or actor.get("hunger",0)<.6*(actor.get("hunger_max") or 150)
                     or actor.get("health",0)+10<=(actor.get("health_cap") or actor.get("health_max") or 200)):
-                raise ValueError("护卫先备头盔战矛、接战补给和休养，余暇才做陷阱")
+                # A trap is a food option, not a reason to discard an entire
+                # valid plan (including the meal that would address hunger).
+                warnings_out.append(dict(action_type=action_type, rule="trap_opportunity_cost",
+                                         message="评估现成肉食、装备和照明，避免陷阱消耗最后的草和树枝。"))
         # (a) Next-gen Lua/executor primitives contract & strict safety invariants
         if action_type in NEXTGEN_PRIMITIVES:
             res = validate_nextgen_action(

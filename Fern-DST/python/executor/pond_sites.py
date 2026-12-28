@@ -5,6 +5,51 @@ from common.task_timing import number
 from executor.world_graph import CELL, cell_at
 
 
+def gold_regions(graph, observed, limit=4):
+    """Previously observed gold regions. No GUID or claim that ore remains."""
+    world = (observed.get("world") or {}).get("world_id")
+    pos = (observed.get("buddy") or {}).get("position") or {}
+    if not world or world != getattr(graph, "world_id", None) or not all(number(pos.get(k)) for k in ("x","z")):
+        return []
+    hints = []
+    for name, node in getattr(graph, "nodes", {}).items():
+        if "goldnugget" not in node["products"] or not node["cells"]:
+            continue
+        cx, cz = (node[k] / len(node["cells"]) for k in ("sum_x","sum_z"))
+        # Stable target on surveyed land, not a constantly moving nearest edge.
+        candidates = (p for p in node["cells"] if graph.cells.get(p, {}).get("land")
+                      and graph.cells[p].get("node_id") == name)
+        cell = min(candidates, key=lambda p: ((p[0]*CELL-cx)**2+(p[1]*CELL-cz)**2,p), default=None)
+        if cell:
+            hints.append(dict(world_id=world, x=cell[0]*CELL, z=cell[1]*CELL))
+    return sorted(hints, key=lambda p: math.hypot(pos["x"]-p["x"],pos["z"]-p["z"]))[:limit]
+
+
+def hunting_regions(graph, observed, limit=8):
+    """A few distinct scouting points on surveyed land. No presumed nest or enemy."""
+    world = (observed.get("world") or {}).get("world_id")
+    pos = (observed.get("buddy") or {}).get("position") or {}
+    if not world or world != getattr(graph, "world_id", None) or not all(number(pos.get(k)) for k in ("x","z")):
+        return []
+    hints = []
+    for name, node in getattr(graph, "nodes", {}).items():
+        room = node.get("room_type")
+        if room not in ("Rocky", "BGRocky"):
+            continue
+        cells = [p for p in node["cells"] if graph.cells.get(p, {}).get("land")
+                 and graph.cells[p].get("node_id") == name]
+        # Keep an anchor and sample the perimeter, even if gold is already mined.
+        chosen = []
+        for x,z in sorted(cells):
+            if any(math.hypot(x*CELL-p["x"], z*CELL-p["z"]) < 24 for p in chosen):
+                continue
+            chosen.append(dict(world_id=world, x=x*CELL, z=z*CELL, kind=room))
+            if len(chosen) == 3:
+                break
+        hints.extend(chosen)
+    return sorted(hints, key=lambda p: (p["kind"]!="Rocky", math.hypot(pos["x"]-p["x"],pos["z"]-p["z"])))[:limit]
+
+
 def hunting_sites(graph, observed, limit=8):
     """Static landmarks from the current shared map. No live target IDs."""
     world = (observed.get("world") or {}).get("world_id")

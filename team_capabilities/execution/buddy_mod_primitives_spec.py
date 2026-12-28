@@ -89,7 +89,7 @@ SAFE_USE_ITEMS: frozenset[str] = frozenset({
 WICKER_BOOK_SANITY_COST: dict[str, int] = {
     "book_sleep": 33,
     "book_horticulture": 33,
-    "book_horticulture_upgraded": 50,
+    "book_horticulture_upgraded": 33,
     "book_silviculture": 33,
     "book_tentacles": 50,
     "book_birds": 50,
@@ -372,7 +372,7 @@ PRIMITIVE_SPECS: dict[str, dict[str, Any]] = {
     "ignite_ground_item": {
         "name": "ignite_ground_item",
         "priority": "P1",
-        "summary": "超严格白名单地面爆破点火原语：仅允许点燃地面火药/蜗牛黏液，绝不放开烧树纵火。",
+        "summary": "超严格白名单地面爆破点火原语：仅允许点燃地面火药/蜗牛黏液，树木制炭走独立的 ignite_tree 检查。",
         "required_fields": {
             "type": "'ignite_ground_item'",
             "prefab": "str in SAFE_IGNITE_PREFABS ('gunpowder' | 'slurtleslime')",
@@ -388,7 +388,7 @@ PRIMITIVE_SPECS: dict[str, dict[str, Any]] = {
             "强硬营地保护：引爆点距 camp_anchor 必须 >= 36.0 格（reason='too_close_to_camp'），绝不炸毁营地。",
             "周围 6.0 格内存在己方关键建筑/箱子/锅时拦截（reason='too_close_to_structure'）。",
             "必须携带或装备可用点火源（torch 或 lighter，耐久 > 0）。",
-            "永远不放开 ignite_tree 防纵火红线（RULE_ANTI_ARSON 保持永久阻断）。",
+            "地面物品点火与树木制炭分开校验，不能互相借用目标。",
         ],
         "rejection_reasons": [
             "missing_prefab",

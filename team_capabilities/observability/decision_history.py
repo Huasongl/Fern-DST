@@ -13,7 +13,9 @@ def safe(t):
     return subset(t,'type prefab count recipe_id target_buddy_id ingredients product stop_on_products direction building_id plot_id radius x z cells allow_search')
 def scrub(item):
     out=subset(item,'prefab health hunger sanity health_max hunger_max sanity_max temperature dead inventory position')
-    out['tasks']=[{**subset(t,'id status'),'target':safe(t.get('target') or {})} for t in item.get('tasks',[]) if isinstance(t,dict)]
+    out['tasks']=[{**subset(t,'id status depends_on activity'),'target':safe(t.get('target') or {}),
+                   **({'blocked_reason':str(t['blocked_reason']).partition(':')[0][:60]} if t.get('blocked_reason') else {})}
+                  for t in item.get('tasks',[]) if isinstance(t,dict)]
     return out
 class Observer:
     def __init__(self,root):

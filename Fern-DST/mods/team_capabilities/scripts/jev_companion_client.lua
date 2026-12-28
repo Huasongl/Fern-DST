@@ -54,7 +54,7 @@ function M.new(env)
         if pending.backend_id then save_result(pending.backend_id,packet.status,packet.reason,pending.request.revision,packet.data) end
         if TERMINAL[packet.status] then
             self.requests[packet.id]=nil
-            if packet.op=="state" then self.state_pending=nil end
+            if packet.id==self.state_pending then self.state_pending=nil end
             if packet.op=="release" and packet.status=="completed" then self.token=nil;self.snapshot=nil end
             if pending.callback then pending.callback(packet) end
         end
@@ -164,8 +164,8 @@ function M.new(env)
         if command.revision~=self.control.revision or command.token~=self.token or (not binding and not self:ready()) then
             save_result(command.id,"interrupted","client_intent_changed",command.revision);return
         end
-        if not ({check_rabbit_trap=true,summon=true,bind=true,move=true,collect=true,follow=true,stay=true,stop=true,
-            recipes=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,search=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,visit_building=true,
+        if not ({jump_wormhole=true,check_rabbit_trap=true,summon=true,bind=true,move=true,collect=true,follow=true,stay=true,stop=true,
+            recipes=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,search=true,give_owner=true,give_buddy=true,drop_item=true,drop_item_stack=true,deposit=true,withdraw=true,visit_building=true,
             refuel=true,set_home=true,cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,sleep_in_tent=true})[command.op]
             and not (command.op=="deploy_structure_item" and type(command.args)=="table" and command.args.prefab=="trap") then
             save_result(command.id,"failed","unsupported_action",command.revision);return
@@ -196,12 +196,12 @@ function M.new(env)
         local expired={}
         for id,pending in pairs(self.requests) do
             local req=pending.request
-            local limit=req.op=="pond_fish" and 65 or req.op=="work" and req.args and req.args.continuous and 17 or 10
+            local limit=req.op=="state" and 3 or req.op=="pond_fish" and 65 or req.op=="work" and req.args and req.args.continuous and 17 or 10
             if now-pending.at>limit then expired[#expired+1]=id end
         end
         for _,id in ipairs(expired) do
             local p=self.requests[id];self.requests[id]=nil
-            if p.request.op=="state" then self.state_pending=nil end
+            if id==self.state_pending then self.state_pending=nil end
             if p.backend_id then save_result(p.backend_id,"failed","rpc_timeout",p.request.revision) end
             if p.callback then p.callback({status="failed",reason="rpc_timeout",revision=p.request.revision}) end
         end
@@ -209,8 +209,13 @@ function M.new(env)
         if self.token and self.after_intent and not self:ready() and now-(self.last_intent_at or 0)>=.5 then
             self.last_intent_at=now;self:send("intent")
         end
-        if self.token and not self.state_pending and now-self.last_state>=.5 then
-            self.last_state=now;self.state_pending=self:send("state",{portal_auto=not env.is_self and self.control.enabled==true and self.control.mode=="autonomous"})
+        -- Only renew via a new state request. A cached seq doesn't renew the
+        -- four-second server lease. Retain late replies for version checks.
+        local interval=self.state_pending and 1 or .5
+        if self.token and now-self.last_state>=interval then
+            self.last_state=now
+            local id=self:send("state",{portal_auto=not env.is_self and self.control.enabled==true and self.control.mode=="autonomous"})
+            self.state_pending=self.requests[id] and id or nil
         end
         if not env.http_enabled or env.managed_http then return end
         local lost=now-self.last_ok>3 and (not self.task_started or now-self.task_started>5)
@@ -243,9 +248,10 @@ function M.new(env)
 end
 
 local TEAM_ACTIVITY={
+    jump_wormhole="穿越虫洞",
     collect="采集",search="探索",equip="装备工具",unequip="收起工具",work="工作",CHOP="砍树",MINE="挖矿",
     craft="制作",place="建造",visit_building="前往建筑",move="移动",give_owner="交付物品",give_buddy="交给队友",
-    eat="进食",heal="治疗",drop_item="放下物品",deposit="存放物品",withdraw="取出物品",
+    eat="进食",heal="治疗",drop_item="放下物品",drop_item_stack="批量放下物品",deposit="存放物品",withdraw="取出物品",
     deploy_structure_item="布置陷阱",check_rabbit_trap="检查兔笼",sleep_in_tent="帐篷休息",refuel="添燃料",set_home="设置家",cook_load="放食材",start_meal="开始烹饪",harvest_meal="收获料理",ignite_tree="点火烧炭",attack="战斗",farm_plot="照料农田",pond_fish="池塘钓鱼",deploy="种植",fertilize="施肥",dry_meat="晾肉",harvest_rack="收肉干",
 }
 
@@ -731,7 +737,10 @@ function M.new_team(env)
                 self.http_generation=(self.http_generation or 0)+1
                 self.retry_at=0
                 for _,c in pairs(self.children) do
-                    if c.state_pending then c.requests[c.state_pending]=nil;c.state_pending=nil end
+                    for id,pending in pairs(c.requests) do
+                        if pending.request.op=="state" then c.requests[id]=nil end
+                    end
+                    c.state_pending=nil
                     c.last_state=-math.huge
                 end
             end

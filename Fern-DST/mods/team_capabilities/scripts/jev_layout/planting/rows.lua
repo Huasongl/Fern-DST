@@ -7,8 +7,11 @@ function R.sites(area,prefab,cx,cz,radius)
     local h,c=area.home,area.center
     local kind=S.kind(prefab:gsub("^dug_",""))
     local out={}
-    if not S.crop(kind) or not c then return out end
-    local dx,dz=c.x-h.x,c.z-h.z
+    if not S.crop(kind) then return out end
+    -- A firepit at the home anchor can block every future sprinkler site.
+    -- In that case try the four garden orientations without faking a sprinkler.
+    local dx,dz=1,0
+    if c then dx,dz=c.x-h.x,c.z-h.z end
     local n=math.sqrt(dx*dx+dz*dz)
     if n<.01 then dx,dz=1,0 else dx,dz=dx/n,dz/n end
     local function block(u,v,preference)
@@ -37,16 +40,22 @@ function R.sites(area,prefab,cx,cz,radius)
             end
         end
     end
-    for _,side in ipairs({1,-1}) do
-        local function origin(v) return side==1 and v or -v-2.25 end
-        block(6.8,origin(2.5),kind=="berries" and 40 or 0)
-        block(2,origin(7),kind=="grass" and side*20 or kind=="twigs" and -side*20 or 0)
-        block(5.5,origin(5.5),kind=="grass" and side*10 or kind=="twigs" and -side*10 or 0)
+    for _=1,c and 1 or 4 do
+        for _,side in ipairs({1,-1}) do
+            local function origin(v) return side==1 and v or -v-2.25 end
+            block(6.8,origin(2.5),kind=="berries" and 40 or 0)
+            block(2,origin(7),kind=="grass" and side*20 or kind=="twigs" and -side*20 or 0)
+            block(5.5,origin(5.5),kind=="grass" and side*10 or kind=="twigs" and -side*10 or 0)
+        end
+        if not c then dx,dz=-dz,dx end
     end
     -- A shore, field or portal can remove a whole side. Slide a complete
     -- block rather than filling individual gaps between other crops.
     if #out==0 then
-        for i=-1,8 do for j=-9,7 do
+        -- With no fixed axis a single full grid covers all four rotations.
+        local lo,hi=-1,8
+        if not c then lo,hi=-10,8 end
+        for i=lo,hi do for j=(c and -9 or -10),(c and 7 or 8) do
             block(1.125*i,1.125*j,-10)
         end end
     end

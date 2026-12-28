@@ -4,24 +4,31 @@ import json
 import threading
 import time
 
-from team_capabilities.perception.buddy_strategy import Survey, SLOTS, JOBS, ROLES, compact, normalize, event_key, payload
+from team_capabilities.perception.buddy_strategy import Survey, SLOTS, JOBS, compact, normalize, event_key, payload
 from team_capabilities.perception.safety import immediate_risk
 
-BRIEF = """为饥荒联机版四人定下一阶段的持续分工。长期目标为全员活过冬、可持续产粮、建家储备。
-一本只解锁能力，平行备燃料、锅、肉、恢复和种植。按路程、工具、风险、库存和近期发现决定分工。
-解锁一本后优先合做首锅，备齐石砖、木炭、树枝和填料。能做肉丸先做菜，没锅找火烤熟，一次一份，绝不直接吃生肉。缺火先用安全口粮。
-肥鱼温蒂优先蜘蛛丝、蛙腿和鱼；小克管家；阿吉矿木、制炭；小妮先备矛盔再狩猎。专长可替换。
-优质矿区保持开采，20金40木是全队首趟参考，首金可就近交接。粮食天数只估计本人随身可吃的量。
+BUILD_FOCUS = (
+    "全程以建家和持续供给为主，紧急先自救。按现场、路程、持料和已有负责人动态分工，可换人或拒绝。"
+    "核对已建和缺料，有料先建，缺什么补什么。野果萝卜顺手补给，不为凑整组耽误施工。"
+    "对照当前人物特长、饮食和恢复方式，选择最有价值的机会。职责随现场变化。"
+    "移栽也是建设。有铲沿路挖成熟野草、树苗和浆果丛，带回按种类分区种，优先给缺肥的植株施肥。"
+    "苗在包里不算种好，缺肥不算稳定产出。根据季节推进二本、帐篷、储藏保鲜和保暖，维护农田、移栽区与肉源，已完成不重复。"
+    "有竿有鱼才安排下竿，无竿不为钓鱼跑塘。火把先保照明，点树后离火、白天收起火把，树烧完就砍，捡到炭才计数。"
+)
+
+BRIEF = BUILD_FOCUS + """
+为饥荒联机版四人定下一阶段持续分工。nursery 是移栽进度，carried 为背包苗，planted 为营地实种数，barren 为其中待施肥数，未观测时先核实。用 local 或 camp 衔接现场移栽。
+一本解锁后优先合做首锅，备齐石砖、木炭、树枝和填料。能做肉丸先做菜，没锅找火烤熟，一次一份，缺火先用安全口粮。
+needs 为按已建项目扣除随身物资的估缺，首金可就近交接。粮食天数只估计本人随身可吃的量。
 无工具选local走原有补工具流程。区域只引导路线。未经确认不能认定物资已到手。仅输出JSON，不使用工具。
-historical_mines 是本局旧线索。缺护卫装备、石料且没有明确矿点时，派有镐且吃饱的队员 mine、area 留空，本地先复查陆地再判断能否开采。
-造锅缺木炭时优先让带斧和火把的阿吉做 charcoal，其他人补石料。只允许在远离营地的安全孤树制炭。队员挨饿先解决熟食。
+historical_mines 是本局旧线索。根据实际角色与装备选择探矿、觅食、备炭或其他建设机会。点火交给现场防火检查。
 每人一项，jobs键恰好覆盖四位。job只能选""" + ','.join(JOBS) + """。area是当前areas中的id或null。
 同时写 dialogue 数组，可选一个有新情况的队员，遇险时可优先求救或提醒队友，用第一人称说句生动自然的中文，最好十八字内。
 每项含 speaker（与 jobs 同一套角色键）和 text（纯台词）。肥鱼细腻，小克爱接梗，阿吉务实，小妮爽快。
 根据刚发现的猎场、包里变化、困难或分工取舍说具体的事，别复述任务表、念坐标、套用开场白或把打算当成果。
 偶尔让另一个安全队员顺着第一句接梗或补充线索，最多两人两句。不为聊天派任务。没合适的事可留空。
 输出含 jobs 和 dialogue 的对象，黄昏可选 fireside。jobs 格式 {"buddy1":{"job":"silk","area":null},"buddy2":{"job":"camp","area":null},"buddy3":{"job":"mine","area":null},"buddy4":{"job":"hunt","area":null}}
-possible_nest_areas 仅为见过高脚鸟的找巢线索，没看到巢不能说找到巢。小妮缺装备先到安全矿点，别赤手追鸟。
+possible_nest_areas 仅为见过高脚鸟的找巢线索，没看到巢不能说找到巢。
 夜里结合 day_notes 聊当天实际遇到的事和明天的打算。黄昏有 day_notes 时可另附 fireside 数组，格式同 dialogue，
 预写一段等今晚在火边再聊的回忆，用过去时，别虚构成果或承诺未来库存。
 """
@@ -214,14 +221,17 @@ class Director:
             self.next_call=now+40
         for slot,r in rows.items():
             if not allowed(r):continue
-            mission=self.jobs.get(slot) or {'job':ROLES[slot]}
+            mission=self.jobs.get(slot) or {'job':'local'}
             job=mission['job']
+            if job=='fish' and 'fishingrod' not in state['actors'][slot].get('tools',()):
+                job='local'
             resource=dict(mine='goldnugget',hunt='froglegs',fish='pondfish',silk='silk',
                           camp='rocks',deliver='goldnugget').get(job,job)
             r['_strategy']=dict(job=job,resource=resource,areas=state['areas'],
                 mineral_scouts=self.survey.mineral_scouts(),
                 area=mission.get('area'),needs=state['needs'],guard_gold=state['guard_gold'],
-                guard_days=state['actors']['buddy4'].get('food_days',0))
+                guard_days=min((a.get('food_days',0) for a in state['actors'].values()
+                                if a.get('role')=='wathgrithr'),default=0))
         return True
 
 def use_team(cfg, rows, backend):

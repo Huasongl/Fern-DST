@@ -314,7 +314,7 @@ RECIPES_BOM: dict[str, dict[str, Any]] = {
     },
     "beefalohat": {
         "ingredients": {"beefalowool": 8, "horn": 1},
-        "tech": 2,
+        "tech": 1,
         "output_count": 1,
         "is_refine": False,
         "category": "gear",

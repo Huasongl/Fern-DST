@@ -54,7 +54,7 @@ local function result(q,status,reason)
     assert(state==status and why==reason,tostring(state).."/"..tostring(why))
 end
 for _,kind in ipairs({"sync","hook","delayed"}) do
-    local before=sent
+    local before,prev_moves=sent,moves
     actor.x=1
     local q=start(kind)
     if kind=="delayed" then
@@ -66,8 +66,11 @@ for _,kind in ipairs({"sync","hook","delayed"}) do
     end
     assert(sent==before+1 and q.native_succeeded)
     result(q,nil,nil)
-    assert(moves==sent)
+    assert(moves==prev_moves+1 and q.retreat_dest.x>=11)
     actor.x=5.5
+    result(q,nil,nil)
+    assert(moves==prev_moves+2)
+    actor.x=11
     result(q,"completed","tree_ignited")
     assert(tree.entity.can_sleep==false)
     tree._jev_ignite_sleep_task.run(tree)

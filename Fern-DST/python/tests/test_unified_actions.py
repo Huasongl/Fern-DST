@@ -362,6 +362,31 @@ class Phase2CampWorkUnificationTests(unittest.TestCase):
         self.assertEqual(camp_target_error({"type": "deposit", "building_id": "building:60", "prefab": "berries", "count": 2}, state), "")
         self.assertEqual(camp_target_error({"type": "withdraw", "building_id": "building:61", "prefab": "log", "count": 1}, state), "")
 
+    def test_independent_harvest_after_save_reload(self):
+        obs = companion_obs()
+        bid = "building:70"
+        obs["places"]["buildings"].append(dict(id=bid, guid=70, prefab="cookpot", status="observed",
+                                                x=8., z=0., arrived=False))
+        pot = dict(building_id=bid, prefab="cookpot", phase="ready", product="meatballs")
+        obs["camp_work"] = dict(available=True, fixtures=[pot], trees=[], meals=[])
+        target = dict(type="harvest_meal", building_id=bid, product="meatballs")
+        plan = dict(day=1, goal="Retrieve dinner", tasks=[dict(id="take", title="Retrieve", target=target)])
+        tasks = CompanionTasks(clock=lambda: 10.)
+        tasks.adopt(plan, obs)
+        self.assertEqual(tasks.next_action(obs)[1:], ("visit_building", dict(building_id=bid)))
+        obs["places"]["buildings"][-1]["arrived"] = True
+        for phase, product in (("closed", None), ("unavailable", "meatballs"), ("ready", "ratatouille"),
+                               ("ready", None), ("burnt", None)):
+            pot.update(phase=phase, product=product)
+            self.assertNotEqual(tasks.next_action(obs)[1], "harvest_meal")
+        pot.update(phase="ready", product="meatballs")
+        self.assertEqual(tasks.next_action(obs)[1:], ("harvest_meal", dict(building_id=bid, product="meatballs")))
+        tasks.on_result("take", dict(op="harvest_meal", status="completed", reason="meal_harvested:meatballs",
+                                    data=dict(building_id=bid, product="meatballs")), obs)
+        pot.update(phase="closed", product=None)
+        self.assertEqual(tasks.view(obs)["status"], "completed")
+        self.assertNotEqual(tasks.next_action(obs)[1], "harvest_meal")
+
     def test_companion_cook_meal_full_lifecycle(self):
         tasks = CompanionTasks(clock=lambda: 10.0)
         obs = companion_obs()

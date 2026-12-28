@@ -1,4 +1,5 @@
 -- Local chest facts and explicit outgoing handoffs. Never remove owner items.
+local CampMemory=require("jev_camp_memory")
 local M={}
 M.ops={give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true}
 local CHESTS={treasurechest=true,dragonflychest=true,icebox=true}
@@ -208,6 +209,7 @@ function M.new(G,E)
             local dropped=inv:DropItem(item,false,false,G.Vector3(x,0,z),true)
             if not dropped or not dropped:IsValid() or dropped.prefab~=q.args.prefab
                 or dropped.components.inventoryitem.owner~=nil or before-inventory_count(inv,q.args.prefab)~=1 then return "failed","drop_not_confirmed",data() end
+            CampMemory.set_aside(a,dropped,E.now())
         else
             local c=target.components.container
             local want=1 -- one inventory operation per visit, then recheck distance and capacity

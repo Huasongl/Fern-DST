@@ -1,3 +1,4 @@
+local CampMemory=require("jev_camp_memory")
 local M={}
 local Actions=require("jev_companion_actions")
 local Nursery=require("jev_nursery")
@@ -63,7 +64,8 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     local action_delay_ms=tonumber(options.action_delay_ms) or 0
     if action_delay_ms<0 then action_delay_ms=0 elseif action_delay_ms>1000 then action_delay_ms=1000 end
     local E={now=G.GetTime,reply=reply,validate_text=validate_text,encoded_size=encoded_size,trace=trace,
-        scan_radius=scan_radius,action_delay_ms=action_delay_ms}
+        resource_radius=math.min(20,scan_radius),
+        scan_radius=scan_radius,action_delay_ms=action_delay_ms,wicker_squad=options.host_wicker==true}
     function E.is_host_manager(player)
         if not player or not player.userid or not ((options.host_wicker and player.prefab=="wickerbottom")
             or (options.host_wendy and player.prefab=="wendy")) then return false end
@@ -152,6 +154,22 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     -- Autumn pond/den sorties. Threat type, health and light decide whether
     -- to engage; the number of animals and existing drops do not.
     local quarry={frog=true,spider=true}
+    -- Count observed damage events independently of the frog/spider hunt stance.
+    -- Repeated snapshots and re-summoning the same ghost must not add listeners.
+    function E.observe_sister_hits(a,pet)
+        if pet and pet:IsValid() and pet.ListenForEvent and not pet._jev_combat_observer then
+            pet._jev_combat_observer=true
+            pet:ListenForEvent("onhitother",function(ghost,data)
+                if not data or not data.target or (data.damageresolved or data.damage or 0)<=0 then return end
+                local owner=ghost._playerlink
+                local bond=owner and owner:IsValid() and owner.components.ghostlybond
+                if bond and bond.summoned and bond.ghost==ghost then
+                    owner._jev_sister_combat_hits=(owner._jev_sister_combat_hits or 0)+1
+                end
+            end)
+        end
+        return a._jev_sister_combat_hits or 0
+    end
     local function can_hunt(a,pet)
         local w,c=G.TheWorld.state,a.components
         -- A fresh portal revival often leaves Wendy at 50/150. Only let a
@@ -159,10 +177,34 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         local covered=w.isday and not w.isnight and (c.health.currenthealth or 0)>=45
             and pet and pet:IsValid() and pet.components.health and pet.components.health:GetPercent()>=.80
             and not (c.combat and c.combat.target)
-        return w.season=="autumn" and not w.isnight and (c.health:GetPercent()>=.50 or covered)
-            and c.hunger and c.hunger.current>12 and c.inventory and not c.inventory:IsFull()
-            and pet and pet:IsValid() and pet.components.combat and pet.components.health
-            and pet.components.health:GetPercent()>=.55 and E.distance(a,pet)<=12
+        -- These describe the automatic hunt stance only, not permission to plan an attack.
+        if not pet or not pet:IsValid() then return false,"not_summoned" end
+        if not pet.components.combat or not pet.components.health then return false,"unknown_pet_state" end
+        if E.distance(a,pet)>12 then return false,"too_far" end
+        if pet.components.health:GetPercent()<.55 then return false,"sister_hurt" end
+        if not (c.health:GetPercent()>=.50 or covered) then return false,"wendy_hurt" end
+        if not c.hunger or c.hunger.current<=12 then return false,"wendy_hungry" end
+        if not c.inventory or c.inventory:IsFull() then return false,"no_space" end
+        if w.isnight then return false,"night" end
+        if w.season~="autumn" then return false,"outside_autumn" end
+        return true
+    end
+    function E.sister_status(a,state)
+        local bond=a.components.ghostlybond
+        local pet=bond and bond.summoned and bond.ghost
+        state.sister_summoned=pet and pet:IsValid() or false
+        state.sister_ready,state.sister_reason=can_hunt(a,pet)
+        state.sister_starts=a._jev_hunt_starts or 0
+        state.sister_hits=a._jev_hunt_hits or 0
+        state.sister_combat_hits=E.observe_sister_hits(a,pet)
+        state.sister_active=state.sister_summoned and pet.is_defensive==false or false
+        if not state.sister_summoned then return end
+        local hp=pet.components.health
+        state.sister_health=hp and hp.currenthealth
+        state.sister_health_max=hp and hp.maxhealth
+        state.sister_distance=round(E.distance(a,pet))
+        local target=pet.components.combat and pet.components.combat.target
+        state.sister_target=target and target:IsValid() and target.prefab or nil
     end
     local function find_quarry(a,pet,range)
         local x,z=E.position(a)
@@ -438,7 +480,17 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         a.components.locomotor:GoToEntity(owner,nil,true)
         return true
     end
-    function E.arrived(a,x,z) local ax,az=E.position(a);return (ax-x)^2+(az-z)^2<=2.5^2 end
+    function E.arrived(a,x,z,leg)
+        local ax,az=E.position(a)
+        local d2=(ax-x)^2+(az-z)^2
+        if d2>2.5^2 then return false end
+        -- A normal move can stop outside the web. Finish an intentional
+        -- approach at the first native contact, or at the requested point.
+        if leg and leg.web_probe then
+            return d2<=.75^2 or (a.components.locomotor and a.components.locomotor.wasoncreep==true)
+        end
+        return true
+    end
     function E.valid_point(a,x,z,radius)
         local ax,az=E.position(a)
         return (ax-x)^2+(az-z)^2<=(radius or 20)^2 and G.TheWorld.Map:IsPassableAtPoint(x,0,z) and G.TheWorld.Map:IsAboveGroundAtPoint(x,0,z)
@@ -538,7 +590,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     function E.count(a,prefab) local _,counts=inventory(a);return counts[prefab] or 0 end
     function E.clear_bird_nest(a,e) return Duel.clear_nest(G,E,a,e) end
     local function target(a,e)
-        local max_r=math.min(15,E.scan_radius or 20)
+        local max_r=E.resource_radius
         if e==a or not e:IsValid() or e:HasTag("INLIMBO") or e:HasTag("heavy") or e:HasTag("fire") or E.distance(a,e)>max_r then return end
         local c=e.components or {}
         if c.burnable and c.burnable:IsBurning() then return end
@@ -557,6 +609,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         if not kind or type(product)~="string" then return end
         local x,z=E.position(e)
         return {guid=e.GUID,prefab=e.prefab,product=product,kind=kind,
+            set_aside=kind=="pickup" and CampMemory.resting(a,e,E.now()) or nil,
             can_take=kind~="pickup" or a.components.inventory:CanAcceptCount(e,1)>0,distance=round(E.distance(a,e)),x=round(x),z=round(z)}
     end
     function E.collect_target(a,guid) local e=G.Ents[guid];return e and target(a,e) end
@@ -571,11 +624,14 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             if e.prefab=="berries_juicy" and e:IsValid() then
                 local _,height=e.Transform:GetWorldPosition()
                 local item=height<=.15 and target(a,e)
-                if item and item.kind=="pickup" then rows[#rows+1]=item end
+                if item and not item.set_aside and item.kind=="pickup" then rows[#rows+1]=item end
             end
         end
         table.sort(rows,function(u,v) return u.distance<v.distance end)
         return rows
+    end
+    function E.nursery_pick(a,t)
+        return Nursery.receipt(E,a,G.Ents[t.guid],"picked")
     end
     function E.collect(a,row,success,failure)
         local action=row.kind=="pickup" and G.ACTIONS.PICKUP or G.ACTIONS.PICK
@@ -602,6 +658,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
     end
     local perception=Perception.new(G,E)
+    E.wormhole=require("jev_companion_wormhole").new(G,E)
     local storage=Storage.new(G,E)
     local nextgen=Nextgen.new(G,E,Storage)
     local places=Places.new(G,E)
@@ -681,10 +738,11 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     -- A nearby teammate is a last resort when a torch cannot be made.
     -- Use only visible live teammates of the same owner, never the spectator.
     local function ally_light(a,r)
-        if not (r and r.portal_auto and not r.is_self and a._jev_companion_owner) then return end
+        if not (r and r.portal_auto and a._jev_companion_owner and (not r.is_self or E.is_host_manager(a))) then return end
         local x,z=E.position(a)
-        local best,limit=nil,16*16
-        for _,b in ipairs(G.TheSim:FindEntities(x,0,z,16,nil,{"INLIMBO","FX","DECOR","playerghost"})) do
+        local radius=26
+        local best,limit=nil,radius*radius
+        for _,b in ipairs(G.TheSim:FindEntities(x,0,z,radius,nil,{"INLIMBO","FX","DECOR","playerghost"})) do
             if b~=a and b._jev_companion_owner==a._jev_companion_owner and b:IsValid() and not E.dead(b) then
                 local lit,item=has_equipped_light(b)
                 if lit and item.prefab=="torch" and b.LightWatcher and b.LightWatcher:IsInLight() then
@@ -692,8 +750,8 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                     local d=(bx-x)^2+(bz-z)^2
                     if d<limit then
                         local clear=true
-                        for i=1,8 do
-                            if not E.valid_point(a,x+(bx-x)*i/8,z+(bz-z)*i/8,16) then clear=false;break end
+                        for i=1,16 do
+                            if not E.valid_point(a,x+(bx-x)*i/16,z+(bz-z)*i/16,radius) then clear=false;break end
                         end
                         if clear then best,limit={x=bx,z=bz,dist=math.sqrt(d)},d end
                     end
@@ -818,7 +876,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             if trace then trace("darkness_reflex_seek_fire",{buddy_guid=a.GUID,dist=round(fire.dist)}) end
             return true
         end
-        if not fire and is_night and not is_fullmoon and lw_dark then
+        if not fire and is_night and not is_fullmoon then
             local ally=ally_light(a,r)
             if ally and ally.dist>1.25 then
                 r._dark_seek=true
@@ -1055,6 +1113,39 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
     end
 
+    -- Fire contact and overheating are independent native health signals.
+    -- Only scan when the actor is actually exposed. A lit cooking fire alone
+    -- must not interrupt cooking, refuelling or nighttime illumination.
+    function E.fire_threat(a)
+        local health=a.components and a.components.health
+        if not health or not health.takingfiredamage then return end
+        local x,z=E.position(a)
+        local nearest,dist
+        for _,e in ipairs(G.TheSim:FindEntities(x,0,z,5,nil,{"INLIMBO","FX","DECOR"})) do
+            local b=e.components and e.components.burnable
+            if e~=a and e:IsValid() and not FIRE_SOURCES[e.prefab] and b and b:IsBurning() then
+                local ex,ez=E.position(e)
+                local d=(ex-x)^2+(ez-z)^2
+                if d<=25 and (not dist or d<dist) then
+                    dist=d
+                    nearest={guid=e.GUID,prefab=e.prefab,x=ex,z=ez,radius=4,kind="fire"}
+                end
+            end
+        end
+        return nearest
+    end
+    -- A directed approach to the near edge of the web can draw out a spider.
+    -- Do not suppress actual attackers, incidental travel, or retreat after arrival.
+    local function web_probe(a,r,x,z,ex,ez)
+        local leg=r and r.active
+        if not leg or leg.op~="move" or r.escape or not G.TheWorld.state or not G.TheWorld.state.isday
+            or type(leg.x)~="number" or type(leg.z)~="number" then return false end
+        local dx,dz=leg.x-ex,leg.z-ez
+        local d2=dx*dx+dz*dz
+        if d2<1 or d2>25 or (x-ex)*dx+(z-ez)*dz<d2 then return false end
+        local inv=a.components.inventory
+        return inv and inv.GetEquippedItem and guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))>=27
+    end
     function E.threats(a,r)
         local x,z=E.position(a)
         local threats={}
@@ -1068,11 +1159,26 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 local ex,ez=E.position(e)
                 local dist2=(ex-x)^2+(ez-z)^2
                 local targeting_me=c.combat.target==a
-                local close_hostile=(boss(e) and dist2<=16*16) or
-                    ((e.prefab=="killerbee" or e:HasTag("hostile") or e:HasTag("monster")) and dist2<=6*6 and not E.passive_shadow(a,e))
+                local bishop_radius=perception.bishop_radius(e.prefab)
+                local bee_radius=perception.bee_radius(a,e)
+                local retreat_margin=r and r.escape and 4 or 0
+                local close_hostile=(bishop_radius and dist2<=(bishop_radius+retreat_margin)^2) or
+                    (boss(e) and dist2<=16*16) or
+                    (bee_radius and dist2<=(bee_radius-(r and r.escape and 0 or 2))^2) or
+                    ((e:HasTag("hostile") or e:HasTag("monster")) and dist2<=6*6 and not E.passive_shadow(a,e))
+                -- A pacified treeguard retains its epic tag. Its tag alone is
+                -- not an attack. Keep normal route clearance and real aggro.
+                if (e.prefab=="leif" or e.prefab=="leif_sparse") and not targeting_me then
+                    close_hostile=false
+                end
                 if e.prefab=="frog" then close_hostile=frog_alert and dist2<=6*6 end
+                if close_hostile and e.prefab=="spiderden" and not targeting_me and not boss(e)
+                    and web_probe(a,r,x,z,ex,ez) then
+                    r.active.web_probe=true
+                    close_hostile=false
+                end
                 if targeting_me or close_hostile then
-                    threats[#threats+1]={guid=e.GUID,prefab=e.prefab,x=ex,z=ez,radius=8,kind="hostile",targeting_buddy=targeting_me}
+                    threats[#threats+1]={guid=e.GUID,prefab=e.prefab,x=ex,z=ez,radius=bishop_radius or bee_radius or 8,kind="hostile",targeting_buddy=targeting_me}
                 end
             end
         end
@@ -1103,10 +1209,10 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         local wanted={};for _,name in ipairs(products) do wanted[name]=true end
         local x,z=E.position(a)
         local tools
-        for _,e in ipairs(G.TheSim:FindEntities(x,0,z,15,nil,{"INLIMBO","FX","DECOR"})) do
+        for _,e in ipairs(G.TheSim:FindEntities(x,0,z,E.resource_radius,nil,{"INLIMBO","FX","DECOR"})) do
             if not (claimed and claimed[e.GUID]) then
                 local row=target(a,e)
-                if row and wanted[row.product] then return true end
+                if row and not row.set_aside and wanted[row.product] then return true end
                 local work=native.work_target(a,e.GUID)
                 if work then
                     for _,name in ipairs(work.products) do
@@ -1187,7 +1293,13 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 if not found then entities[#entities+1]=pit end
             end
         end
-        for _,e in ipairs(entities) do local row=target(a,e);if row then nearby[#nearby+1]=row end end
+        local resting={}
+        for _,e in ipairs(entities) do
+            local row=target(a,e)
+            if row and row.set_aside then resting[#resting+1]=row
+            elseif row then nearby[#nearby+1]=row end
+        end
+        if #resting>0 then state.set_aside=resting end
         table.sort(nearby,function(l,r) return l.distance<r.distance end)
         local selected,seen,rest={},{},{}
         for _,row in ipairs(nearby) do
@@ -1201,6 +1313,8 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             native.fire_scan(a,entities,math.min(E.scan_radius or 20,15))
         end
         state.buddy={guid=a.GUID,prefab=a.prefab,position={x=round(x),z=round(z)},inventory=counts,items=items,
+            taking_fire_damage=c.health.takingfiredamage==true,
+            on_web=c.locomotor and c.locomotor.wasoncreep==true,
             owner_distance=round(E.distance(a,player)),health=c.health.currenthealth,health_max=c.health.maxhealth,dead=E.dead(a),
             health_cap=c.health.GetMaxWithPenalty and c.health:GetMaxWithPenalty() or nil,
             hunger=c.hunger and c.hunger.current,hunger_max=c.hunger and c.hunger.max,
@@ -1218,6 +1332,12 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 if not c.inventory.itemslots[i] then free=free+1 end
             end
             state.buddy.free_slots=free
+            local pack=c.inventory.GetOverflowContainer and c.inventory:GetOverflowContainer()
+            if pack and pack.slots and pack.numslots then
+                local empty=0
+                for i=1,pack.numslots do if not pack.slots[i] then empty=empty+1 end end
+                state.buddy.pack_free_slots=empty
+            end
         end
         if state.buddy.dead then
             -- Keep the ghost's observation sparse. Only the client's reconnect
@@ -1231,6 +1351,8 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             return state
         end
         state.foods=native.foods(a)
+        if a.prefab=="wickerbottom" and not is_self then state.library=nextgen.library(a) end
+        if native.can_roast_acorn then state.can_roast_acorn=native.can_roast_acorn(a) end
         if state.foods then
             state.capabilities[#state.capabilities+1]="eat"
             if c.hunger and c.hunger.max and c.hunger.max>0 then state.capabilities[#state.capabilities+1]="hunger" end
@@ -1246,6 +1368,10 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         state.action=r.active and {id=r.active.id,op=r.active.op,status="running",
             work=r.active.op=="work" and r.active.args.work or nil} or nil
         state.perception=perception.observe(a,entities,player)
+        if state.perception and not is_self and G.ACTIONS and G.ACTIONS.JUMPIN and a.sg and c.locomotor then
+            E.wormhole.enrich(state.perception)
+            state.capabilities[#state.capabilities+1]="jump_wormhole"
+        end
         if state.perception then state.capabilities[#state.capabilities+1]="search" end
         state.map_tracking=a._jev_companion_mapicon~=nil and a._jev_companion_mapicon:IsValid() or false
         state.map_sharing=state.map_tracking and a._jev_companion_mapicon.components.maprevealer~=nil
@@ -1269,6 +1395,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         state.refueling=native.refueling(a,entities)
         state.camp_work=native.camp_work(a,entities)
         if state.camp_work and not is_self then
+            state.charcoal_progress=CampMemory.report(a,state.camp_work,nearby,counts.charcoal or 0,E.now(),x,z)
             state.camp_work.rabbit_traps=nextgen.rabbit_traps(a,entities)
         end
         if state.camp_work and (counts.trap or 0)>0 then
@@ -1276,17 +1403,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         state.enemies=native.enemies(a,player,entities)
         state.guarding=r.guard_enemy~=nil
-        if a.prefab=="wendy" and not is_self then
-            local bond=a.components.ghostlybond
-            local pet=bond and bond.summoned and bond.ghost
-            state.sister_summoned=pet and pet:IsValid() or false
-            state.sister_ready=can_hunt(a,pet) or false
-            state.sister_starts=a._jev_hunt_starts or 0
-            state.sister_hits=a._jev_hunt_hits or 0
-            state.sister_active=pet and pet:IsValid() and pet.is_defensive==false or false
-            local target=pet and pet:IsValid() and pet.components.combat and pet.components.combat.target
-            state.sister_target=target and target:IsValid() and target.prefab or nil
-        end
+        if a.prefab=="wendy" and not is_self then E.sister_status(a,state) end
         state.capabilities[#state.capabilities+1]="visit_building"
         state.capabilities[#state.capabilities+1]="home"
         state.capabilities[#state.capabilities+1]="refuel"
@@ -1298,7 +1415,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         if c.combat then state.capabilities[#state.capabilities+1]="combat" end
         for name,value in pairs(storage.snapshot(a,entities,r)) do state[name]=value end
         local bag=state.buddy.inventory or {}
-        if (hosted and state.farm and state.farm.solo_storage) or bag.dug_grass or bag.dug_sapling
+        if ((a.prefab=="wendy" or a.prefab=="wickerbottom") and not is_self) or (hosted and state.farm and state.farm.solo_storage) or bag.dug_grass or bag.dug_sapling
                 or bag.dug_berrybush or bag.dug_berrybush2 or bag.dug_berrybush_juicy then
             -- A non-host can bring the first batch before the first public chest.
             state.farm=state.farm or {}

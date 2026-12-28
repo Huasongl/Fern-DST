@@ -157,7 +157,7 @@ def field_orders(client, rows, busy, limits, now):
     """Hints to Forager only. No teleports, reserve changes or direct RPC."""
     from team_capabilities.survival.buddy_evening import light
     from team_capabilities.camp.buddy_foundation import _distance
-    from team_capabilities.expedition.buddy_gather import safe_window,available
+    from team_capabilities.expedition.buddy_gather import safe_window,available,project_limit
     from team_capabilities.camp.buddy_supply import expedition_risk
     from team_capabilities.expedition.buddy_gold19 import has_pick
     from team_capabilities.expedition.buddy_quarry import mineable
@@ -207,7 +207,7 @@ def field_orders(client, rows, busy, limits, now):
                 client.offers[slot]=('团队送货',dict(type='return_home',home_id=home['id']))
                 continue
         if job in ('log','twigs','cutgrass') and job in available(r,deny) and len(bag)<12:
-            limit=20 if job=='log' else 40
+            limit=project_limit(r,job,bag[job])
             if bag[job]<limit and job not in (o.get('_team_claimed_products') or ()):
                 client.offers[slot]=('持续采集',dict(type='inventory',prefab=job,count=limit,allow_search=False))
                 continue
@@ -227,7 +227,7 @@ def field_orders(client, rows, busy, limits, now):
             continue
         if job=='mine' and any(mineable(o)):continue
         if job in ('mine','log','cutgrass','twigs') or info.get('area') and info['area'] not in used:
-            if job in ('log','twigs','cutgrass') and bag[job]>=(20 if job=='log' else 40):continue
+            if job in ('log','twigs','cutgrass') and bag[job]>=project_limit(r,job,bag[job]):continue
             leg=route(client.director,slot,r,now,deny,used)
             if leg:
                 client.offers[slot]=('区域探路',leg)

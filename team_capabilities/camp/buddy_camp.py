@@ -3,12 +3,12 @@ from collections import Counter
 from team_capabilities.food.buddy_fields import field_plan
 from team_capabilities.perception.buddy_household import planning_sites
 import math
-from common.camp_work import SAFE_MEALS
+from common.camp_work import SAFE_MEALS, pending_food
 from common.game_rules import SAFE_FOOD_PREFABS
 from common.gather_chain import PACKS, ground_pack
 
 LIMIT = {'health':.45, 'hunger':.50, 'sanity':.35}
-PREP = {'boards','cutstone','transistor','rope'}
+PREP = {'boards','cutstone','transistor','rope','papyrus'}
 PORTALS = {'multiplayer_portal','multiplayer_portal_moonrock'}
 FIRE = {'campfire','firepit'}
 WARM_HATS = {'winterhat','beefalohat','earmuffshat'}
@@ -64,14 +64,19 @@ def needs_shelter(actors):
             return True
     return False
 
-def reserved(tasks):
+def reserved(tasks, obs=None):
     out=set()
     for t in tasks:
         if t.get('status') in ('done','failed','expired','cancelled'):continue
         g=t.get('target') or {}
-        if g.get('type') in {'give_owner','give_buddy','deposit','drop_item','cook_meal'}:
+        if obs is not None and g.get('type') == 'cook_meal':
+            continue
+        if g.get('type') in {'give_owner','give_buddy','deposit','drop_item','drop_item_stack','cook_load','cook_meal'}:
             out.update(g.get('ingredients') or [])
             out.update((g.get('prefab'),g.get('product')))
+    if obs is not None:
+        bag = (obs.get("buddy") or {}).get("inventory") or {}
+        out.update(k for k,n in pending_food(obs,tasks).items() if bag.get(k,0)<=n)
     return out
 
 def seed_allowed(o):
@@ -85,7 +90,7 @@ def remedy(o,tasks,household=None):
     r=ratios(o)
     need=sorted((k for k in r if r[k]<=LIMIT[k]),key=lambda k:r[k])
     caps=o.get('capabilities') or []
-    blocked=reserved(tasks)
+    blocked=reserved(tasks,o)
     if household and need:
         from team_capabilities.survival.buddy_triage import unsafe_carried
         blocked.update(unsafe_carried(o))
@@ -132,7 +137,8 @@ def menu(o,tasks):
     work=o.get('camp_work') or {}
     if not work.get('available') or 'cook_meal' not in (o.get('capabilities') or []):return {}
     inv=Counter(o['buddy'].get('inventory') or {})
-    for name in reserved(tasks):inv.pop(name,None)
+    inv -= pending_food(o,tasks)
+    for name in reserved(tasks,o):inv.pop(name,None)
     pots={b['id'] for b in (o.get('places') or {}).get('buildings',[]) if b.get('prefab')=='cookpot' and b.get('status')=='observed'}
     pot=next((p for p in work.get('fixtures',[]) if p.get('building_id') in pots and p.get('contents_known') and not p.get('items') and p.get('phase') in ('open','closed')),None)
     if not pot:return {}
@@ -161,6 +167,10 @@ def menu(o,tasks):
     return {'可做':dict(type='cook_meal',building_id=pot['building_id'],product=prod,ingredients=items)}
 
 def materials(recipe,recipes,stock):
+    return material_balance(recipe, recipes, stock)[0]
+
+def material_balance(recipe,recipes,stock):
+    """Return missing and unused stock from one shared bill of materials."""
     have=Counter(stock)
     need=Counter()
     def use(item,n,depth):
@@ -175,7 +185,7 @@ def materials(recipe,recipes,stock):
         else:need[item]+=n
     if not recipe.get('buffered'):
         for ing in recipe.get('ingredients') or []:use(ing['prefab'],ing['count'],3)
-    return need
+    return need, +have
 
 def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),all_peers=None,household=None,world_map=None):
     from team_capabilities.camp.buddy_foundation import ANCHORS, camp_anchor, evaluate_camp_site

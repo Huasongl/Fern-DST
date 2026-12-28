@@ -70,11 +70,14 @@ class Production(unittest.TestCase):
 
     def test_retreat_before_swapping_torch_and_waiting_for_charcoal(self):
         tree = self.burning_forest()
-        self.a["perception"]["points"] = [dict(x=x,z=0) for x in (62, 59, 60.5)]
-        self.assertEqual(self.c.plan()["buddy3"], dict(type="move_to", x=60.5, z=0, arrival_radius=1.5))
+        self.a["perception"]["points"] = [dict(x=x,z=0) for x in (62, 59, 60.5, 54)]
+        self.assertEqual(self.c.plan()["buddy3"], dict(type="move_to", x=54, z=0, arrival_radius=1.5))
         self.assertEqual(self.c.native("buddy3")[0], "move")
         self.a["buddy"]["position"]["x"] = 60.5
         tree["distance"] = 5.5
+        self.assertEqual(self.c.plan()["buddy3"]["type"],"move_to")
+        self.a["buddy"]["position"]["x"] = 54
+        tree["distance"] = 12
         self.assertEqual(self.c.plan()["buddy3"], dict(type="equip", prefab="axe"))
         self.a["equipment"][0]["equipped"] = False
         self.a["equipment"][1]["equipped"] = True
@@ -86,7 +89,7 @@ class Production(unittest.TestCase):
         self.a["buddy"]["position"]["x"] = 61
         self.a["perception"].update(hazards=[dict(kind="fire", x=66, z=0, radius=6)],
                                     points=[dict(x=x,z=0) for x in (59.4, 59, 58.5, 58, 50)])
-        self.assertEqual(self.c.plan()["buddy3"]["x"], 59)
+        self.assertEqual(self.c.plan()["buddy3"]["x"], 58)
         row = self.rows["buddy3"]
         task = self.c.d.board("buddy3", row)["tasks"][0]
         row["current_task_board"] = dict(tasks=[dict(task, status="failed")])
@@ -98,17 +101,17 @@ class Production(unittest.TestCase):
     def test_retreat_watch_radius_and_fallback_boundary(self):
         tree = self.burning_forest()
         for radius, distances, expected in (
-            (8, (4.9, 5, 7.5, 9), 5),
-            (8, (7.5, 9, 12), 7.5),
-            (8, (7.6, 8, 9, 12), 7.6),
-            (8, (11.5, 12), 11.5),
-            (8, (11.6, 12), None),
-            (7, (6.5, 7), 6.5),
-            (7, (6.6, 7), 6.6),
-            (12, (8, 9), 8),
+            (8, (4.9, 5, 7.5, 9), 9),
+            (8, (7.5, 9, 12), 12),
+            (8, (7.6, 8, 9, 12, 14), 12),
+            (8, (11.5, 12), 12),
+            (8, (15.1, 16), None),
+            (7, (6.5, 7), 7),
+            (7, (6.6, 7), 7),
+            (12, (8, 9), 9),
             ("invalid", (5, 8), None),
             (0, (5, 8), None),
-            (None, (7.5, 8), 7.5),
+            (None, (7.5, 8), 8),
         ):
             with self.subTest(radius=radius, distances=distances):
                 self.a["camp_work"]["charcoal_scan_radius"] = radius
@@ -126,7 +129,7 @@ class Production(unittest.TestCase):
         grid.update(points=[dict(x=x, z=0) for x in (72, 48)], cell_size=4,
                     cells=[dict(gx=15, gz=1, land=True), dict(gx=14, gz=0, land=True)])
         # The 8-unit sample crosses the fire, and the 16-unit sample loses sight of it.
-        self.assertEqual(self.c.plan()["buddy3"], dict(type="move_to", x=60, z=4, arrival_radius=1.5))
+        self.assertEqual(self.c.plan()["buddy3"], dict(type="move_to", x=56, z=0, arrival_radius=1.5))
         grid["cells"][0]["walkable"] = False
         self.assertEqual(self.c.plan()["buddy3"], dict(type="move_to", x=56, z=0, arrival_radius=1.5))
         grid["cells"][1]["reachable"] = False
@@ -134,9 +137,8 @@ class Production(unittest.TestCase):
 
     def test_retreat_prefers_close_watch_until_another_tree_catches_fire(self):
         tree = self.burning_forest()
-        # From (64, 0), the 6-unit walk ends 8 units from the burning tree.
-        near = dict(x=64, z=7)
-        fallback = dict(x=58, z=0)
+        near = dict(x=64, z=12)
+        fallback = dict(x=51, z=0)
         self.a["perception"]["points"] = [dict(x=57, z=0), fallback, near]
         self.assertEqual(_charcoal_retreat(self.a, [], set()), dict(type="move_to", **near, arrival_radius=1.5))
         self.a["camp_work"]["trees"].append(dict(tree, guid=556, x=64, z=6, distance=6))
@@ -210,6 +212,9 @@ class Production(unittest.TestCase):
         self.assertEqual(GatherQueue().offer(r,"buddy3",(),1,"cutgrass")["target"]["prefab"],"log")
         self.a["buddy"]["inventory"].update(cutgrass=1)
         self.assertEqual(GatherQueue().offer(r,"buddy3",(),1,"cutgrass")["target"]["prefab"],"cutgrass")
+        r["_goal_queue"]={"建造":{"tent":{"状态":"备料","单项目估缺":{"cutgrass":1}}}}
+        target=GatherQueue().offer(r,"buddy3",(),1,"cutgrass")["target"]
+        self.assertEqual(target,dict(type="inventory",prefab="cutgrass",count=2,allow_search=False))
 
     def test_failed_woodcutter_is_replaced_and_world_reset_clears_failure(self):
         self.w["capabilities"].extend(["work","equip"])
@@ -279,6 +284,55 @@ class Production(unittest.TestCase):
 
 @unittest.skipIf(LuaRuntime is None,"requires Lua 5.1 through lupa")
 class NativeIgnition(unittest.TestCase):
+    def test_firepit_home_nursery_and_layout(self):
+        for script in ("nursery", "duo_layout"):
+            with self.subTest(script=script):
+                LuaRuntime(unpack_returned_tuples=True).execute(f"dofile('tests/regression/{script}.lua')")
+
+    def test_lab_packets_keep_submission_order_for_same_tick(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("""
+            package.loaded.json={encode=function(t) return t.id end,decode=function(id) return {id=id} end}
+            local jobs,seen={},{}
+            TheWorld={DoTaskInTime=function(_,_,fn) table.insert(jobs,1,fn) end}
+            dofile("team_capabilities/lab/engine.lua")
+            local send
+            send=LAB.deferred_channel(function(p)
+                seen[#seen+1]=p.id
+                if p.id==1 then send({id=4}) end
+            end)
+            local p={id=1}
+            send(p)
+            p.id=2
+            send(p)
+            send({id=3})
+            assert(#jobs==1 and #seen==0)
+            table.remove(jobs,1)()
+            assert(table.concat(seen,",")=="1,2,3" and #jobs==1)
+            table.remove(jobs,1)()
+            assert(table.concat(seen,",")=="1,2,3,4" and #jobs==0)
+        """)
+
+    def test_guard_and_meal_including_full_pack(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("dofile('tests/regression/guard_and_meal.lua')")
+
+    def test_rpc_frames_and_lease_recovery(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("dofile('tests/regression/reply_frames.lua')")
+
+    def test_wicker_garden_and_native_book_receipts(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("dofile('tests/regression/wicker_garden.lua')")
+
+    def test_sister_damage_observer(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("dofile('tests/regression/sister_observation.lua')")
+
+    def test_torch_equip_and_darkness_reflex_share_one_item(self):
+        lua=LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("dofile('tests/regression/torch_equip.lua')")
+
     def test_sleeping_tree_ignition(self):
         lua=LuaRuntime(unpack_returned_tuples=True)
         lua.execute("dofile('tests/regression/sleeping_tree.lua')")
@@ -348,6 +402,25 @@ class NativeIgnition(unittest.TestCase):
         G.TheWorld.state.season="autumn"
         actor._jev_companion_slot.host_manager=false
         assert(not run() and sent==2)
+        E.wicker_squad=true
+        G.TheWorld.state.isnight=true
+        for i,prefab in ipairs({"wendy","wickerbottom","winona","wathgrithr"}) do
+            actor.prefab=prefab
+            actor._jev_companion_slot={id="buddy"..i,host_manager=i==2}
+            near[6]=nil
+            assert(run() and sent==2+i)
+            near[6]=unit(9,"player")
+            assert(not run())
+            near[6]=unit(17,"structure")
+            assert(not run())
+            near[6]=unit(10,"fire")
+            assert(not run())
+        end
+        near[6]=nil
+        G.TheWorld.state.isnight=false
+        assert(run())
+        G.TheWorld.state.israining=true
+        assert(not run())
         """)
 
 

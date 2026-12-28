@@ -112,3 +112,9 @@ git -C ../Fern-review apply --check "$patch"
 | `decision_history/`、`role_state/`、`冒险记录/` | 运行记忆；需要迁移时手动复制 |
 | `Fern-DST/data/` 下的运行记录、`Fern-DST/logs/` | 世界记忆和日志 |
 | `venv/`、语音模型 | 运行环境与模型 |
+
+## 生成单目录整合包
+
+在根目录执行 `venv\Scripts\python.exe -B autostart/package_mod.py logs/Fern-DST-Team.zip`。解压后打开 `team_capabilities/Install.cmd`，房主首次配置参见 [Windows 助手](autostart/README.md)。源码安装请继续使用原有流程。不要拿配对过的游戏目录分发。
+
+打包器从 `.agents/skills/play-dst` 读取通用说明和三份角色资料，生成 MOD 内的 `skills/play-dst`。控制器对照本机副本，匹配时读取游戏目录里的攻略，缺失或有差异时使用本机副本。自定义指南保留。更新攻略后重新构建整合包。安装器不需要历史对局、世界备份、聊天记录或模型凭据。模型登录和可选语音仍归房主管理。

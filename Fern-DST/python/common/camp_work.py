@@ -4,7 +4,8 @@ from copy import deepcopy
 import re
 
 STORAGE_TARGETS = {"inspect_storage", "deposit", "withdraw"}
-CAMP_TARGETS = STORAGE_TARGETS | {"cook_meal", "ignite_tree"}
+MEAL_TARGETS = {"cook_meal", "harvest_meal"}
+CAMP_TARGETS = STORAGE_TARGETS | MEAL_TARGETS | {"ignite_tree"}
 CAMP_ACTIONS = {"open_container", "store_item", "take_item", "start_meal", "harvest_meal", "ignite_tree"}
 SAFE_MEALS = {
     "meatballs", "ratatouille", "perogies", "baconeggs", "bonestew",
@@ -35,10 +36,12 @@ def validate_target(target):
         if type(count) is not int or not 1 <= count <= 40:
             raise ValueError("Storage transfer count must be 1-40")
         clean.update(prefab=prefab(target.get("prefab")), count=count)
-    elif kind == "cook_meal":
+    elif kind in MEAL_TARGETS:
         product = prefab(target.get("product"))
         if product not in SAFE_MEALS:
             raise ValueError("Unsupported meal product; query_meals")
+        if kind == "harvest_meal":
+            return dict(clean, product=product)
         ingredients = target.get("ingredients")
         if not isinstance(ingredients, list) or len(ingredients) != 4:
             raise ValueError("A meal requires exactly four ingredient prefabs")
@@ -63,6 +66,14 @@ def recipe_option(state, target):
 STORAGE_PREFABS = {"treasurechest", "dragonflychest", "icebox"}
 
 
+def harvest_error(row, product):
+    if not row or row.get("prefab") != "cookpot" or row.get("phase") != "ready":
+        return "meal_not_ready"
+    if not isinstance(product, str) or product not in SAFE_MEALS or row.get("product") != product:
+        return "meal_product_mismatch"
+    return ""
+
+
 def target_error(target, state):
     work = state.get("camp_work") or {}
     if work.get("available") is not True:
@@ -70,11 +81,11 @@ def target_error(target, state):
     kind = target["type"]
     if kind == "ignite_tree":
         return ""
-    expected = {"cookpot"} if kind == "cook_meal" else STORAGE_PREFABS
+    expected = {"cookpot"} if kind in MEAL_TARGETS else STORAGE_PREFABS
     found = next((row for row in (state.get("places") or {}).get("buildings", [])
                   if row.get("id") == target["building_id"]), None)
     if not found or found.get("prefab") not in expected or found.get("status") == "missing":
-        label = "cookpot" if kind == "cook_meal" else "treasurechest"
+        label = "cookpot" if kind in MEAL_TARGETS else "treasurechest"
         return f"target requires a known {label}; query_places"
     if (fixture(state, target["building_id"]) or {}).get("phase") == "burnt":
         return "camp building burnt"
@@ -85,6 +96,28 @@ def target_error(target, state):
 
 def loaded(row):
     return Counter(item["prefab"] for item in row.get("items", []) for _ in range(item["count"]))
+
+
+def pending_food(state, tasks):
+    """Reserve only unfilled pot slots. Never reserve a meal twice after starting."""
+    need = Counter()
+    credited = set()
+    for task in tasks:
+        if task.get("status") in ("done", "failed", "expired", "cancelled", "canceled") or task.get("meal_started"):
+            continue
+        target = task.get("target") or {}
+        if target.get("type") == "cook_load" and target.get("prefab"):
+            need[target["prefab"]] += 1
+        if target.get("type") != "cook_meal":
+            continue
+        key = target.get("building_id")
+        recipe = Counter(target.get("ingredients") or ())
+        pot = fixture(state, key) if key else None
+        if pot and key not in credited and pot.get("contents_known") and pot.get("phase") in ("open", "closed"):
+            recipe -= loaded(pot)
+            credited.add(key)
+        need.update(recipe)
+    return need
 
 
 def query_storage(work, building_id=None):

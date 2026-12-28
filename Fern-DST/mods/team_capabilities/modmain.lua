@@ -3,6 +3,7 @@ local tonumber,tostring,type,pairs,string,print=G.tonumber,G.tostring,G.type,G.p
 local json=require("json")
 local Server=require("jev_companion_server")
 local Client=require("jev_companion_client")
+local Frames=require("jev_reply_frames")
 local World=require("jev_companion_world")
 local Presentation=require("jev_companion_presentation")
 local UI=require("jev_companion_ui")
@@ -62,6 +63,12 @@ AddPlayerPostInit(function(inst) Presentation.attach(G,inst) end)
 AddPrefabPostInit("treasurechest",function(inst)
     if G.TheWorld.ismastersim then require("jev_home_farm").attach_storage(inst) end
 end)
+local next_frame_log=0
+local function frame_log(reason,size)
+    if clock()<next_frame_log then return end
+    next_frame_log=clock()+30
+    log("reply_transport",reason,{bytes=size})
+end
 local function install_server(world)
     if not world.ismastersim or world.components.jev_companion_persistence then return end
     world:AddComponent("jev_companion_persistence")
@@ -74,7 +81,12 @@ local function install_server(world)
         action_delay_ms=mod_number("action_delay_ms",0,0,1000),
     }
     world.components.jev_companion_persistence.server=Server.new_team(World.new(G,function(player,packet)
-        G.SendModRPCToClient(GetClientModRPC(NS,"reply"),player.userid,json.encode(packet))
+        local body=json.encode(packet)
+        local count,reason=Frames.send(body,function(part)
+            G.SendModRPCToClient(GetClientModRPC(NS,"reply"),player.userid,part)
+        end)
+        if not count then frame_log(reason,#body)
+        elseif count>1 then frame_log("fragmented",#body) end
     end,Client.validate_text,function(value) return #json.encode(value) end,function(event,details) log(event,nil,details) end,opts))
 end
 AddPrefabPostInit("forest",install_server)
@@ -109,6 +121,7 @@ local function ensure_client()
                 callback(decoded and result or nil)
             end,"POST",body)
         end})
+    client.reply_frame=Frames.receiver(clock)
     client.player=player;return client
 end
 AddModRPCHandler(NS,"request",function(player,encoded)
@@ -121,9 +134,12 @@ AddModRPCHandler(NS,"request",function(player,encoded)
     end
 end)
 AddClientModRPCHandler(NS,"reply",function(encoded)
-    if not client or type(encoded)~="string" or #encoded>65536 then return end
-    local ok,packet=G.pcall(json.decode,encoded)
-    if ok then client:receive(packet) end
+    if not client then return end
+    local body,reason=client.reply_frame(encoded)
+    if reason then frame_log(reason,type(encoded)=="string" and #encoded or 0) end
+    if not body then return end
+    local ok,packet=G.pcall(json.decode,body)
+    if ok then client:receive(packet) else frame_log("decode_failed",#body) end
 end)
 UI.install(G,AddClassPostConstruct,ensure_client)
 AddClassPostConstruct("screens/chatinputscreen",function(screen)

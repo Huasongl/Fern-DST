@@ -133,18 +133,31 @@ def light_step(row, slot, restricted, *, min_search_hunger=None):
         if (_within(item, b.get("position"), radius) and item["guid"] not in claimed
                 and not (hungry and phase == "day" and item["distance"] > 5)):
             return dict(type="inventory", prefab=product, count=inv[product]+1, allow_search=False)
-    # Use the last light for the trip home before considering a blind search.
+    # A portal or science machine cannot light a stranded player.
+    unlit = not gear and not inv["torch"]
+    short_search = False
     if not stocked and reserve < .25 and (phase == "night" or phase == "dusk" and left < 45):
         if by_fire(o):
             return
+        if unlit:
+            sites = {s.get("id"): s for s in (o.get("places") or {}).get("buildings") or ()
+                     if s.get("status") == "observed" and s.get("prefab") in ("campfire", "firepit")}
+            for f in sorted((o.get("refueling") or {}).get("targets") or (), key=lambda t: t.get("distance") or 999):
+                site = sites.get(f.get("building_id"))
+                if (site and f.get("lit") and _distance(site,b.get("position")) <= 18
+                        and "move" in caps and "move_to" not in restricted):
+                    return dict(type="move_to", x=site["x"], z=site["z"], arrival_radius=2)
+            short_search = phase == "dusk" and left >= 18 and len(missing) == 1
+            if not short_search:
+                return
         home = (o.get("places") or {}).get("home")
-        if 8 < _distance(b.get("position"), home) <= 60 and not home.get("arrived"):
+        if not unlit and 8 < _distance(b.get("position"), home) <= 60 and not home.get("arrived"):
             if "home" in caps and "return_home" not in restricted and home.get("id"):
                 return dict(type="return_home", home_id=home["id"])
             if "move" in caps and "move_to" not in restricted:
                 return dict(type="move_to", x=home["x"], z=home["z"], arrival_radius=3)
     # The caller caps this at one short search. Never leave for a spare kit.
-    if not can_collect or stocked or phase not in ("day", "dusk") or left < 42 or "search" not in caps:
+    if not can_collect or stocked or phase not in ("day", "dusk") or (left < 42 and not short_search) or "search" not in caps:
         return
     if min_search_hunger is None and len(missing) == 1:
         min_search_hunger = .08

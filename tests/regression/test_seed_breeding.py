@@ -118,6 +118,8 @@ class Trials(unittest.TestCase):
                 v["observation"]["world"].update(day=3,phase=phase,seconds_until_next_phase=left)
             self.assertEqual(order(),"ignite_tree",phase)
             b.update(hunger=59)
+            self.assertEqual(order(), "ignite_tree")  # nearby stop in any phase
+            b.update(hunger=29)
             self.assertNotEqual(order(),"ignite_tree")
             b.update(hunger=63,sanity=40)
             self.assertNotEqual(order(),"ignite_tree")

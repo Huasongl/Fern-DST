@@ -67,6 +67,14 @@ def guard_rest(row, slot, restricted):
         return dict(type="inventory",prefab="rope",recipe_id="rope",count=inv.get("rope",0)+1)
 
 
+def gold_regions(row):
+    world = (row["observation"].get("world") or {}).get("world_id")
+    from team_capabilities.combat.buddy_hunts import point, dist
+    return [s for s in row.get("gold_regions") or () if point(s)
+            and world and s.get("world_id")==world
+            and not any(dist(s,p)<16 for p in row.get("_checked_ore",()))]
+
+
 def gold_leg(row):
     """Short approach to a verified ore deposit, never to an animal sighting."""
     from team_capabilities.combat.buddy_hunts import dist, point
@@ -75,9 +83,9 @@ def gold_leg(row):
     hh=row.get("household") or {}
     pos=b.get("position")
     if not point(pos) or not w.get("world_id") or hh.get("world_id")!=w["world_id"]:return
-    # The departure threshold is not a reserve to keep untouched on arrival.
-    reserve=16 if row.get("_independent_cook") else .35*b.get("hunger_max",150)
-    budget=min(w.get("seconds_until_next_phase",0)-55,(b.get("hunger",0)-reserve)/.2)
+    budget=w.get("seconds_until_next_phase",0)-55
+    if not row.get("_independent_cook"):
+        budget=min(budget,(b.get("hunger",0)-.35*b.get("hunger_max",150))/.2)
     hazards=[p for p in hh.get("hunt_marks",()) if point(p) and
              p.get("kind") not in {"rabbit","perd","pond","frog"}]
     sites=[s for s in hh.get("gold_sites") or () if point(s)]
@@ -85,9 +93,11 @@ def gold_leg(row):
     # as ore, and the same 18-unit stand-off applies to the bird and its nest.
     if row.get("_independent_cook") and not sites:
         sites=[m for m in hazards if m.get("kind")=="tallbirdnest"]
-    for site in sorted(sites,key=lambda s:dist(pos,s)):
+    regions=gold_regions(row) if row.get("_independent_cook") else []
+    for site in sorted(sites,key=lambda s:dist(pos,s))+regions:
         d=dist(pos,site)
         if not 15<d<=min(330,3*budget):continue
+        if site in regions and d>min(96,3*(budget-12)):continue
         dx,dz=site["x"]-pos["x"],site["z"]-pos["z"]
         # Never cross a known threat. Recheck each local leg; approach only
         # the near edge when the sighting is on the far side of the deposit.
@@ -105,6 +115,19 @@ def gold_leg(row):
                         z=round(pos["z"]+dz*step/d,2))
 
 
+def opening_spear(row):
+    """Only prioritize personal gear during a safe, provisioned opening."""
+    o=row["observation"]
+    b,w=o["buddy"],o["world"]
+    return (row.get("_independent_cook") and b.get("prefab")=="wathgrithr"
+            and w.get("day")==1 and w.get("season")=="autumn"
+            and w.get("phase") in ("day","dusk")
+            and b.get("health",0)>=.65*(b.get("health_max") or 200)
+            and not (b.get("inventory") or {}).get("spear_wathgrithr")
+            and not any(g.get("usable") and g.get("prefab")=="spear_wathgrithr"
+                        for g in o.get("equipment") or ()) and light(o))
+
+
 def first_guard(row, slot, restricted):
     """Prepare while safe. Actual interception runs on the game server."""
     o=row.get("observation") or {}
@@ -113,6 +136,8 @@ def first_guard(row, slot, restricted):
     control=row.get("interaction") or {}
     caps=set(o.get("capabilities") or ())
     board=row.get("current_task_board") or {}
+    from team_capabilities.combat.buddy_hunts import guard_needs_protein
+    hunting=bool(row.get("_independent_cook") and guard_needs_protein(row) and w.get("phase")=="day")
     if (b.get("prefab") in (None,"wickerbottom") or b.get("dead") or not o.get("bound")
             or row.get("paused") or not row.get("ready")
             or (b.get("prefab")!="wathgrithr" and w.get("phase")=="day" and not (slot=="buddy2" and b.get("prefab")=="wilson"))
@@ -122,7 +147,7 @@ def first_guard(row, slot, restricted):
             or w.get("phase") not in ("day","dusk","night") or (w.get("seconds_until_next_phase") or 0)<15
             or b.get("freezing") or b.get("overheating") or (o.get("perception") or {}).get("hazards")
             or not num(b.get("health")) or not num(b.get("health_max")) or b["health_max"]<=0
-            or not num(b.get("hunger")) or b["hunger"]<20):
+            or not num(b.get("hunger")) or b["hunger"]<0 or (b["hunger"]<20 and not hunting)):
         return
     gear=[g for g in o.get("equipment") or () if g.get("usable")]
     if danger(o) or any(e.get("hostile") and (e.get("distance") or 0)<=16 for e in o.get("enemies") or ()):return
@@ -182,8 +207,24 @@ def first_guard(row, slot, restricted):
     # the food and daylight budget at every stop.
     finish=spear_gold and w["seconds_until_next_phase"]>=55
     need_pick=needs_gold and not spear_gold
-    prepare_pick=need_pick and not hungry_without_meat and b["hunger"]>=40
+    mapped=bool(hh.get("gold_sites") or gold_regions(row) or any(
+        t.get("prefab")=="rock2" for t in o.get("work_targets") or ()))
+    prepare_pick=need_pick and ((hunting and mapped) or (not hungry_without_meat and b["hunger"]>=40))
     craft_pick=need_pick and hungry_without_meat and ((o.get("recipes") or {}).get("pickaxe") or {}).get("ready")
+    opening=name=="spear_wathgrithr" and opening_spear(row)
+    # Once gold is secured, don't spend the last twig on a speculative axe.
+    # A short, lit search can still finish during dusk without going home.
+    finish_spear=(name=="spear_wathgrithr" and row.get("_independent_cook") and light(o)
+                  and w["phase"]=="day" and (hunting or b["hunger"]>=25))
+    if ((opening or finish_spear) and not needs_gold and w["seconds_until_next_phase"]>=40
+            and not w.get("israining") and not w.get("issnowing")
+            and {"collect","search","move"} <= caps-set(restricted)
+            and not row.get("_urgent_offers")):
+        from team_capabilities.camp.buddy_supply import expedition_risk
+        if not expedition_risk(o):
+            for p in ("twigs","flint"):
+                if inv.get(p,0)<needs.get(p,0) and p not in (row.get("unsafe_products") or ()):
+                    return dict(type="inventory",prefab=p,count=needs[p],allow_search=True)
     if w["phase"]!="day" or name=="hambat":return
     can_mine=b["hunger"]>=50 or finish or prepare_pick or craft_pick
     if not (can_mine or hungry_without_meat):return
@@ -191,7 +232,7 @@ def first_guard(row, slot, restricted):
     from team_capabilities.camp.buddy_supply import expedition_risk
     if expedition_risk(o):return
     missing={p:needs[p] for p in ("goldnugget","rocks","flint","twigs") if needs.get(p,0)>inv.get(p,0)}
-    loose=loose_supply(row,missing,10)
+    loose=loose_supply(row,missing,10) if not (craft_pick and mapped) else None
     if loose:return loose
     if not can_mine or not missing or not light(o):return
     if low and not (spear_gold or prepare_pick or craft_pick):return
@@ -206,13 +247,20 @@ def first_guard(row, slot, restricted):
                          min_food=16/(b.get("hunger_max") or 120) if spear_trip else .40 if low else .50)
         if step:
             target=step[1]
+            if ((opening or hunting) and prepare_pick and target.get("prefab")=="flint"
+                    and target.get("allow_search") and "move_to" not in restricted
+                    and not any(t.get("prefab")=="rock2" for t in o.get("work_targets") or ())):
+                # Scout for loose flint along the way to the first reported deposit.
+                leg=gold_leg(row)
+                if leg:return leg
             if (product=="goldnugget" and target.get("source_prefabs") and target.get("allow_search")
                     and "move_to" not in restricted and hh.get("world_id")==w.get("world_id")
-                    and (not low or prospect or finish and hh.get("gold_sites"))):
+                    and (not low or prospect or finish and (hh.get("gold_sites") or gold_regions(row)))):
                 leg=gold_leg(row)
                 if leg:return leg
             # Keep bounded approaches to mapped sites, never start a blind trek without food.
-            if low and target.get("allow_search") and (hungry_without_meat or not (prospect or prepare_pick)):return
+            if low and target.get("allow_search") and (hungry_without_meat or not (prospect or prepare_pick)):
+                if not (hunting and prepare_pick and mapped and target.get("prefab") in {"flint","twigs"}):return
             return target
     if low:return
     if ({"search","move"}<=allowed and w["seconds_until_next_phase"]>=65

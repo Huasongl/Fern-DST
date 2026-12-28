@@ -20,7 +20,7 @@ def busy_for_sharing(row):
 def _urgent_kept_ration(actor, dest, account, target):
     """Release one travel ration for a starving guard, never a task reservation."""
     item = target["prefab"]
-    return (target.get("target_buddy_id") == "buddy4" and dest.get("prefab") == "wathgrithr"
+    return (dest.get("prefab") == "wathgrithr"
             and actor.get("prefab") != "wathgrithr"
             and _qty((account.get("keep") or {}).get(item)) > 0
             and _qty((actor.get("inventory") or {}).get(item)) > _qty((account.get("reserved") or {}).get(item))

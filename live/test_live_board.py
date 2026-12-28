@@ -13,6 +13,19 @@ import live_board as board
 
 
 class BoardTests(unittest.TestCase):
+    def test_active_goal_uses_task_evidence_not_role(self):
+        action = {"_task":"a","op":"collect"}
+        tasks = [{"id":"a","target":{"prefab":"twigs"}}]
+        row = dict(prefab="winona",tasks=tasks)
+        self.assertEqual(board.action_goal(row,action),"")
+        tasks.append(dict(id="b",depends_on=["a"],status="blocked",target={"type":"structure","prefab":"cookpot"}))
+        self.assertEqual(board.action_goal(row,action),"起锅")
+        self.assertEqual(board.action_goal(row,dict(action,_task="old")),"")
+        self.assertEqual(board.action_goal(row,dict(op="ignite_tree")),"起锅备炭")
+        for kind,label in (("inventory","营地移栽"),("deploy","营地移栽"),("fertilize","移栽施肥")):
+            garden=dict(tasks=[dict(id="plant",activity="分区移栽",target=dict(type=kind))])
+            self.assertEqual(board.action_goal(garden,dict(op="work",_task="plant")),label)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -29,10 +42,10 @@ class BoardTests(unittest.TestCase):
         db.parent.mkdir()
         con = sqlite3.connect(db)
         self.addCleanup(con.close)
-        con.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, world, actor, kind, detail, utc, action)")
+        con.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, world, actor, kind, detail, utc, action, task)")
         for i in range(1, 5):
             detail = {"hunger": 10 * i, "inventory": {"rocks": 3}}
-            con.execute("INSERT INTO events VALUES (NULL, ?, ?, 'observed_board', ?, NULL, NULL)",
+            con.execute("INSERT INTO events VALUES (NULL, ?, ?, 'observed_board', ?, NULL, NULL, NULL)",
                         (self.cfg["world"], f"buddy{i}", json.dumps(detail)))
         con.commit()
         self.con = con
@@ -91,6 +104,47 @@ class BoardTests(unittest.TestCase):
                 with client.getresponse() as response:
                     self.assertEqual(response.status, 404)
 
+    def test_first_dawn_and_ignition_receipts(self):
+        self.assertEqual(set(board.daily_goals),set(range(1,11)))
+        next(board.root.rglob("0001.meta")).write_text("return {clock={},seasons={}}")
+        self.cfg.update(daily_plan=True)
+        self.con.execute("UPDATE events SET detail=? WHERE actor='buddy2'",
+                         (json.dumps(dict(health=0,sanity=96,hunger=7,inventory=dict(charcoal=2))),))
+        for status in ("completed","completed","failed"):
+            self.con.execute("INSERT INTO events VALUES(NULL,?,'buddy1','action_result',?,NULL,'fire1',NULL)",
+                             (self.cfg["world"],json.dumps(dict(status=status,reason="tree_ignited"))))
+        self.con.commit()
+        s=self.current()
+        self.assertEqual(s["goal"],board.daily_goals[1])
+        self.assertEqual(s["vitals"]["小克"],dict(health=0,sanity=96))
+        self.assertEqual([v[1] for v in s["today"]],["未见金子入包","待建","1 次","2/6 块"])
+
+    def test_specific_milestones_and_actions(self):
+        def event(kind, detail, action):
+            self.con.execute("INSERT INTO events VALUES(NULL,?,'buddy1',?,?,NULL,?, 'mine')",
+                             (self.cfg["world"],kind,json.dumps(detail),action))
+            self.con.commit()
+        clock=next(board.root.rglob("0001.meta"))
+        clock.write_text("clock={}")
+        event("observed_board",dict(inventory={"goldnugget":1}),1)
+        event("observed_board",dict(inventory={},tasks=[dict(id="mine",target=dict(prefab="goldnugget"))]),2)
+        event("action_queued",dict(op="work",args={}),3)
+        self.assertEqual(self.current()["rows"][1][1],"挖金矿")
+        event("action_queued",dict(op="search",args=dict(products=["flint","goldnugget"])),4)
+        self.assertEqual(self.current()["rows"][1][1],"探矿")
+        event("action_queued",dict(op="place",args=dict(recipe_id="researchlab")),5)
+        self.assertEqual([v[2] for v in self.current()["today"]][:2],[True,False])
+        event("action_result",dict(reason="new_structure_observed",status="completed"),5)
+        self.assertTrue(self.current()["today"][1][2])
+        clock.write_text("cycles=5")
+        self.assertEqual(self.current()["today"],[["建二本","待建",False]])
+        event("action_queued",dict(op="place",args=dict(recipe_id="researchlab2")),6)
+        event("action_result",dict(reason="new_structure_observed",status="failed"),6)
+        self.assertFalse(self.current()["today"][0][2])
+        event("action_queued",dict(op="place",args=dict(recipe_id="researchlab2")),7)
+        event("action_result",dict(reason="new_structure_observed",status="completed"),7)
+        self.assertTrue(self.current()["today"][0][2])
+
     def test_review(self):
         state = self.current()
         self.assertEqual(state["phase"], "暂停中")
@@ -116,7 +170,7 @@ class BoardTests(unittest.TestCase):
 
     def test_confirmed_build_only(self):
         def event(kind, detail):
-            self.con.execute("INSERT INTO events VALUES (NULL, ?, 'buddy1', ?, ?, NULL, 123)",
+            self.con.execute("INSERT INTO events VALUES (NULL, ?, 'buddy1', ?, ?, NULL, 123, NULL)",
                              (self.cfg["world"], kind, json.dumps(detail)))
             self.con.commit()
 

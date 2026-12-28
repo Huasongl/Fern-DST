@@ -733,6 +733,29 @@ class TeamMCPTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TaskServiceDirectBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fast_search_poll_yields_and_respects_pause(self):
+        from unittest.mock import AsyncMock
+        from mcp_server.task_service import TaskService
+
+        runner = SimpleNamespace(supply_leg=None)
+        host = SimpleNamespace(state={}, agents={"a":runner}, close=AsyncMock())
+        svc = TaskService(None, poll=.2)
+        svc.make_host = lambda: host
+        events = iter([(False, None), (False, "arrival"), (False, "arrival"), (True, "arrival")])
+        async def cycle():
+            host.state["paused"], runner.supply_leg = next(events)
+        host.cycle = cycle
+        delays = []
+        async def sleep(delay):
+            delays.append(delay)
+            if len(delays)==4:
+                raise asyncio.CancelledError()
+        with patch("mcp_server.task_service.asyncio.sleep", sleep):
+            with self.assertRaises(asyncio.CancelledError):
+                await svc.run()
+        self.assertEqual(delays, [.2, 0, .2, .2])
+        host.close.assert_awaited_once()
+
     async def test_task_service_runs_direct_bridge_client_without_local_tools_or_mcp_detour(self):
         from mcp import Client
         from executor.team_runner import DirectBridgeClient, TeamRunner

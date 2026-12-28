@@ -442,6 +442,19 @@ class ScienceStart:
         # A pause between native chops is not a reason to pull the logger
         # home with a partial stack. Let the current inventory target finish.
         ready.difference_update(working)
+        # Remote stock is not a handoff. A miner already at home may finish
+        # the kit from visible logs/trees, one short step before rechecking.
+        if not any(distance[k] <= 32 and free[k]["log"] for k in team):
+            for k in sorted(ready & recipes.keys(),key=lambda who:distance[who]):
+                if distance[k]>8 or snapshots[k]["world"]["phase"]!="day" or k in capped:
+                    continue
+                need = materials(recipes[k],snapshots[k]["recipes"],free[k])
+                if set(need)!={"log"} or not free[k]["goldnugget"] or not free[k]["rocks"]:
+                    continue
+                local_wood = _wood(team[k],k,caps[k]-{"search"},free[k],need["log"],distance[k])
+                if local_wood and local_wood[0]<=2:
+                    self.builder = k
+                    return {k:local_wood[1]}
         from team_capabilities.camp.buddy_production_shift import opening_bill, opening_logs
         state = next(iter(team.values()))["household"]
         bill = state["opening_bill"] if "opening_bill" in state else opening_bill(rows)

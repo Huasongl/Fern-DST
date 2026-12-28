@@ -1,0 +1,229 @@
+"""Shared building guidance for individual planners. No experiment logs or world state."""
+
+from collections import Counter
+
+
+def skill_root(base):
+    # Only trust the paired game's copy when it matches the local, reviewed guides.
+    from pathlib import Path
+    relative = Path("mods/team_capabilities/skills/play-dst")
+    local = base / ".agents/skills/play-dst"
+    if not (local / "SKILL.md").is_file():
+        local = base / "Fern-DST" / relative
+    try:
+        game = Path((base / "autostart/game.txt").read_text(encoding="utf-8-sig").strip())
+        installed = game / relative
+        files = ["SKILL.md", "references/wendy.md", "references/wendy-camp.md", "references/wickerbottom.md",
+                 "references/wathgrithr.md"]
+        if game.is_absolute() and all((installed / name).read_bytes() == (local / name).read_bytes()
+                                      for name in files):
+            return installed
+    except OSError:
+        pass
+    return local
+
+
+def solo_guide(skill, role):
+    if role not in {"wendy", "wathgrithr", "wickerbottom"}:
+        raise ValueError("Unknown role")
+    guide = (skill / "SKILL.md").read_text(encoding="utf8").split("\n---\n", 1)[1]
+    guide = guide[:guide.index("先确认实际人物")] + guide[guide.index("## 每次派单"):]
+    guide = guide.split("## 暂停复盘")[0].strip()
+    character = (skill / "references" / (role + ".md")).read_text(encoding="utf8")
+    if role == "wendy":
+        character += "\n" + (skill / "references/wendy-camp.md").read_text(encoding="utf8")
+    return character + "\n" + guide
+
+
+def _budget(obs, tasks, stock):
+    """Price one hypothetical basket. Do not reserve items or create work."""
+    from team_capabilities.camp.buddy_camp import material_balance, materials
+
+    recipes = obs.get("recipes") or {}
+    known = {b.get("prefab") for b in (obs.get("places") or {}).get("buildings") or ()
+             if b.get("status") not in ("missing", "unavailable")}
+    known.update(b.get("prefab") for b in obs.get("structures") or ())
+    planned = Counter()
+    for task in tasks:
+        target = task.get("target") or {}
+        if (task.get("status") not in ("done", "failed", "cancelled", "expired")
+                and target.get("type") == "structure" and target.get("prefab")):
+            planned[target["prefab"]] += 1
+    scenario = planned.copy()
+    pot = recipes.get("cookpot") or {}
+    if "cookpot" not in known and pot.get("supported"):
+        scenario.setdefault("cookpot", 1)
+        if (not known.intersection({"researchlab", "researchlab2"})
+                and not any(pot.get(k) for k in ("known", "can_prototype", "buffered", "ready"))
+                and not scenario["researchlab2"]):
+            scenario.setdefault("researchlab", 1)
+    bill, priced = [], {}
+    for key, count in scenario.items():
+        recipe = recipes.get(key) or {}
+        if not recipe.get("supported") or not (recipe.get("ingredients") or recipe.get("buffered")):
+            continue
+        priced[key] = count
+        remaining = count - int(bool(recipe.get("buffered")))
+        if remaining and recipe.get("ingredients"):
+            bill.extend(dict(prefab=i["prefab"], count=i["count"] * remaining)
+                        for i in recipe["ingredients"])
+    if not priced:
+        return {}, Counter(stock)
+    missing, free = material_balance({"ingredients": bill}, recipes, stock)
+    summary = {"若一起建": priced, "其中已排队": {k:planned[k] for k in priced if planned[k]},
+               "合计还缺": dict(missing)}
+    torch = recipes.get("torch") or {}
+    if torch.get("supported") and torch.get("ingredients"):
+        summary["若另备一支火把总缺口"] = dict(materials(
+            {"ingredients": bill + torch["ingredients"]}, recipes, stock))
+    return summary, free
+
+
+def _meal_options(obs, tasks, stock):
+    """A shopping estimate based on the live catalog, never an executable command."""
+    from team_capabilities.camp.buddy_camp import reserved
+    from team_capabilities.food.buddy_recipes_planner import predict_crockpot_dish
+    from team_capabilities.food.meal_value import meal_rank
+
+    work = obs.get("camp_work") or {}
+    if not work.get("available") or "cook_meal" not in (obs.get("capabilities") or ()):
+        return []
+    from common.camp_work import pending_food
+    free = stock.copy()
+    free -= pending_food(obs, tasks)
+    for item in reserved(tasks, obs):
+        free.pop(item, None)
+    options = {}
+    for recipe in work.get("meals") or ():
+        items, product = recipe.get("ingredients"), recipe.get("product")
+        if not isinstance(items, list) or len(items) != 4 or not all(isinstance(i,str) for i in items):
+            continue
+        missing = Counter(items) - free
+        n = sum(missing.values())
+        if n == 4:
+            continue
+        try:
+            dish = predict_crockpot_dish(items)
+        except ValueError:
+            continue
+        if dish["product"] != product or dish["ambiguous"] or not dish["camp_work_safe"]:
+            continue
+        rank = meal_rank(product, items, obs["buddy"], missing=n)
+        if rank is None or (product in options and options[product][0] <= rank):
+            continue
+        options[product] = (rank, dict(菜品=product, 食材=dict(Counter(items)), 还缺=dict(missing),
+                                       基础饱食=dish["hunger"], 基础回血=dish["health"]))
+    return [row for _,row in sorted(options.values(), key=lambda pair: pair[0])[:3]]
+
+
+def _wendy_facts(facts, obs, tasks, stock):
+    from common.camp_work import pending_food
+    actor = obs["buddy"]
+    farm = obs.get("farm") or {}
+    work = obs.get("camp_work") or {}
+    if obs.get("charcoal_progress"):
+        trail = obs["charcoal_progress"]
+        facts["制炭复查"] = {
+            "在包": stock.get("charcoal", 0),
+            "落地": (trail.get("ground") or [])[:8],
+            "树况（visible=false仅供回访）": [
+                {k:t[k] for k in ("guid","x","z","status","visible") if k in t}
+                for t in (trail.get("sites") or ())[:12]]}
+    held = pending_food(obs,tasks)
+    if held:
+        facts["已计划入锅（扣除已装）"] = dict(held)
+        facts["仍缺锅料"] = dict(held - Counter(stock))
+    perishable = [f for f in obs.get("foods") or () if f.get("freshness") and not f.get("container_guid")]
+    if perishable:
+        perishable.sort(key=lambda f: (f.get("freshness_ratio") if isinstance(f.get("freshness_ratio"),(int,float))
+                                       else {"spoiled":0,"stale":0.4}.get(f["freshness"],1)))
+        facts["随身易腐（先列余量低的堆）"] = [
+            {k:f[k] for k in ("prefab","count","freshness","freshness_ratio") if k in f}
+            for f in perishable[:10]]
+    if "free_slots" in actor:
+        facts["主物品栏空位"] = actor["free_slots"]
+    if "pack_free_slots" in actor:
+        facts["背包空位"] = actor["pack_free_slots"]
+    if obs.get("set_aside"):
+        facts["刚放下（暂不顺捡）"] = [{k:r.get(k) for k in ("product","x","z")}
+                                   for r in obs["set_aside"][:6]]
+    if farm.get("solo_storage"):
+        mine = set(farm.get("supplies_bins") or ())
+        facts["自己建的箱子"] = {"登记":farm.get("solo_bin_count"),
+                              "附近可见":[{k:c[k] for k in ("guid","free_slots","x","z") if k in c}
+                                       for c in obs.get("containers") or () if c.get("guid") in mine]}
+    if "inventory" in actor:
+        facts["随身过冬物资（不含箱子）"] = {k:stock.get(k,0) for k in (
+            "log","torch","heatrock","winterhat","beefalohat","earmuffshat","meatballs","bonestew")}
+    if work.get("available"):
+        from common.camp_work import loaded
+        pots = []
+        for fixture in work.get("fixtures") or ():
+            if fixture.get("prefab") != "cookpot":
+                continue
+            pot = {k:fixture[k] for k in ("building_id","phase","product","contents_known") if k in fixture}
+            if fixture.get("contents_known"):
+                pot["已装"] = dict(loaded(fixture))
+            pots.append(pot)
+        facts["当前锅况"] = pots
+
+
+def camp_facts(row):
+    """Use live recipes and stock before prompt compaction."""
+    from team_capabilities.camp.buddy_camp import materials, menu
+
+    obs = row["observation"]
+    stock = (obs.get("buddy") or {}).get("inventory") or {}
+    recipes = obs.get("recipes") or {}
+    projects = {}
+    wicker = (obs.get("buddy") or {}).get("prefab") == "wickerbottom"
+    extras = ("shovel", "farm_hoe", "wateringcan", "papyrus", "book_horticulture",
+              "book_horticulture_upgraded", "bookstation", "birdtrap", "birdcage") if wicker else ()
+    for key in ("researchlab", "cookpot", "cutstone", "firepit", "researchlab2",
+                "boards", "transistor", "rope", "heatrock", "winterhat", "beefalohat",
+                "earmuffshat", "tent", "icebox", "farm_plow_item") + extras:
+        if wicker and key == "tent":
+            continue
+        recipe = recipes.get(key) or {}
+        if recipe.get("supported") is not True:
+            continue
+        entry = {k:recipe[k] for k in ("ready", "known", "can_prototype", "technology", "buffered")
+                 if k in recipe and recipe[k] is not None}
+        if recipe.get("ingredients") or recipe.get("buffered"):
+            entry["配方"] = {i["prefab"]: i["count"] for i in recipe.get("ingredients") or ()}
+            entry["折算后还缺"] = dict(materials(recipe, recipes, stock))
+        projects[key] = entry
+    facts = {"单件配方": projects}
+    tasks = (row.get("current_task_board") or {}).get("tasks") or []
+    if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
+        budget, free = _budget(obs, tasks, stock)
+        if budget:
+            facts["建设试算"] = budget
+        if options := _meal_options(obs, tasks, free):
+            facts["备餐估算（扣除试算用料，任选其一）"] = options
+        garden = (obs.get("farm") or {}).get("nursery")
+        if garden:
+            survey = {"本次完整扫描": bool(garden.get("full"))}
+            if garden.get("full"):
+                survey.update(已移栽=garden.get("plants"), 缺肥=garden.get("barren"),
+                              成熟=garden.get("ready"), 可施肥目标=garden.get("target"),
+                              可栽位置=garden.get("site"))
+            if garden.get("visible"):
+                survey["视野内移栽（距家20，含内圈，勿相加）"] = garden["visible"]
+                survey["完整扫描范围"] = "距家12以内"
+            if garden.get("history"):
+                survey["本次载入该营地累计"] = garden["history"]
+            facts["移栽复查"] = survey
+    if (obs.get("buddy") or {}).get("prefab") == "wendy":
+        _wendy_facts(facts, obs, tasks, stock)
+    if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
+        farm = obs.get("farm") or {}
+        if "farm_plot" in (obs.get("capabilities") or ()):
+            field = {k: farm[k] for k in ("near_home","plowing","fields","plants","dry","untended",
+                                         "hoe_equipped","hazardous_weed") if k in farm}
+            field["options"] = [{k: item[k] for k in ("id","action","material") if k in item}
+                                for item in farm.get("options") or () if item.get("id")]
+            facts["田间操作"] = field
+    if (option := menu(obs, tasks)):
+        facts["眼前空锅备选"] = option
+    return facts

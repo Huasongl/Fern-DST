@@ -5,10 +5,8 @@ unlocks DST-Buddy's default duo superpowers (``buddy1 = Wendy``,
 ``buddy2 = Wickerbottom``) with strict safety guards:
 
 1. Wickerbottom Magic Books (``WICKER_BOOKS``):
-   - ``book_horticulture`` (sanity -33, up to 10 crops/transplanted plants;
-     blocked in winter).
-   - ``book_horticulture_upgraded`` (sanity -50, up to 15 plants; blocked in
-     winter, warns ``sanity_heavy``).
+   - ``book_horticulture`` and its upgrade (-33 sanity, up to 10 or 15
+     plants). Check actual growth candidates, especially in winter.
    - ``book_silviculture`` (sanity -33, grows trees/saplings; blocked in
      winter).
    - ``book_birds`` (sanity -50, summons birds; only away from camp or when
@@ -78,21 +76,21 @@ WICKER_BOOKS: dict[str, dict[str, Any]] = {
         "category": "horticulture",
         "allow_under_attack": False,
         "min_camp_distance": None,
-        "winter_blocked": True,
+        "winter_blocked": False,
         "warnings": (),
-        "description": "催熟最多10株农作物或移植植物（冬季无效）",
+        "description": "催长最多10株适用作物或移植植物，按现场生长状态核实",
     },
     "book_horticulture_upgraded": {
         "prefab": "book_horticulture_upgraded",
         "label": "实用园艺学·进阶",
-        "sanity_cost": 50,
+        "sanity_cost": 33,
         "max_targets": 15,
         "category": "horticulture",
         "allow_under_attack": False,
         "min_camp_distance": None,
-        "winter_blocked": True,
-        "warnings": ("sanity_heavy",),
-        "description": "催熟最多15株农作物或移植植物（高耗理智，冬季无效）",
+        "winter_blocked": False,
+        "warnings": (),
+        "description": "催长最多15株适用作物或移植植物，按现场生长状态核实",
     },
     "book_silviculture": {
         "prefab": "book_silviculture",
@@ -745,7 +743,10 @@ def evaluate_wicker_books(
 
     under_attack, targeting_enemies = _detect_targeting_enemies(safe_obs, character)
     growing_crops, unripe_bushes, silviculture_targets = _count_plant_targets(safe_obs, farm_plants)
-    horticulture_targets = growing_crops + unripe_bushes
+    garden = _as_dict(_as_dict(safe_obs.get("library")).get("garden"))
+    horticulture_targets = garden.get("candidates")
+    if type(horticulture_targets) is not int:
+        horticulture_targets = growing_crops + unripe_bushes
     birds_needed = _detect_birds_needed(safe_obs)
     tentacle_targets = _detect_tentacle_targets(safe_obs)
 
@@ -906,10 +907,14 @@ def evaluate_wicker_books(
                         f"距营地{camp_distance:g}格安全距离外，但附近无明确高危陷阱目标，暂不消耗50理智阅读《触手之上》。"
                     )
         elif prefab in ("book_horticulture", "book_horticulture_upgraded"):
-            if is_winter:
+            if garden.get("settling"):
+                allowed = False
+                reason_code = "growth_pending"
+                reason = "上次催长仍在生效，复查植株变化。"
+            elif is_winter and "candidates" not in garden:
                 allowed = False
                 reason_code = "winter_no_growth"
-                reason = f"冬季作物与移植植物停止生长，暂不阅读《{spec['label']}》。"
+                reason = f"缺少冬季生长状态，先复查《{spec['label']}》的目标。"
             elif horticulture_targets <= 0:
                 reason_code = "no_horticulture_targets"
                 reason = f"附近无在田生长作物或未成熟浆果丛，暂不阅读《{spec['label']}》。"
@@ -919,10 +924,10 @@ def evaluate_wicker_books(
                 max_t = int(spec["max_targets"])
                 eff_targets = min(horticulture_targets, max_t)
                 reason = (
-                    f"非冬季且检测到{horticulture_targets}株生长中作物/未成熟植物，"
+                    f"附近检测到{horticulture_targets}株候选植株，"
                     f"阅读《{spec['label']}》可催熟{eff_targets}株（耗理智{cost}，读后剩余{post_sanity:g}）。"
                 )
-                # Prefer basic horticulture for <=10 targets (saves 17 sanity),
+                # Prefer basic horticulture for <=10 targets,
                 # upgraded horticulture for >=11 targets (covers up to 15).
                 if prefab == "book_horticulture_upgraded":
                     prio = 18 if horticulture_targets >= 11 else 24

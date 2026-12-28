@@ -87,6 +87,18 @@ class SharedGarden(unittest.TestCase):
         self.assertFalse(wear_pack(o,{}))
 
     @unittest.skipIf(LuaRuntime is None,"requires Lua 5.1")
+    def test_resource_radius(self):
+        LuaRuntime(unpack_returned_tuples=True).execute("dofile('tests/regression/resource_radius.lua')")
+
+    @unittest.skipIf(LuaRuntime is None,"requires Lua 5.1")
+    def test_bee_escape(self):
+        LuaRuntime(unpack_returned_tuples=True).execute("dofile('tests/regression/bee_escape.lua')")
+
+    @unittest.skipIf(LuaRuntime is None,"requires Lua 5.1")
+    def test_escape_burning_drops(self):
+        LuaRuntime(unpack_returned_tuples=True).execute("dofile('tests/regression/fire_contact.lua')")
+
+    @unittest.skipIf(LuaRuntime is None,"requires Lua 5.1")
     def test_local_clock_and_shared_mask(self):
         lua=LuaRuntime(unpack_returned_tuples=True)
         lua.execute("""

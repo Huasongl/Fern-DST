@@ -29,17 +29,24 @@ end
 
 local function site(G,E,a,home,entities,items,batch,bag)
     local area=Space.read(G,E,home,entities)
+    local partial
     for _,name in ipairs(roots) do
         local item=items[name]
         if item then
             for _,p in ipairs(Rows.sites(area,name)) do
-                if (not batch or (bag[name] or 0)>=p.remaining) and M.reachable(G,E,a,p.x,p.z)
+                local enough=not batch or (bag[name] or 0)>=p.remaining
+                if (enough or not partial) and M.reachable(G,E,a,p.x,p.z)
                     and item.components.deployable:CanDeploy(G.Vector3(p.x,0,p.z)) then
-                    return {prefab=name,x=p.x,z=p.z,remaining=p.remaining}
+                    local point={prefab=name,x=p.x,z=p.z,remaining=p.remaining}
+                    if enough then return point end
+                    partial=point
                 end
             end
         end
     end
+    -- A single transplant is useful to the planner too. The batch scheduler
+    -- still compares the real held count to the remaining spaces.
+    return partial
 end
 
 function M.camp_sites(G,E,a,name,cx,cz,radius)
@@ -60,19 +67,58 @@ function M.valid_site(G,E,a,name,x,z)
     return Space.fit(Space.read(G,E,h),x,z,Space.kind(k))~=nil and M.reachable(G,E,a,x,z)
 end
 
+local function ledger(a,home)
+    local stock=a._jev_nursery
+    if not stock or stock.x~=home.x or stock.z~=home.z then
+        stock={x=home.x,z=home.z,pending={},history={fertilized={},picked={},received={},regrown={}}}
+        a._jev_nursery=stock
+    end
+    return stock
+end
+
+local function add(t,key,n) t[key]=(t[key] or 0)+(n or 1) end
+
+-- Only a successful native action on a transplanted camp plant counts.
+-- A pick can drop berries on the ground. Count bag gains separately.
+function M.receipt(E,a,e,operation)
+    local home=(a._jev_companion_places or {}).home
+    local k=e and crops[e.prefab]
+    local p=k and e.components and e.components.pickable
+    if not p or not p.transplanted or not home or not home.x or not home.z then return end
+    local x,z=E.position(e)
+    if dist2(x,z,home)>20^2 then return end
+    local stock=ledger(a,home)
+    local id=e.GUID
+    local result={}
+    function result.confirm()
+        if result.done or stock~=a._jev_nursery then return end
+        result.done=true
+        add(stock.history[operation],k)
+        if operation=="picked" then stock.pending[id]=k end
+    end
+    function result.received(product,n)
+        if not result.done or n<=(result.count or 0) then return end
+        add(stock.history.received,product,n-(result.count or 0))
+        result.count=n
+    end
+    return result
+end
+
 function M.scan(G,E,a,state,entities)
     local home=state.places and state.places.home
     if not home or not home.x or not home.z then return end
     local ax,az=E.position(a)
     local full=math.sqrt(dist2(ax,az,home))+12<=(E.scan_radius or 20)
-    local stock=a._jev_nursery
-    if not stock or stock.x~=home.x or stock.z~=home.z then
-        stock={x=home.x,z=home.z}
-        a._jev_nursery=stock
-    end
-    local data={full=full,plants=stock.plants,barren=stock.barren}
-    if not full then return data end
+    local stock=ledger(a,home)
+    local data={full=full,plants=stock.plants,barren=stock.barren,history=stock.history}
+    -- Separate the exact inner census from all transplants actually visible
+    -- within 20 of home. A partial scan must never erase unseen plants.
+    local visible={plants={},ready={},barren={}}
+    data.visible=visible
+    local seen={}
     local plants,barren={},{}
+    local ready,pending={},{}
+    for guid,k in pairs(stock.pending) do pending[guid]=k end
     local best,rank
     for _,e in ipairs(entities) do
         local is_hearth=e.prefab=="campfire" or e.prefab=="firepit" or e.prefab=="coldfire" or e.prefab=="coldfirepit"
@@ -81,10 +127,24 @@ function M.scan(G,E,a,state,entities)
             if k or e:HasTag("structure") or e:HasTag("fire") or e.prefab=="campfire" or e.prefab=="firepit" then
                 local x,z=E.position(e)
                 local p=k and e.components and e.components.pickable
-                if p and p.transplanted and dist2(x,z,home)<=144 then
-                    plants[k]=(plants[k] or 0)+1
+                if p and p.transplanted and not seen[e.GUID] and dist2(x,z,home)<=20^2
+                    and (ax-x)^2+(az-z)^2<=(E.scan_radius or 20)^2 then
+                    seen[e.GUID]=true
+                    local inner=dist2(x,z,home)<=144
+                    local mature=not p:IsBarren() and p:CanBePicked()
+                    add(visible.plants,k)
+                    if mature then add(visible.ready,k) end
+                    if inner then
+                        add(plants,k)
+                        if mature then add(ready,k) end
+                    end
+                    if stock.pending[e.GUID]==k then
+                        if mature then add(stock.history.regrown,k);pending[e.GUID]=nil
+                        else pending[e.GUID]=k end
+                    end
                     if k~="sapling" and p:IsBarren() then
-                        barren[k]=(barren[k] or 0)+1
+                        add(visible.barren,k)
+                        if inner then add(barren,k) end
                         local cost=E.distance(a,e)+(k=="grass" and 20 or 0)
                         if (not rank or cost<rank) and M.reachable(G,E,a,x,z) then
                             best={guid=e.GUID,prefab=e.prefab,x=x,z=z}
@@ -95,7 +155,11 @@ function M.scan(G,E,a,state,entities)
             end
         end
     end
+    stock.pending=pending
+    visible.target=best
+    if not full then return data end
     stock.plants,stock.barren=plants,barren
+    data.ready=ready
     data.plants,data.barren,data.target=plants,barren,best
     if G.TheWorld.state.isnight then
         data.lit_bins={}

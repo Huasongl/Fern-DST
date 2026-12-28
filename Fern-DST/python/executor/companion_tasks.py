@@ -6,10 +6,10 @@ import re
 import time
 import uuid
 
-from common.camp_work import (fixture as camp_fixture, loaded as camp_loaded,
+from common.camp_work import (harvest_error, fixture as camp_fixture, loaded as camp_loaded,
                               target_error as camp_error, validate_target as validate_camp_target)
 from common.coordinates import validate_point
-from common.game_rules import MUSHROOM_PRODUCTS, RAW_CAPS, ROAST_ONLY_MEATS
+from common.game_rules import MUSHROOM_PRODUCTS, OPTIONAL_ROAST_MEATS, RAW_CAPS, ROAST_ONLY_MEATS
 from common.gather_chain import ground_pack
 from common.task_timing import number, seconds_to
 from common.places import PLACE_TARGETS, target_progress as building_progress
@@ -681,8 +681,9 @@ def validate_target(target, *, supported=CAPABILITIES):
         if "refuel" not in supported:
             raise ValueError("Unsupported companion capability: refuel")
         return validate_refuel(target)
-    if kind in {"cook_meal", "ignite_tree"}:
-        if kind not in supported:
+    if kind in {"cook_meal", "harvest_meal", "ignite_tree"}:
+        capability = "cook_meal" if kind == "harvest_meal" else kind
+        if capability not in supported:
             raise ValueError("Unsupported companion capability: " + kind)
         return {"type": kind, **validate_camp_target(target)}
     required = {"inventory": "craft" if "recipe_id" in target else "collect", "structure": "place", "equip": "equip",
@@ -970,7 +971,7 @@ def evaluate_target(target, state):
     kind = target["type"]
     if kind in COUNTED_TARGETS:
         return 0, target["count"], True, ""  # Only per-task confirmed receipts count.
-    if kind in {"cook_meal", "ignite_tree"}:
+    if kind in {"cook_meal", "harvest_meal", "ignite_tree"}:
         err = camp_error(target, state)
         return 0, 1, not bool(err), err
     if kind == "attack":
@@ -1137,7 +1138,7 @@ class CompanionTasks:
         if kind == "visit_building" and record.get("arrival_receipt"):
             task.update(progress={"current": 1, "required": 1}, status="done", blocked_reason="")
             return
-        if kind in {"cook_meal", "ignite_tree"}:
+        if kind in {"cook_meal", "harvest_meal", "ignite_tree"}:
             camp_execution.progress(task, record, state)
             return
         if kind == "attack":
@@ -1262,10 +1263,8 @@ class CompanionTasks:
             return
         if "transfer_key" not in record:
             record["transfer_key"] = uuid.uuid4().hex
-        key = record["transfer_key"]
         for receipt in state["_companion"].get("transfer_receipts", []):
-            if receipt.get("task_key") == key and type(receipt.get("count")) is int:
-                record["camp_count"] = max(record.get("camp_count", 0), receipt["count"])
+            CompanionTasks._count_receipt(record, receipt)
         current, required = record.get("camp_count", 0), task["target"]["count"]
         task.update(progress={"current": current, "required": required},
                     status="done" if current >= required else "in_progress" if current else "ready", blocked_reason="")
@@ -1406,7 +1405,7 @@ class CompanionTasks:
     def on_result(self, task_id, action, observed):
         record = self.goals.records.get(task_id)
         log_guid = record.pop("log_attempt", None) if record else None
-        if action.get("reason") == "enemy_targeting":
+        if action.get("reason") in ("enemy_targeting", "fire_damage"):
             self.search.release_area()
             self.search.break_supply_run()
             if self.search.inflight:
@@ -1415,6 +1414,16 @@ class CompanionTasks:
                 self.goals.pause_accounting()
             return True
         data = action.get("data") or {}
+        task = next((t for t in (self.plan or {}).get("tasks", []) if t["id"] == task_id), None)
+        if (task and task["target"]["type"] == "refuel" and action.get("status") == "completed"
+                and action.get("reason") == "fuel_added"):
+            # A replacement plan may keep the blocked meal ID and add a new
+            # refuel prerequisite. Let Lua recheck the fire after that receipt.
+            for meal in self.plan["tasks"]:
+                prior = self.goals.records.get(meal["id"], {})
+                if (meal["target"]["type"] == "eat" and task_id in meal.get("depends_on", ())
+                        and prior.get("blocked") == prior.get("companion_deferred") == "action_failed:need_lit_fire"):
+                    self.clear_task_deferrals(meal["id"])
         origin = record.pop("gather_origin", None) if record else None
         if log_guid and action.get("status") == "completed":
             record.pop("missing_logs", None)
@@ -1432,7 +1441,6 @@ class CompanionTasks:
                 self.search.stalls["@gather"] = (self.clock()+45,origin,0,count)
         elif origin and action.get("status") == "completed":
             self.search.stalls.pop("@gather",None)
-        task = next((t for t in (self.plan or {}).get("tasks", []) if t["id"] == task_id), None)
         if (record and record.pop("pack_craft_pending",False) and task
                 and task["target"].get("recipe_id") == "backpack"
                 and action.get("status") == "failed" and action.get("reason") == "action_timeout"
@@ -1461,7 +1469,7 @@ class CompanionTasks:
                 elif task and task["target"]["type"] == "hunger_ratio":
                     record["hunger_eaten"] = max(record.get("hunger_eaten", 0), data["count"])
                 else:
-                    record["camp_count"] = max(record.get("camp_count", 0), data["count"])
+                    self._count_receipt(record, data)
             elif task and task["target"]["type"] == "health_ratio":
                 if tkey.startswith(f"{base_key}_h_"):
                     prefab = tkey[len(f"{base_key}_h_"):]
@@ -1482,7 +1490,7 @@ class CompanionTasks:
                 and data.get("building_id") == task["target"]["building_id"]):
             record.update(done=True, arrival_receipt=dict(data))
             return True
-        if record and task and task["target"]["type"] in {"cook_meal", "ignite_tree"} and action["status"] == "completed":
+        if record and task and task["target"]["type"] in {"cook_meal", "harvest_meal", "ignite_tree"} and action["status"] == "completed":
             op = action.get("op") or ""
             synthetic = {"kind": op, **data}
             camp_execution.on_completed(task["target"], record, synthetic, action.get("reason", ""), actor_state(observed))
@@ -1542,7 +1550,23 @@ class CompanionTasks:
         # A completed milestone can be repeated in a verification patch as history.
         # Same ID/target keeps its receipt; new IDs or changed targets create fresh work.
         self.goals.adopt(result)
+        self.refresh_log_orders(clean)
         return result
+
+    def refresh_log_orders(self, submitted):
+        # A vanished ground stack restricts the immediate retry to nearby
+        # pickups. Once that retry is exhausted, a newly submitted general
+        # wood order may use ordinary work targets again, even with the same ID.
+        for task in submitted["tasks"]:
+            target = task["target"]
+            if (target.get("type") != "inventory" or target.get("prefab") != "log"
+                    or "pickup_guid" in target or target.get("recipe_id")):
+                continue
+            record = self.goals.records.get(task["id"], {})
+            if (record.get("missing_logs") and record.get("companion_deferred") == "recovery_item_unavailable"
+                    and record.get("blocked") in ("", "recovery_item_unavailable")):
+                record.pop("missing_logs")
+                self.clear_task_deferrals(task["id"])
 
     @staticmethod
     def _auto_intermediate_craft(recipe_id, observed, *, depth=0, seen=None):
@@ -1570,6 +1594,19 @@ class CompanionTasks:
                     if nested is not None:
                         return nested
         return None
+
+    @staticmethod
+    def _count_receipt(record, receipt):
+        if receipt.get("task_key") != record["transfer_key"] or type(receipt.get("count")) is not int:
+            return
+        if record.get("single_roasts"):
+            # Results and snapshots can both deliver the same receipt. Rotate
+            # its key only after one confirmed serving, never on a retry.
+            if receipt["count"] == 1:
+                record["camp_count"] = record.get("camp_count", 0) + 1
+                record["transfer_key"] = uuid.uuid4().hex
+        else:
+            record["camp_count"] = max(record.get("camp_count", 0), receipt["count"])
 
     @staticmethod
     def _roast_for_vitals(task, record, observed, prefab):
@@ -1818,6 +1855,18 @@ class CompanionTasks:
             if target["type"] != "inventory":
                 continue
             product = target["prefab"]
+            # The actor may have gathered missing materials on another task.
+            # Only lift our own stale recipe deferral, never an action failure,
+            # exhausted search, timed constraint or a dependency on another job.
+            rid = target.get("recipe_id")
+            if (rid and reason and reason == record["blocked"] and "craft" in capabilities(observed)
+                    and reason in ("ingredients_missing","technology_or_unlock_required",
+                                   "recipe_not_ready","query_supported_recipe:"+rid)):
+                recipe = (observed.get("recipes") or {}).get(rid) or {}
+                if (recipe.get("ready") is True and recipe.get("supported") is True
+                        and recipe.get("product")==product and not recipe.get("placement")):
+                    self.clear_task_deferrals(task["id"])
+                    resumed = True
             sp = target.get("source_prefabs")
             has_local = any(_nearby_matches(row, target) for row in observed.get("nearby", []))
             has_work = any(row["work"] in tools and _work_matches(row, target) for row in observed.get("work_targets", []))
@@ -1857,7 +1906,7 @@ class CompanionTasks:
                         "move_to": "move", "return_owner": "follow", "set_home": "home", "return_home": "home",
                         "stay_home": "home", "hunger_ratio": "hunger", "health_ratio": "heal", "thermal_comfort": "thermal",
                         "refuel": "refuel", "attack": "combat", "defend_owner": "combat", "explore": "search",
-                        **{t: "storage" for t in STORAGE_TARGETS}}.get(kind, kind)
+                        "harvest_meal": "cook_meal", **{t: "storage" for t in STORAGE_TARGETS}}.get(kind, kind)
             if required not in capabilities(observed):
                 return task, "unsupported", {"reason": "capability_unavailable:" + required}
             if kind == "visit_building":
@@ -1905,7 +1954,7 @@ class CompanionTasks:
                     return task, "needs_replan", {"reason": "food_not_carried_or_inedible"}
                 record = self.goals.records[task["id"]]
                 record.setdefault("transfer_key", uuid.uuid4().hex)
-                if chosen["prefab"] in ROAST_ONLY_MEATS:
+                if chosen["prefab"] in ROAST_ONLY_MEATS or (chosen["prefab"] in OPTIONAL_ROAST_MEATS and not observed.get("is_self")):
                     return self._roast_for_vitals(task, record, observed, chosen["prefab"])
                 return task, "eat", {"prefab": chosen["prefab"], "total_count": record.get("hunger_eaten", 0) + 1,
                                      "task_key": record["transfer_key"]}
@@ -2025,7 +2074,7 @@ class CompanionTasks:
                 total = target["count"] if "count" in target else record.get("fuel_added", 0) + 1
                 return task, "refuel", {"building_id": target["building_id"], "fuel_prefab": target["fuel_prefab"],
                                         "total_count": total, "task_key": record["transfer_key"]}
-            if kind == "cook_meal":
+            if kind in {"cook_meal", "harvest_meal"}:
                 state = actor_state(observed)
                 err = camp_error(target, state)
                 if err:
@@ -2037,6 +2086,11 @@ class CompanionTasks:
                     navigation.append((task, "visit_building", {"building_id": target["building_id"]}))
                     continue
                 row = camp_fixture(state, target["building_id"]) or {}
+                if kind == "harvest_meal":
+                    error = harvest_error(row, target["product"])
+                    if error:
+                        return task, "needs_replan", {"reason": error}
+                    return task, "harvest_meal", {"building_id": target["building_id"], "product": target["product"]}
                 if task.get("meal_started"):
                     if row.get("phase") == "ready":
                         return task, "harvest_meal", {"building_id": target["building_id"], "product": target["product"]}
@@ -2123,7 +2177,24 @@ class CompanionTasks:
                         continue
                     return task, "needs_replan", {"reason": "chest_unavailable"}
             if kind in COUNTED_TARGETS:
-                if kind == "eat" and not any(row.get("prefab") == target["prefab"] for row in observed.get("foods", [])):
+                roast_nut = kind == "eat" and target["prefab"] == "acorn"
+                # A cooked serving is the goal. Only the native roast action may consume a raw cap.
+                roast_cap = (kind == "eat" and target["prefab"] in ("green_cap_cooked", "blue_cap_cooked")
+                             and not any(f.get("prefab") == target["prefab"] and f.get("freshness", "fresh") == "fresh"
+                                         for f in observed.get("foods") or ()))
+                if roast_cap:
+                    actor = observed["buddy"]
+                    raw_cap = target["prefab"].removesuffix("_cooked")
+                    caps = (observed.get("library") or {}).get("fresh_caps") or {}
+                    if (actor.get("prefab") != "wickerbottom" or observed.get("is_self")
+                            or not caps.get(raw_cap) or not (actor.get("inventory") or {}).get(raw_cap)
+                            or (actor.get("health") or 0) <= 30):
+                        return task, "needs_replan", {"reason": "fresh_cap_or_health_required"}
+                elif roast_nut:
+                    if (observed.get("can_roast_acorn") is not True or observed.get("is_self")
+                            or not (observed["buddy"].get("inventory") or {}).get("acorn")):
+                        return task, "needs_replan", {"reason": "food_not_carried_or_inedible:acorn"}
+                elif kind == "eat" and not any(row.get("prefab") == target["prefab"] for row in observed.get("foods", [])):
                     return task, "needs_replan", {"reason": "food_not_carried_or_inedible:" + target["prefab"]}
                 if kind == "heal" and not any(row.get("prefab") == target["prefab"] for row in observed.get("healers", [])):
                     return task, "needs_replan", {"reason": "healer_not_carried:" + target["prefab"]}
@@ -2153,12 +2224,26 @@ class CompanionTasks:
                                     "products": [], "timeout_seconds": 8}))
                                 continue
                         return task, "needs_replan", {"reason": "target_buddy_out_of_range"}
-                roast = kind=="eat" and target["prefab"] in ROAST_ONLY_MEATS
+                roast = roast_nut or roast_cap or (kind=="eat" and target["prefab"] in ROAST_ONLY_MEATS)
                 # Lua validates the cooker again at execution and fails closed if it is gone.
-                if roast and (observed.get("is_self") or target["count"]!=1):
+                if roast and observed.get("is_self"):
                     return task,"needs_replan",{"reason":"need_lit_fire"}
                 record = self.goals.records[task["id"]]
-                return task, kind, {"prefab": target["prefab"], "total_count": target["count"],
+                # Without a nearby cooker keep the native cumulative receipt for
+                # a batch. Never change counting modes midway through that meal.
+                if kind=="eat" and target["prefab"] in OPTIONAL_ROAST_MEATS and not observed.get("is_self"):
+                    roast = target["count"]==1 or record.get("single_roasts") or (
+                        not record.get("camp_count") and any(
+                            f.get("lit") and f.get("prefab") in ("campfire","firepit")
+                            and not f.get("is_cold") and number(f.get("distance")) and 0<=f["distance"]<=3
+                            for f in (observed.get("refueling") or {}).get("targets") or ()))
+                # The board may release a dependency after its progress pass
+                # in the same observation. There is no receipt key yet then.
+                record.setdefault("transfer_key", uuid.uuid4().hex)
+                if roast and target["count"]>1:
+                    record["single_roasts"] = True
+                return task, kind, {"prefab": raw_cap if roast_cap else target["prefab"],
+                                   "total_count": 1 if roast else target["count"],
                                    "task_key": record["transfer_key"],
                                    **({"container_guid": target["container_guid"]} if kind in STORAGE_TARGETS else {}),
                                    **({"roast_nearby": True} if roast or (kind=="eat" and task["id"].startswith("0_snack_")

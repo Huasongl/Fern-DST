@@ -29,6 +29,23 @@ class TrailStaples(unittest.TestCase):
         self.assertIsNone(trail_staples(self.o,self.tasks,"other"))
         self.assertIsNone(trail_staples(self.o,self.tasks,"mine",{1,2}))
 
+    def test_first_quarry_trip_adds_close_supplies_without_replacing_ore(self):
+        self.b.update(prefab="wathgrithr",inventory={"twigs":1,"cutgrass":1})
+        self.o["world"]["day"]=1
+        self.o["nearby"]=[node(1,"twigs",6),node(2,"log",5),node(3,"flint",4),node(4,"cutgrass",8)]
+        args=trail_staples(self.o,self.tasks,"mine")
+        self.assertEqual(args["target_guid"],1)
+        self.assertEqual(set(args["follow_guids"]),{2,3})
+        self.assertTrue(valid_batch(self.o["nearby"],args))
+        self.o["work_targets"]=[dict(products=["rocks"])]
+        self.assertIsNone(trail_staples(self.o,self.tasks,"mine"))
+        self.o["work_targets"]=[]
+        self.b["inventory"].update(twigs=6,cutgrass=5,log=2,flint=4)
+        self.assertIsNone(trail_staples(self.o,self.tasks,"mine"))
+        self.b["inventory"].clear()
+        self.o["world"]["day"]=2
+        self.assertIsNone(trail_staples(self.o,self.tasks,"mine"))
+
     def test_yield_to_objective_and_deadline(self):
         self.o["work_targets"] = [dict(products=["rocks"])]
         self.assertIsNone(trail_staples(self.o,self.tasks,"mine"))

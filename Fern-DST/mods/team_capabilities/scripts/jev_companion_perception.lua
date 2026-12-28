@@ -30,6 +30,7 @@ function M.frog_rain(G)
         and (s.moistureceil or 0)>t.FROG_RAIN_MOISTURE
 end
 function M.new(G,E)
+    local resource_radius=E.resource_radius or math.min(20,E.scan_radius or 20)
     -- Tile ids can be remapped by the world. Only label already sampled tiles.
     local tile_ids={}
     local tiles=G.WORLD_TILES or G.GROUND or {}
@@ -37,6 +38,21 @@ function M.new(G,E)
         if type(tiles[key])=="number" then tile_ids[key]=tiles[key] end
     end
     local P={}
+    -- Bishops can acquire at 12. Break contact before resuming a gathering leg.
+    function P.bishop_radius(prefab)
+        if prefab=="bishop" or prefab=="bishop_nightmare" then return 18 end
+    end
+    -- Red bees have the killer tag, not necessarily hostile/monster. Allow
+    -- two units for steering before a ten-unit retreat, even between scans.
+    function P.bee_radius(a,e)
+        local c=e.components or {}
+        if e.prefab~="killerbee" or not c.combat or (c.health and c.health:IsDead()) then return end
+        local leader=c.follower and c.follower.leader
+        if leader and leader:HasTag("player") then return end
+        local skills=a.components.skilltreeupdater
+        if c.combat.target~=a and skills and skills:IsActivated("wormwood_bugs") then return end
+        return 12
+    end
     local function supported()
         return G.TheWorld and G.TheWorld.Pathfinder and G.TheWorld.Pathfinder.IsClear~=nil
     end
@@ -63,7 +79,7 @@ function M.new(G,E)
         local result={}
         for _,e in ipairs(entities) do
             if e:IsValid() and e~=a then
-                local c=e.components or {};local kind
+                local c=e.components or {};local kind,radius
                 if e:HasTag("fire") or c.burnable and c.burnable:IsBurning() then
                     -- A fueled stone pit is an anchor, not a spreading wildfire.
                     -- Leave other fires and the separate temperature checks intact.
@@ -71,16 +87,23 @@ function M.new(G,E)
                             and not c.fueled:IsEmpty() and c.burnable and c.burnable:IsBurning()) then
                         kind="fire"
                     end
+                elseif e.prefab=="killerbee" then
+                    radius=P.bee_radius(a,e)
+                    if radius then kind="hostile" end
+                elseif e.prefab=="wasphive" then
+                    if not e:HasTag("burnt") and not (c.health and c.health:IsDead()) then
+                        kind,radius="hostile",12
+                    end
                 elseif e.prefab=="frog" then
                     if not (c.health and c.health:IsDead()) and (alert or c.combat and c.combat.target==a) then
                         kind="hostile"
                     end
                 elseif e.prefab=="tallbirdnest" then
                     if not (E.clear_bird_nest and E.clear_bird_nest(a,e)) then kind="hostile" end
-                elseif not (c.health and c.health:IsDead()) and not e:HasTag("player") and not (E.passive_shadow and E.passive_shadow(a,e)) and (e:HasTag("hostile") or e:HasTag("monster") or c.combat and c.combat.target==a) then kind="hostile" end
+                elseif not (c.health and c.health:IsDead()) and not e:HasTag("player") and not (E.passive_shadow and E.passive_shadow(a,e)) and (e:HasTag("hostile") or e:HasTag("monster") or P.bishop_radius(e.prefab) or c.combat and c.combat.target==a) then kind="hostile" end
                 if kind then
                     local x,z=E.position(e)
-                    result[#result+1]={guid=e.GUID,prefab=e.prefab,kind=kind,x=x,z=z,radius=kind=="fire" and 4 or 8}
+                    result[#result+1]={guid=e.GUID,prefab=e.prefab,kind=kind,x=x,z=z,radius=radius or (kind=="fire" and 4) or P.bishop_radius(e.prefab) or 8}
                     if #result>=24 then break end
                 end
             end
@@ -123,7 +146,7 @@ function M.new(G,E)
             if p then
                 local x,z=E.position(e)
                 local d=(x-px)^2+(z-pz)^2
-                if d<=math.min(15,E.scan_radius or 20)^2 then
+                if d<=resource_radius^2 then
                     local status,left="unknown",nil
                     local w=e.components.witherable
                     if e:HasTag("burnt") or (e.components.burnable and e.components.burnable:IsBurning()) then
@@ -150,7 +173,7 @@ function M.new(G,E)
         local complete=#rows<=24
         while #rows>24 do rows[#rows]=nil end
         for _,r in ipairs(rows) do r.d=nil end
-        return rows,complete and math.min(15,E.scan_radius or 20) or nil
+        return rows,complete and resource_radius or nil
     end
 
     -- Host's native explored mask includes shared reveals when available.
@@ -269,13 +292,77 @@ function M.new(G,E)
             end
         end
         local growth,complete_radius=plants(entities,px,pz)
-        return {cell_size=CELL,tile_ids=tile_ids,radius=20,resource_radius=15,observed_at=now,cells=cache.cells,points=points,
+        return {cell_size=CELL,tile_ids=tile_ids,radius=20,resource_radius=resource_radius,observed_at=now,cells=cache.cells,points=points,
             growth=growth,growth_radius=complete_radius,map_edge=cache.map_edge,
             hazards=dangers,nearby_frogs=frogs,walkable_points=walkable,pois=pois}
+    end
+    -- A swarm can close every strictly outward heading. Only relax the
+    -- exclusion circles of bees already surrounding us. Keep all other
+    -- segment checks, including new bees, nests, fire, land and pathfinding.
+    local function bee_gap(a,x,z,dangers,escape)
+        local bees,hard={},{}
+        for _,h in ipairs(dangers) do
+            if h.prefab=="killerbee" and h.kind~="fire" and (x-h.x)^2+(z-h.z)^2<h.radius^2 then
+                bees[#bees+1]=h
+            else
+                hard[#hard+1]=h
+            end
+        end
+        if #bees==0 then return end
+        local best,score
+        for i=0,15 do
+            local dx,dz=math.cos(i*math.pi/8),math.sin(i*math.pi/8)
+            for _,length in ipairs({16,8,4}) do
+                local px,pz=x+dx*length,z+dz*length
+                local gap,exit,near=math.huge,math.huge,0
+                for _,h in ipairs(bees) do
+                    local rx,rz=h.x-x,h.z-z
+                    local t=math.min(length,math.max(0,rx*dx+rz*dz))
+                    local d=math.sqrt((rx-t*dx)^2+(rz-t*dz)^2)
+                    -- Never steer straight through a bee. When already in
+                    -- contact require a tangent or an outward step.
+                    if t>1e-6 and d<1.5 then gap=-1;break end
+                    gap=math.min(gap,d)
+                    near=near+math.max(0,4-d)
+                    exit=math.min(exit,math.sqrt((px-h.x)^2+(pz-h.z)^2))
+                end
+                if gap>=0 and exit>1.5 and segment(a,px,pz,hard,true) then
+                    local rank=4*gap-near+math.min(exit,14)+length*.1
+                    if escape and escape.gap_heading==i then rank=rank+.75 end
+                    if not score or rank>score then
+                        score=rank
+                        best={x=px,z=pz,id="bee_gap:"..i..":"..length,heading=i}
+                    end
+                end
+            end
+        end
+        if best and escape then escape.gap_heading=best.heading end
+        return best
     end
     function P.escape_point(a,threats,entities,escape)
         local data=P.observe(a,entities)
         if not data then return end
+        -- A character between burning vegetation and a working campfire
+        -- may have no grid direction that increases both distances. During
+        -- actual fire contact, allow a side exit around the cooker's centre.
+        if escape and escape.fire and a.components.health and a.components.health.takingfiredamage then
+            local ax,az=E.position(a)
+            for _,h in ipairs(data.hazards) do
+                if h.kind=="fire" and h.prefab=="campfire" then
+                    local dist=math.sqrt((ax-h.x)^2+(az-h.z)^2)
+                    if dist<h.radius then
+                        for _,e in ipairs(entities) do
+                            local c=e.GUID==h.guid and e.components
+                            if c and c.fueled and c.fueled.IsEmpty and not c.fueled:IsEmpty()
+                                and c.burnable and c.burnable:IsBurning() then
+                                h.radius=math.min(.6,dist*.8)
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
         local included={}
         for _,h in ipairs(data.hazards) do included[h.guid]=true end
         for _,h in ipairs(threats) do
@@ -290,11 +377,22 @@ function M.new(G,E)
         local start=clearance(x,z)
         local best,score=nil,start
         local goal=escape and escape.goal
-        local detour,value,side
+        local clearance_goal=12
+        local detour,value,side,bee_flank
         local dx,dz,length
         if goal then
             for _,h in ipairs(threats) do
-                if h.prefab~="knight" and h.prefab~="rook" and h.prefab~="bishop" then goal=nil;break end
+                local radius=P.bishop_radius(h.prefab)
+                if radius then
+                    -- Retreat first. A ranged pursuer may keep its target past
+                    -- the initial aggro distance, even while moving away.
+                    if h.targeting_buddy or (x-h.x)^2+(z-h.z)^2<radius^2 then goal=nil;break end
+                    clearance_goal=radius+4
+                elseif h.prefab=="killerbee" then
+                    if h.targeting_buddy then goal=nil;break end
+                    bee_flank=true
+                    clearance_goal=math.max(clearance_goal,14)
+                elseif h.prefab~="knight" and h.prefab~="rook" then goal=nil;break end
             end
         end
         if goal then
@@ -305,20 +403,47 @@ function M.new(G,E)
             local distance=clearance(point.x,point.z)
             if distance>start and segment(a,point.x,point.z,data.hazards,true) then
                 if distance>score then best,score=point,distance end
-                -- Clear the eight-unit threat zone with a margin before preferring progress.
-                if goal and length>ARRIVAL_RADIUS and distance>=12^2 then
+                if goal and length>ARRIVAL_RADIUS and distance>=clearance_goal^2 then
                     local px,pz=point.x-x,point.z-z
                     local cross=dx*pz-dz*px
                     local turn=cross>0 and 1 or (cross<0 and -1 or 0)
                     local progress=length-math.sqrt((dx-px)^2+(dz-pz)^2)
                     local rank=progress+.25*math.min(20,math.sqrt(distance))
                     if escape.side and turn==-escape.side then rank=rank-4 end
-                    if not value or rank>value then detour,value,side=point,rank,turn end
+                    -- Reward lateral clearance over a short backward step.
+                    -- With no real flank available, use the full retreat.
+                    local lateral=math.abs(cross)/length
+                    if bee_flank then rank=rank+.25*math.min(12,lateral) end
+                    if (not bee_flank or lateral>=4) and (not value or rank>value) then
+                        detour,value,side=point,rank,turn
+                    end
                 end
             end
         end
         if detour and side~=0 then escape.side=side end
-        return detour or best
+        if detour or best then return detour or best end
+        -- At shore the grid can miss a narrow strip of walkable ground.
+        -- Try off-grid bearings only for a pursuing treeguard. Reuse *all*
+        -- terrain, path and segment clearance tests, including other threats.
+        for _,h in ipairs(threats) do
+            if (h.prefab=="leif" or h.prefab=="leif_sparse") and h.targeting_buddy then
+                for i=0,31 do
+                    local angle=i*math.pi/16
+                    for _,step in ipairs({12,8,5,3.25}) do
+                        local px,pz=x+step*math.cos(angle),z+step*math.sin(angle)
+                        local d=clearance(px,pz)
+                        if d>score and segment(a,px,pz,data.hazards,true) then
+                            best,score={x=px,z=pz,id="shore:"..i..":"..step},d
+                        end
+                    end
+                end
+                if best then return best end
+                break
+            end
+        end
+        for _,h in ipairs(threats) do
+            if h.prefab=="killerbee" then return bee_gap(a,x,z,data.hazards,escape) end
+        end
     end
     function P.arrived(a,x,z)
         local ax,az=E.position(a)

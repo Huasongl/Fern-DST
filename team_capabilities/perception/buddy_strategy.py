@@ -8,7 +8,6 @@ from team_capabilities.perception.safety import immediate_risk
 
 SLOTS = ('buddy1','buddy2','buddy3','buddy4')
 JOBS = ('mine','log','cutgrass','twigs','hunt','fish','silk','camp','charcoal','scout','deliver','local')
-ROLES = dict(zip(SLOTS, ('silk','camp','mine','hunt')))
 TOOLS = ('pickaxe','goldenpickaxe','axe','torch','fishingrod','spear_wathgrithr','wathgrithrhat','hambat')
 RAW = ('log','rocks','goldnugget','twigs','cutgrass','flint','silk','charcoal','pigskin','monstermeat','ice')
 # Conservative food equivalents for a planning estimate only. Do not count
@@ -22,6 +21,27 @@ TYPES = dict(rock2='goldnugget',rock1='rocks',rock_flintless='rocks',evergreen='
              pond='pond',frog='frog',tallbird='tallbird',tallbirdnest='tallbirdnest',spider='spider')
 ANCHORS = {'researchlab','researchlab2','tent','treasurechest','cookpot','firepit','icebox','meatrack'}
 BUDGET = 6200
+
+
+def project_needs(places, stock, reserve, has_rod, rows):
+    """One shared bill. Spend carried intermediate parts only once across pending projects."""
+    from team_capabilities.camp.buddy_camp import materials
+    from team_capabilities.camp.buddy_production_shift import OPENING, PARTS
+    targets = ["researchlab","cookpot","firepit","researchlab2","tent"]
+    if "researchlab2" in places:
+        targets.remove("researchlab")
+    buffered = {p for r in rows.values() for p,rec in (r["observation"].get("recipes") or {}).items()
+                if isinstance(rec,dict) and rec.get("buffered") and not (r["observation"].get("buddy") or {}).get("dead")}
+    costs = dict(OPENING, tent={"silk":6,"twigs":4,"rope":3})
+    pending = [p for p in targets if p not in places and p not in buffered]
+    parts = {p:dict(supported=True,ingredients=[dict(prefab=k,count=n) for k,n in c.items()])
+             for p,c in dict(PARTS,rope={"cutgrass":3}).items()}
+    items = [dict(prefab=k,count=n) for p in pending for k,n in costs[p].items()]
+    items.append(dict(prefab="goldnugget",count=reserve))
+    if not has_rod:
+        items.append(dict(prefab="silk",count=2))
+    gap = materials(dict(ingredients=items),parts,stock)
+    return {p:gap[p] for p in ("goldnugget","log","charcoal","rocks","silk","twigs","cutgrass")}
 
 
 def position(p):
@@ -227,12 +247,10 @@ class Survey:
             if self.previous_stock is not None:
                 self.balance={k:stock[k]-self.previous_stock[k] for k in (*RAW,*MEALS) if stock[k]!=self.previous_stock[k]}
             self.previous_day,self.previous_stock=day,stock.copy()
-        kit=actors.get('buddy4',{}).get('tools',[])
-        reserve=2*sum(k not in kit for k in ('spear_wathgrithr','wathgrithrhat'))
-        needs={'goldnugget':max(0,20-stock['goldnugget']),'log':max(0,40-stock['log']),
-               'charcoal':0 if 'cookpot' in places else max(0,6-stock['charcoal']),
-               'rocks':0 if 'cookpot' in places else max(0,9-stock['rocks']-3*stock['cutstone']),
-               'silk':max(0,(0 if stock['fishingrod'] else 2)+(0 if 'tent' in places else 6)-stock['silk'])}
+        reserve=2*sum(k not in actor.get('tools',()) for actor in actors.values()
+                      if actor.get('role')=='wathgrithr' for k in ('spear_wathgrithr','wathgrithrhat'))
+        from team_capabilities.camp.squad_garden import nursery_progress
+        needs=project_needs(places,stock,reserve,any('fishingrod' in a.get('tools',()) for a in actors.values()),rows)
         # Attribute short-lived sightings without sending the full map or precise enemy positions.
         reports=next(((r.get('household') or {}).get('hunt_marks') for r in rows.values()
                       if (r.get('household') or {}).get('hunt_marks')), ())
@@ -249,7 +267,7 @@ class Survey:
                                       and not zones.get(z,{}).get('goldnugget')][:6],
                     sightings=sightings,day_notes=list(self.day_notes.values())[-8:],
                     possible_nest_areas=['%d,%d'%z for z in sorted(self.bird_areas,key=self.bird_areas.get,reverse=True)[:4]],
-                    buildings=sorted(places),needs=needs,guard_gold=reserve,net_carried_last_day=self.balance,
+                    buildings=sorted(places),nursery=nursery_progress(rows),needs=needs,guard_gold=reserve,net_carried_last_day=self.balance,
                     carried={k:stock[k] for k in (*RAW,*MEALS,*PLANTS) if stock[k]},visited=len(self.visits))
 
 
@@ -258,7 +276,9 @@ def event_key(s):
               a.get('food_days',1)<.5) for k,a in sorted(s['actors'].items())),
             tuple(sorted({p for z in s['areas'] if not z['risk'] for p in z['items']
                           if p in ('goldnugget','pond','spiderden','tallbird')})),
-            'cookpot' in s['buildings'],s['guard_gold']==0)
+            tuple(s['buildings']),s['guard_gold']==0,
+            tuple(k for k,v in sorted(s.get('needs',{}).items()) if v>0),
+            any('fishingrod' in a.get('tools',()) for a in s['actors'].values()))
 
 
 def payload(state, previous):
@@ -291,5 +311,8 @@ def normalize(raw, state):
         if not isinstance(choice,dict) or choice.get('job') not in JOBS:raise ValueError('mission')
         area=choice.get('area')
         if area not in {a['id'] for a in state['areas'] if not a['risk']}:area=None
-        out[slot]=dict(job=choice['job'],area=area)
+        if choice['job']=='fish' and 'fishingrod' not in state['actors'][slot].get('tools',()):
+            out[slot]=dict(job='local',area=None)
+        else:
+            out[slot]=dict(job=choice['job'],area=area)
     return out

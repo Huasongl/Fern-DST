@@ -2,11 +2,33 @@
 from team_capabilities.camp.buddy_foundation import _distance, _point, site_threat
 from team_capabilities.camp.buddy_stockpile import supplies_chest
 from team_capabilities.camp.buddy_warehouse import _stock
-from team_capabilities.camp.solo_nursery import ROOTS, _counts, _failed, _sufficient, safe_pick
+from team_capabilities.camp.solo_nursery import FERT, ROOTS, _counts, _failed, _groups, _sufficient, safe_pick
+from team_capabilities.food.buddy_transplant_planner import SQUAD_TRANSPLANT_TARGETS
 from team_capabilities.survival.buddy_evening import light
 
 
-def propose(row,slot,denied,claimed,planting):
+def nursery_progress(rows):
+    """Count each living carrier once and use one complete local census for the shared garden."""
+    result = {"carried": {}}
+    newest = -1
+    for slot, row in rows.items():
+        obs = row.get("observation") or {}
+        buddy = obs.get("buddy") or {}
+        if buddy.get("dead"):
+            continue
+        held = +_groups(_counts(buddy.get("inventory")))
+        if held:
+            result["carried"][slot] = dict(held)
+        survey = (obs.get("farm") or {}).get("nursery") or {}
+        tick = obs.get("sampled_at") or 0
+        if survey.get("full") and tick > newest:
+            newest = tick
+            result.update(planted=dict(_counts(survey.get("plants"))),
+                          barren=dict(_counts(survey.get("barren"))))
+    return result
+
+
+def propose(row,slot,denied,claimed,planting,totals=None):
     from team_capabilities.combat.buddy_hunts import science_deferral
     from team_capabilities.camp.solo_kitchen import _deposit, _withdraw
     o=row["observation"]
@@ -29,9 +51,20 @@ def propose(row,slot,denied,claimed,planting):
     pos=b["position"]
     night=w["phase"]=="night"
     if _distance(home,pos)<=8:
-        if planting or "deploy" not in caps:
+        if planting:
             return
         data=(o.get("farm") or {}).get("nursery") or {}
+        plant=data.get("target") or {}
+        fert=next((p for p in FERT if bag[p]),None)
+        if (data.get("full") and plant.get("guid") and plant["guid"] not in claimed
+                and plant["guid"] not in (o.get("_team_claimed_guids") or ())
+                and fert and free[fert] and fert not in blocked and "fertilize" in caps
+                and not night and light(o) and _distance(home,plant)<=12 and safe_pick(o,plant)):
+            job=dict(type="fertilize",count=1,plant_guid=plant["guid"])
+            if not _failed(row,job):
+                return job
+        if "deploy" not in caps:
+            return
         site=data.get("site") or {}
         p=site.get("prefab")
         n=site.get("remaining",4)
@@ -63,6 +96,8 @@ def propose(row,slot,denied,claimed,planting):
     claimed=claimed | set(o.get("_team_claimed_guids") or ())
     for t in sorted(o.get("work_targets") or (),key=lambda t:_distance(pos,t)):
         p="dug_"+str(t.get("prefab"))
+        if totals is not None and p in ROOTS and totals[ROOTS[p]]>=SQUAD_TRANSPLANT_TARGETS[ROOTS[p]]:
+            continue
         if (p not in ROOTS or p in blocked or p not in (t.get("products") or ()) or not t.get("guid")
                 or t["guid"] in claimed or t.get("work")!="DIG" or not t.get("wild_ready")
                 or _distance(pos,t)>7 or _distance(home,t)<=12 or not safe_pick(o,t)):
@@ -78,14 +113,20 @@ def orders(rows,views,occupied,limits):
             for t in (row.get("current_task_board") or {}).get("tasks") or ()
             if t.get("status") not in ("failed","expired","cancelled","done","blocked")]
     claimed={t.get("dig_guid") for t in active}
-    planting=any(t.get("type")=="deploy" for t in active)
+    planting=any(t.get("type") in ("deploy","fertilize") for t in active)
+    progress=nursery_progress(rows)
+    totals=_counts(progress.get("planted"))
+    for held in progress["carried"].values():
+        totals.update(held)
     out={}
     for slot in sorted(views.keys()-occupied):
         if (rows[slot].get("current_task_board") or {}).get("residence_constraint"):
             continue
-        job=propose(views[slot],slot,limits[slot],claimed,planting)
+        job=propose(views[slot],slot,limits[slot],claimed,planting,totals)
         if job:
             out[slot]=job
             claimed.add(job.get("dig_guid"))
-            planting=planting or job["type"]=="deploy"
+            if job.get("dig_guid"):
+                totals[ROOTS[job["prefab"]]]+=1
+            planting=planting or job["type"] in ("deploy","fertilize")
     return out

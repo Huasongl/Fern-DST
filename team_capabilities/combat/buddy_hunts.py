@@ -384,7 +384,7 @@ def guard_loot(row,restricted):
     o=row["observation"]; b=o["buddy"]; bag=b.get("inventory") or {}
     if (danger(o) or len(bag)>=12 or "collect" not in o.get("capabilities",())
             or {"inventory","collect"}.intersection(restricted)):return
-    products=("froglegs","drumstick","smallmeat","meat","silk","monstermeat","spidergland","tallbirdegg")
+    products=("meat","froglegs","drumstick","smallmeat","silk","monstermeat","spidergland","tallbirdegg")
     choices=[]
     for item in o.get("nearby") or ():
         p=item.get("product");g=item.get("guid")
@@ -628,7 +628,14 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     if silk_run and (guard or not o.get("sister_ready") or o.get("sister_target")
                      or (row.get("interaction") or {}).get("messages") or w.get("israining")):
         return
-    if guard and (b.get("health") or 0)<=.35*(b.get("health_max") or 200):return
+    # A planned hunt is separate from protective interception. Confirm one live
+    # bird on this scan, not a remembered nest. Hunger is the reason to fight.
+    spear_hunt=(guard and row.get("_independent_cook") and w["phase"]=="day" and left>=35
+                and {"combat","equip"}<=caps and not {"attack","equip","work"}.intersection(restricted)
+                and b.get("health",0)>.25*(b.get("health_max") or 200)
+                and any(g.get("prefab")=="spear_wathgrithr" and g.get("usable") for g in o.get("equipment") or ())
+                and not w.get("issnowing") and not row.get("_urgent_offers"))
+    if guard and not spear_hunt and (b.get("health") or 0)<=.35*(b.get("health_max") or 200):return
     guard_stock=(hh.get("members") or {}).get("buddy4") or {}
     need_legs=(not guard and guard_stock.get("verified")
                and not any((guard_stock.get("stock") or {}).get(p) for p in RATIONS))
@@ -641,9 +648,25 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     if guard or "combat" in caps and not {"attack","equip"}.intersection(restricted):
         cargo+=("tallbirdegg",)
     load=sum(inv.get(p,0) for p in cargo)
+    if spear_hunt:
+        # Re-evaluate after the drops actually enter inventory. Reserve time
+        # to return, and eat before another fight when the first meal is due.
+        second=(2<=inv.get("meat",0)<4 and left>70+distance/3
+                and b.get("hunger",0)>.45*(b.get("hunger_max") or 120))
+        birds=[e for e in o.get("enemies") or () if e.get("health",1)>0
+               and (e.get("hostile") or e.get("prefab") in GAME or e.get("targeting_buddy") or e.get("targeting_owner"))]
+        if ((not load and guard_needs_protein(row) or second) and len(birds)==1
+                and (inv.get("meat") or b.get("free_slots",15-len(inv))>0)
+                and all(h.get("prefab") in ("tallbird","tallbirdnest") for h in (o.get("perception") or {}).get("hazards") or ())):
+            bird=birds[0]
+            if (bird.get("prefab")=="tallbird" and type(bird.get("guid")) is int and bird["guid"]>0
+                    and bird.get("health",0)>0 and not bird.get("leader") and not bird.get("follower")
+                    and not bird.get("targeting_owner") and 0<=bird.get("distance",99)<=16 and dist(bird,pos)<=16.1):
+                return dict(type="attack",target_guid=bird["guid"],min_health_ratio=.25)
+        if b["health"]<=.35*(b.get("health_max") or 200):return
     # Healthy hunter stays on a productive shore. Do not hoard when a
     # meat-only teammate is running out or the return window is closing.
-    continue_hunt=(strategy.get("job") in ("hunt","fish","silk") and load<5
+    continue_hunt=(strategy.get("job") in ("hunt","fish","silk") and load<5 and not (guard and inv.get("meat",0)>=2)
         and (guard or strategy.get("guard_days",0)>.4 or not any(inv.get(p) for p in MEAT))
         and w.get("phase")=="day" and left>70+distance/3 and len(inv)<12
         and b.get("hunger",0)>.55*(b.get("hunger_max") or 150)
@@ -654,7 +677,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     # separate courier mission. Cooking and their own hunger still apply.
     if not guard and row.get("_independent_cook") and load and not silk_run:
         return
-    if (guard and row.get("_independent_cook") and load and science_deferral(row)
+    if (guard and row.get("_independent_cook") and load and inv.get("meat",0)<2 and science_deferral(row)
             and b.get("hunger",0)>=.50*(b.get("hunger_max") or 120)
             and w.get("phase")=="day" and left>70+distance/3):
         return  # keep the meal on hand while completing field equipment
@@ -679,7 +702,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     combat=guard and "combat" in caps and not {"attack","equip","work"}.intersection(restricted)
     equipped=combat and "equip" in caps and GUARD_KIT<=gear and (b.get("health") or 0)>=.65*(b.get("health_max") or 200)
     short=ratio<.50 or left<90
-    armed=equipped and not short
+    armed=(equipped and not short) or (spear_hunt and not load and guard_needs_protein(row))
     wendy_weapons={"spear","hambat","tentaclespike","batbat","nightsword","glasscutter","ruins_bat",
                    "axe","goldenaxe","pickaxe","goldenpickaxe"}
     wendy_bird=(not guard and b.get("prefab")=="wendy" and left>=55
@@ -732,7 +755,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
               and combat and {"move","search","equip"}<=caps and not {"move","move_to","search"}.intersection(restricted))
     if len(inv)>=12 and not ((staged or critical and row.get("_independent_cook"))
                              and b.get("free_slots",15-len(inv))>0):return
-    if critical and (not guard_needs_protein(row) or (b.get("health") or 0)<.65*b["health_max"]):
+    if critical and not spear_hunt and (not guard_needs_protein(row) or (b.get("health") or 0)<.65*b["health_max"]):
         return
     if not guard and ratio<.50:return
     partner = bool(wendy_bird and row.get("_quarry_hunt") and not silk_run)
@@ -826,19 +849,20 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                 and dist(edge,x)<20 for x in hh["hunt_marks"]):
             return dict(type="move_to",x=round(edge["x"]+(pos["x"]-edge["x"])*18/d,2),
                         z=round(edge["z"]+(pos["z"]-edge["z"])*18/d,2),arrival_radius=2)
-    if staged:
+    if staged and not (spear_hunt and any(m.get("kind") in ("tallbird","tallbirdnest")
+                                         and dist(pos,m)<=100 for m in hh["hunt_marks"])):
         bank = meal_bank(o,hh["hunt_marks"],gear,left)
         if bank:
             return bank
-    if critical or len(inv)>=12:
+    if critical and not spear_hunt or len(inv)>=12:
         return
     types=POND_HUNT|{"tallbird","tallbirdnest"} if (armed or wendy_bird) else POND_HUNT
     if silk_run:
         types={"spider","spiderden"}
-    light_hunt = (guard and not equipped and guard_needs_protein(row) and combat and "equip" in caps
+    light_hunt = (guard and not armed and not equipped and guard_needs_protein(row) and combat and "equip" in caps
                   and (b.get("health") or 0)>=.65*b["health_max"]
                   and gear.intersection({"spear","spear_wathgrithr","hambat","axe","goldenaxe","pickaxe","goldenpickaxe"}))
-    if (not guard or equipped or light_hunt) and "move" in caps and "move_to" not in restricted:
+    if (not guard or armed or equipped or light_hunt) and "move" in caps and "move_to" not in restricted:
         candidates=[]
         for m in hh["hunt_marks"]:
             if m["kind"] not in types or m.get("frog_recheck_days"):continue
@@ -859,6 +883,8 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
             # A half-fed hunter can cover a short known route before starving.
             # A pond on cooldown and an unconfirmed distant bird are not food.
             reach=20 if short else 100
+            if spear_hunt and short and m["kind"] in ("tallbird","tallbirdnest"):
+                reach=100
             if partner and m["kind"] in ("tallbird","tallbirdnest") and not short:
                 reach=180
             if partner and m["kind"] in POND_HUNT and not m.get("recent_frogs") and m["kind"]!="frog":
@@ -871,7 +897,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                           and not w.get("frog_rain") and inv.get("log",0)>=2 and inv.get("cutgrass",0)>=3)
                 reach=min(200 if prepared else 100, max(20, 3*(b["hunger"]/.2-65)))
             if d<=(16 if guard else 10) or d>reach or (d>20 and "search" not in caps):continue
-            if d+dist(m,home)>3*(left-55):continue
+            if d+(0 if spear_hunt and m["kind"] in ("tallbird","tallbirdnest") else dist(m,home))>3*(left-55):continue
             family=POND_HUNT if m["kind"] in POND_HUNT else {"tallbird","tallbirdnest"}
             if any(not x.get("remembered") and x["kind"] not in family|SMALL_GAME and dist(m,x)<18 for x in hh["hunt_marks"]):continue
             # Silk is useful, but a spider is not a source of edible frog legs.
@@ -888,6 +914,8 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
                     rank=-5 if m["kind"]=="tallbird" else -2
                 if armed and row.get("_independent_cook") and guard_needs_protein(row) and ratio>=.6:
                     rank=-3 if m["kind"]=="tallbird" and m["age"]<8 else -1
+                if spear_hunt and armed:
+                    rank=-5 if m["kind"]=="tallbird" and m["age"]<8 else -2
             if (armed and m["kind"]=="frog" and m["age"]<8
                     and sum((hh.get("stock") or {}).get(p,0) for p in RATIONS)<4):
                 rank=-2  # Reliable edible drops before a much longer tallbird fight.

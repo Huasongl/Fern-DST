@@ -35,6 +35,82 @@ local function fixture()
     function w:record(id) return self.server.owners.A.slots[id].engine.owners.A end
     return w
 end
+test("state retry before lease expiry",function()
+    local w=fixture()
+    w.client:summon("一号")
+    w.client:command("do @一号 采草")
+    local c=w.client.children.buddy1
+    local r=w:record("buddy1")
+    local deliver=w.env.reply
+    local lost=0
+    w.env.reply=function(p,packet)
+        if packet.op=="state" and lost<2 then lost=lost+1;return end
+        deliver(p,packet)
+    end
+    for i=1,80 do
+        w.time=1+i/10
+        w.client:tick()
+        w.server:tick()
+        assert(not r.lease_expired,"lease expired after lost reply at "..w.time)
+    end
+    assert(lost==2 and c:ready() and c.control.enabled)
+    assert(r.revision==c.control.revision)
+end)
+test("a lost state cannot block renewal, replay actions or clear a newer poll",function()
+    local w=fixture()
+    w.client:summon("一号")
+    w.client:command("do @一号 找草")
+    local c=w.client.children.buddy1
+    local record=w:record("buddy1")
+    local revision,token=c.control.revision,c.token
+    local send=w.env.reply
+    local held={}
+    w.env.reply=function(player,p)
+        if p.op=="state" then held[#held+1]=p else send(player,p) end
+    end
+    w.time=2;w.client:tick()
+    w.time=3.1;w.client:tick()
+    assert(#held==2 and held[1].id~=held[2].id)
+    w.client:receive(held[1])
+    assert(c.state_pending==held[2].id)
+    for i=1,70 do
+        w.time=w.time+.1;w.server:tick();w.client:tick()
+        assert(not record.lease_expired)
+    end
+    assert(not c:ready() and not w.http.state.members.buddy1.ready)
+    w.env.reply=send
+    w.time=w.time+1.1;w.client:tick()
+    assert(c:ready() and c.control.enabled and c.token==token and c.control.revision==revision)
+    local v=c.snapshot.version
+    w.client:receive(held[#held])
+    assert(c.snapshot.version==v and not c.state_pending)
+    for _,q in ipairs(w.sent) do
+        assert(q.op=="roster" or q.op=="summon" or q.op=="state" or q.op=="intent")
+    end
+end)
+
+test("a real disconnect stops work and reconnect waits for a new snapshot",function()
+    local w=fixture()
+    w.client:summon("一号")
+    local c=w.client.children.buddy1
+    local r=w:record("buddy1")
+    c:send("collect",{target_guid=99},nil,"only-once")
+    assert(r.active)
+    w.delay=true
+    local deliver=w.env.reply
+    w.env.reply=function() end
+    for i=1,60 do w.time=w.time+.1;w.client:tick();w.server:tick() end
+    assert(r.lease_expired and not r.active and r.mode=="stay" and not c:ready())
+    w.delay=false
+    w.env.reply=deliver
+    w.time=w.time+1.2;w.client:tick()
+    assert(c:ready() and not r.lease_expired and not r.active)
+    assert(c.results["only-once"].status=="interrupted")
+    local count=0
+    for _,q in ipairs(w.sent) do if q.op=="collect" then count=count+1 end end
+    assert(count==1)
+end)
+
 test("paused heartbeat sends no gameplay RPC and resumes the same intent after a fresh snapshot",function()
     local w=fixture()
     w.client:summon("一号")

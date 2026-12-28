@@ -62,6 +62,19 @@ local function gate_path(x,z,g,h)
     return t>=0 and t<=1 and (x-g.x-t*dx)^2+(z-g.z-t*dz)^2<2.25
 end
 
+-- FollowCamera's default 45 degree view. Keep a stable footprint even when
+-- the spectator rotates the camera. Distances are conservative layout margins.
+local diagonal=1/math.sqrt(2)
+local function gate_view(x,z,g)
+    local dx,dz=x-g.x,z-g.z
+    local down=(dx+dz)*diagonal
+    local across=math.abs(dx-dz)*diagonal
+    if down<0 and down> -10 and across<4.5 then return nil end
+    if down>=2 then return 12+math.min(down,6)-math.min(across,6)*.5 end
+    if down>=-2 then return 4 end
+    return 0
+end
+
 function S.fit(area,x,z,kind)
     local h=area.home
     local plot=kind=="field"
@@ -85,6 +98,11 @@ function S.fit(area,x,z,kind)
         local k=p.kind
         if k=="gate" then
             if d<(plot and 49 or 25) or gate_path(x,z,p,h) then return end
+            if not green and kind~="sprinkler" and S.d2(h.x,h.z,p)<=12^2 then
+                local visibility=gate_view(x,z,p)
+                if not visibility then return end
+                score=score+visibility
+            end
         elseif k=="water" then
             closest_water=math.min(closest_water,d)
         else

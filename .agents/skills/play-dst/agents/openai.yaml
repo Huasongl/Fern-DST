@@ -1,0 +1,4 @@
+interface:
+  display_name: "饥荒联机版单人二十夜"
+  short_description: "按角色和当前地图制定二十天生存与建家计划，并逐夜复盘改进"
+  default_prompt: "使用 $play-dst 根据当前角色与现场资源规划下一步，核对过夜结果。"

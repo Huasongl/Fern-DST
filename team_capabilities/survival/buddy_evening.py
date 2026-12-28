@@ -166,7 +166,7 @@ def _check_tents(plan,row):
         proposed=True
 
 
-def check_plan(plan,row):
+def check_plan(plan,row,*,independent=False):
     from team_capabilities.camp.buddy_warehouse import check_storage
     check_storage(plan,row)
     from team_capabilities.execution.buddy_craft_guard import check_craft
@@ -179,9 +179,11 @@ def check_plan(plan,row):
         g=t.get("target") or t
         if row.get("_camp_team"):
             from team_capabilities.camp.buddy_camp_dispatch import camp_constraint
-            if not camp_constraint(row,row.get("_camp_slot"),g):
+            if not camp_constraint(row,row.get("_camp_slot"),g, independent_plan=independent):
+                if independent:
+                    raise ValueError("Check existing construction and reserved materials before assigning this task.")
                 raise ValueError("Leave food distribution to the camp. Keep the steward's work at home.")
-        if g.get("type") in ("eat","give_buddy") and not (row.get("interaction") or {}).get("instruction"):
+        if not independent and g.get("type") in ("eat","give_buddy") and not (row.get("interaction") or {}).get("instruction"):
             from team_capabilities.combat.buddy_hunts import RATIONS
             from team_capabilities.survival.buddy_ration20 import keep_meat
             if (g.get("prefab") in RATIONS and g.get("target_buddy_id")!="buddy4"

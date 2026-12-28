@@ -66,9 +66,22 @@ local ok,reason=A.start(a,q,r)
 assert(not ok and reason=="need_lit_fire",tostring(reason))
 a._jev_cooking_fire=7
 G.Ents[7]=pit
+inv.IsFull=yes
+inv.GetItemSlot=function(_,obj) if obj==meat then return 3 end end
+local amount=2
+meat.components.stackable={StackSize=function() return amount end}
+ok,reason=A.start(a,q,r)
+assert(not ok and reason=="inventory_full",tostring(reason))
+amount=1
 assert(A.start(a,q,r))
 local cook=pushed[#pushed]
 assert(cook.action=="COOK" and cook.validfn())
+amount=2
+assert(not cook.validfn())
+amount=1
+inv.IsFull=no
+inv.GetItemSlot=nil
+meat.components.stackable=nil
 cook:finish()
 meat.prefab="froglegs_cooked"
 A.progress(a,q,r)
@@ -99,6 +112,31 @@ do
     meal.components.edible={}
     inv.items={meal,helmet,spear}
     local pot=item("cookpot",28)
+    do
+        local old_target,old_distance=E.place_target,E.distance
+        E.place_target=function() return pot end
+        E.distance=function() return 1 end
+        local dish={IsDone=yes,product="ratatouille",calls=0}
+        function dish:Harvest(actor)
+            self.calls=self.calls+1
+            if self.receive then table.insert(inv.items,item(self.product,29)) end
+            return true
+        end
+        pot.components.stewer=dish
+        local q={op="harvest_meal",args={building_id="building:28",product="meatballs"}}
+        assert(select(2,A.start(a,q,r))=="meal_product_mismatch" and dish.calls==0)
+        dish.product="meatballs"
+        inv.IsFull=yes
+        assert(select(2,A.start(a,q,r))=="inventory_full" and dish.calls==0)
+        inv.GetOverflowContainer=function() return {IsFull=no} end
+        assert(select(2,A.start(a,q,r))=="meal_not_in_inventory")
+        dish.receive=true
+        assert(A.start(a,q,r))
+        assert(select(2,A.progress(a,q,r))=="meal_harvested:meatballs")
+        table.remove(inv.items)
+        inv.IsFull=no;inv.GetOverflowContainer=nil
+        E.place_target,E.distance=old_target,old_distance
+    end
     pot.components.stewer={IsDone=no,IsCooking=no}
     G.Ents[28]=pot
     A.camp_work(a,{pot})
@@ -209,6 +247,37 @@ storage.record_items(host,fuel,1)
 assert(storage.item_receipt(host,fuel.args,"refuel").count==1)
 print("solo cooking, long-session receipts and replay checks passed")
 
+-- Day 6 leafy meat and day 8 monster meat. Check the real product names.
+local function optional_meal(raw,cooked,lit)
+    nearby={}
+    local job=request(raw..(lit and "hot" or "cold"))
+    job.args.prefab=raw
+    meat.prefab=raw
+    a._jev_cooking_fire=lit and 7 or nil
+    c.hunger.current=0
+    assert(B.start(a,job,host))
+    if lit then
+        local cook=pushed[#pushed]
+        assert(cook.action=="COOK" and cook.validfn())
+        cook:finish()
+        meat.prefab=cooked
+        B.progress(a,job,host)
+        B.progress(a,job,host)
+    end
+    local meal=pushed[#pushed]
+    assert(meal.action=="EAT" and meal.validfn(),tostring(lit)..":"..tostring(meal.action))
+    c.hunger.current=12.5
+    meal:finish()
+    local status,reason,receipt=B.progress(a,job,host)
+    assert(status=="completed" and reason=="food_eaten" and receipt.eaten_prefab==meat.prefab)
+end
+for _,lit in ipairs({true,false}) do
+    optional_meal("plantmeat","plantmeat_cooked",lit)
+    optional_meal("monstermeat","cookedmonstermeat",lit)
+end
+meat.prefab="froglegs"
+a._jev_cooking_fire=7
+
 -- The autonomous Wendy host only fights one ordinary hound in reach.
 local w=item("wendy",50)
 w._jev_companion_slot={id="buddy1",host_manager=true}
@@ -259,3 +328,67 @@ inv.items={regular}
 wr.host_return=false
 assert(not E.guard_target(wr,26),"manual host")
 print("solo spear defense checks passed")
+do
+    local nut=item("acorn",182)
+    nut.components.cookable={product="acorn_cooked"}
+    inv.items={nut}
+    G.FOODTYPE={SEEDS="SEEDS"}
+    local job={op="eat",args={prefab="acorn",total_count=1,task_key="nut",roast_nearby=true}}
+    c.eater.caneat={"MEAT"}
+    c.eater.preferseating={"MEAT"}
+    assert(not A.start(a,job,r),"incompatible diet")
+    c.eater.caneat={{types={"SEEDS","MEAT"}}}
+    c.eater.preferseating={"SEEDS"}
+    c.hunger.current=3
+    nearby={}
+    a._jev_cooking_fire=nil
+    local started,err=A.start(a,job,r)
+    assert(not started and err=="need_lit_fire","never eat raw acorn")
+    nearby={pit}
+    pit.components.fueled.IsEmpty=no
+    assert(A.start(a,job,r))
+    local cook=pushed[#pushed]
+    assert(cook.action=="COOK" and cook.validfn())
+    cook:finish()
+    nut.prefab="acorn_cooked"
+    nut.components.edible={}
+    A.progress(a,job,r)
+    A.progress(a,job,r)
+    local bite=pushed[#pushed]
+    assert(bite.action=="EAT" and bite.validfn())
+    c.hunger.current=12
+    bite:finish()
+    assert(A.progress(a,job,r)=="completed" and job.receipt.count==1)
+end
+do
+    a.prefab="wickerbottom"
+    c.health.currenthealth=110
+    c.sanity={current=90}
+    c.hunger.current=80
+    a.sg=nil
+    inv.hands=nil
+    for cap,gain in pairs({blue_cap=10,green_cap=15}) do
+        local shroom=item(cap,131)
+        shroom.components.perishable={IsFresh=yes}
+        shroom.components.edible={}
+        inv.items={shroom}
+        local job={op="eat",args={prefab=cap,total_count=1,task_key=cap,roast_nearby=true}}
+        nearby={}
+        a._jev_cooking_fire=nil
+        assert(not A.start(a,job,r),"do not eat raw")
+        nearby={pit}
+        pit.components.fueled.IsEmpty=no
+        assert(A.start(a,job,r))
+        local cook=pushed[#pushed]
+        assert(cook.action=="COOK" and cook.validfn())
+        cook:finish()
+        shroom.prefab=cap.."_cooked"
+        A.progress(a,job,r)
+        A.progress(a,job,r)
+        local bite=pushed[#pushed]
+        assert(bite.action=="EAT" and bite.validfn())
+        c.sanity.current=c.sanity.current+gain
+        bite:finish()
+        assert(A.progress(a,job,r)=="completed" and job.receipt.count==1 and c.hunger.current==80)
+    end
+end

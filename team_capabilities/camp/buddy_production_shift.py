@@ -2,7 +2,7 @@
 from collections import Counter
 from math import isfinite
 
-from team_capabilities.camp.buddy_foundation import _distance, camp_anchor, site_threat
+from team_capabilities.camp.buddy_foundation import ANCHORS, _distance, camp_anchor, site_threat
 from team_capabilities.perception.buddy_household import _counts, _valid, planning_sites
 
 
@@ -157,7 +157,7 @@ def opening_logs(row,slot,back,caps,missing):
         return
     have=_counts(o["buddy"].get("inventory"))["log"]
     if have<20:
-        return dict(type="inventory",prefab="log",count=20 if row.get("_strategy") else min(20,have+missing),allow_search=False)
+        return dict(type="inventory",prefab="log",count=min(20,have+missing),allow_search=False)
 
 
 def surplus(row, product):
@@ -192,7 +192,7 @@ def timber(row, remaining):
                and i.get("guid") and i["guid"] not in (o.get("_team_claimed_guids") or ())
                for i in o.get("work_targets") or ()):
         return
-    return dict(type="inventory",prefab="log",count=20 if row.get("_strategy") else min(20,start+min(remaining,10)),allow_search=False)
+    return dict(type="inventory",prefab="log",count=min(20,start+min(remaining,10)),allow_search=False)
 
 
 # Native movement reports arrival within 2.5 units. Leave rounding room.
@@ -228,7 +228,7 @@ def _burn_torch(o, *, min_fuel=.35):
 def _charcoal_vitals(row, hunger):
     o = row["observation"]
     b = o["buddy"]
-    alert = (row["household"].get("alerts") or {}).get("buddy3")
+    alert = (row["household"].get("alerts") or {}).get(o.get("buddy_id", "buddy3"))
     return (alert in (None, "先解决口粮") and not b.get("dead")
             and not b.get("freezing") and not b.get("overheating")
             and all(_valid(b.get(k)) and _valid(b.get(k+"_max")) and b[k+"_max"] > 0
@@ -277,9 +277,27 @@ def isolated_tree(row, *, solo=False, exclude=(), fires=()):
                     and o.get("buddy_id") == "buddy3" and b.get("prefab") == "winona")
     night = w.get("phase") == "night"
     night_helper = night and row.get("_night_charcoal") and row.get("_independent_cook")
-    if squad_burner and not night_helper and not _can_burn_here(row,min_hunger=LOCAL_BURN_HUNGER):
+    daytime = (not solo and not night and row.get("_pot_errand") and row.get("_independent_cook")
+               and w.get("phase") in ("day", "dusk"))
+    hh = row.get("household") or {}
+    sites = planning_sites(o, hh)
+    # An opening portal or a temporary fire is not an established base.
+    # Keep the full firebreak once the squad has built a permanent anchor.
+    permanent = (*ANCHORS, "cookpot")
+    empty_camp = (not solo and (night_helper or daytime or squad_burner)
+                  and not any(p in permanent for p in hh.get("buildings") or ())
+                  and not any(s.get("prefab") in permanent and
+                              (not isfinite(_distance(s,home)) or _distance(s,home)<=32)
+                              for s in sites))
+    if squad_burner and not (daytime or night_helper) and not _can_burn_here(row,min_hunger=LOCAL_BURN_HUNGER):
         return
-    if night:
+    if daytime:
+        from team_capabilities.survival.buddy_evening import torch_reserve
+        duration = (w.get("phase_duration_seconds") or {}).get("night") or 60
+        if (not _charcoal_vitals(row, .25) or (w.get("seconds_until_next_phase") or 0) < 12
+                or torch_reserve(o) * 75 < duration + 8):
+            return
+    elif night:
         from common.gather_chain import autumn_night_mobile
         if (not (solo or squad_burner or night_helper) or not _valid(w.get("day"))
                 or not autumn_night_mobile(o, min_hunger=.20 if night_helper else .40)
@@ -294,7 +312,7 @@ def isolated_tree(row, *, solo=False, exclude=(), fires=()):
             return
     elif w.get("phase") != "day" or (w.get("seconds_until_next_phase") or 0) < (45 if squad_burner else 90 + back/3):
         return
-    if (not isfinite(back) or back < 30 or (not solo and not night_helper and b.get("prefab") != "winona")
+    if (not isfinite(back) or (back < 30 and not empty_camp) or (not solo and not (night_helper or daytime) and b.get("prefab") != "winona")
             or w.get("season")!="autumn"
             or w.get("israining") or w.get("issnowing") or o.get("escape")
             or any(h.get("prefab") != "abigail" or not night
@@ -302,12 +320,12 @@ def isolated_tree(row, *, solo=False, exclude=(), fires=()):
             or not camp.get("available") or camp.get("charcoal_scan_radius")!=8
             or not {"ignite_tree","work","equip","collect"} <= set(o.get("capabilities") or ())
             or not _burn_torch(o)
-            or (not night and not any("CHOP" in (i.get("tools") or ()) for i in equipment))
+            or (not night and not daytime and not any("CHOP" in (i.get("tools") or ()) for i in equipment))
             or "charcoal" in (row.get("unsafe_products") or ())
             or "charcoal" in (o.get("_team_claimed_products") or ())):
         return
     trees = camp.get("trees") or ()
-    if not night and any(t.get("status") in ("burning","burnt") for t in trees):
+    if not (night or daytime) and any(t.get("status") in ("burning","burnt") for t in trees):
         return
     prefer_cluster = squad_burner and not night and _squad_stock(row) <= OPENING["cookpot"]["charcoal"] - 2
     candidates = []
@@ -318,13 +336,13 @@ def isolated_tree(row, *, solo=False, exclude=(), fires=()):
                 or type(t.get("guid")) is not int or t["guid"]<=0
                 or t["guid"] in (o.get("_team_claimed_guids") or ())
                 or not ((1 <= d <= 15) if squad_burner and not night else (4 <= d <= 12)) or not _valid(t.get("distance")) or abs(d-t["distance"])>1
-                or not 32 <= _distance(t,home) < float("inf")):
+                or not (0 if empty_camp else 32) <= _distance(t,home) < float("inf")):
             continue
-        if t["guid"] in exclude or (night and not _clear_approach(pos, t, fires)):
+        if t["guid"] in exclude or ((night or daytime) and not _clear_approach(pos, t, fires)):
             continue
-        if not (solo or squad_burner or night_helper) and any(other is not t and _distance(other,t)<8 for other in trees):
+        if not (solo or squad_burner or night_helper or daytime) and any(other is not t and _distance(other,t)<8 for other in trees):
             continue
-        if any(_distance(p,t)<12 for p in (o.get("places") or {}).get("buildings") or ()):
+        if any(_distance(p,t)<12 for p in sites):
             continue
         if not prefer_cluster:
             return dict(type="ignite_tree",tree_guid=t["guid"])
@@ -423,7 +441,22 @@ def squad_night_tree(row, shift):
     return night_tree(row, shift, slot=slot, team_stock=_squad_stock(row))
 
 
-def dawn_charcoal(row, shift, denied):
+def local_charcoal(row, denied):
+    if _recovery_allowed(row):
+        from team_capabilities.camp.buddy_camp_projects import _burnt_tree, _nearby
+        return _nearby(row, "charcoal") or _burnt_tree(row, denied)
+
+
+def _recovery_allowed(row):
+    o = row["observation"]
+    w = o["world"]
+    return (can_tend_charcoal(row) and kitchen_gap(row).get("首锅缺炭")
+            and not any(t.get("status")=="burning" for t in (o.get("camp_work") or {}).get("trees") or ())
+            and not any(h.get("kind")=="fire" for h in (o.get("perception") or {}).get("hazards") or ())
+            and (w.get("phase")!="dusk" or (w.get("seconds_until_next_phase") or 0)>=20 and _burn_torch(o)))
+
+
+def dawn_charcoal(row, shift, denied, *, now=None):
     """Follow this buddy's own verified night fires, one native action at a time."""
     from team_capabilities.camp.buddy_camp_projects import _burnt_tree, _nearby
     from team_capabilities.camp.solo_kitchen import _tool
@@ -431,19 +464,36 @@ def dawn_charcoal(row, shift, denied):
     w, b, slot = o["world"], o["buddy"], o["buddy_id"]
     marks = [m for m in shift.overnight.values() if m["slot"] == slot and m["confirmed"]
              and m["day"] + 1 == w.get("day")]
-    if not marks or not can_tend_charcoal(row) or not kitchen_gap(row).get("首锅缺炭"):
+    # Recover a cooled local drop before another ignition, even on the same day.
+    # Return once to a cooled daytime site after an interruption. Never route
+    # through fire, chase the mark across the map or wait at the burning tree.
+    same_day = [m for m in shift.overnight.values() if m["slot"] == slot and m.get("confirmed")
+                and m["day"] == w.get("day") and "day_left" in m and not m.get("same_day_return")
+                and now is not None and now-m["issued"] >= 40
+                and m["day_left"]-(w.get("seconds_until_next_phase") or 0) >= 40
+                and _distance(b.get("position"),m["approach"]) < 35] if w.get("phase")=="day" else []
+    marks.extend(same_day)
+    travel = bool(marks) and w.get("phase")=="day"
+    if not _recovery_allowed(row):
         return
     local = _nearby(row, "charcoal") or _burnt_tree(row, denied)
     if local:
         return local
+    if not travel and not any(t.get("status")=="burnt" for t in (o.get("camp_work") or {}).get("trees") or ()):
+        return
     caps = set(o.get("capabilities") or ()) - set(denied)
     if not any(g.get("usable") and "CHOP" in (g.get("tools") or ()) for g in o.get("equipment") or ()):
         reserved = row["household"]["members"][slot].get("reserved")
-        return _tool(row, "axe", _counts(b.get("inventory")) - _counts(reserved), caps)
+        tool = _tool(row, "axe", _counts(b.get("inventory")) - _counts(reserved), caps)
+        if travel or (tool and tool.get("recipe_id")=="axe"):
+            return tool
+        return
+    if not travel:
+        return
     reach = min(700, 1.5 * (min(w.get("seconds_until_next_phase") or 0, b["hunger"]/.2) - 30))
     choices = [m for m in marks if not m.get("arrived")
                and CHARCOAL_ARRIVAL < _distance(b["position"], m["approach"]) < reach]
-    if choices and "move" in caps and not (o.get("perception") or {}).get("hazards"):
+    if choices and "move" in caps and "move_to" not in denied and not (o.get("perception") or {}).get("hazards"):
         return shift.return_to_tree(min(choices, key=lambda m: _distance(b["position"], m["approach"])))
 
 
@@ -496,7 +546,12 @@ def early_squad_charcoal(row, shift, denied, now):
         return
     can_finish = _can_burn_here(row,min_hunger=LOCAL_BURN_HUNGER)
     can_survey = _can_burn_here(row)
-    day_prep = _day_prep(w)
+    # Give an equipped, fed builder several short probes near home from day two.
+    # Keep the longer scouting range and low-supply exceptions for later days.
+    early_prep = (phase=="day" and 2<=w.get("day",0)<4 and seconds>=50 and can_survey
+                  and _burn_torch(o) and b["hunger"]>.5*b["hunger_max"]
+                  and _distance(b.get("position"),camp_anchor(o,hh,row.get("camp_portal")))<=45)
+    day_prep = _day_prep(w) or early_prep
     needs_torch = day_prep and not _burn_torch(o)
     target = None
     # Below the survey floor, replace a spent torch before any charcoal work.
@@ -574,8 +629,7 @@ def early_squad_charcoal(row, shift, denied, now):
                 return tool
         if not can_survey:
             return
-        # A completed probe is not an ignition. Allow more daylight searches
-        # from day four while the first pot still needs charcoal.
+        # A completed probe is not an ignition.
         phase = (w["day"],w["phase"])
         home=camp_anchor(o,hh,row.get("camp_portal"))
         back=_distance(b.get("position"),home)
@@ -643,6 +697,7 @@ class Shift:
         self.fire_until = 0
         self.tree = None
         self.overnight = {}
+        self.pot_lead = None
         self.rejected_trees = {}
         self.charcoal_site = None
         self.surveys = Counter()
@@ -655,10 +710,13 @@ class Shift:
 
     def accepted(self,slot,row,task,now):
         target = task["target"]
+        if (target.get("prefab") == "cookpot" or target.get("recipe_id") == "cookpot"
+                or self.pot_lead is None and target["type"] == "ignite_tree"):
+            self.pot_lead = slot
         if slot=="buddy3" and target["type"]=="explore" and target.get("cells") in (4,10) and target.get("stop_on_products") in (None,["log"]):
             w=row["observation"]["world"]
             self.surveys[(w.get("day"),w.get("phase"))] += 1
-        if slot == "buddy3" and target["type"] == "move_to":
+        if target["type"] == "move_to":
             w = row["observation"]["world"]
             for m in self.overnight.values():
                 if (m.get("slot") == slot and w.get("phase") in ("day","dusk") and m["day"] == w.get("day")
@@ -669,7 +727,7 @@ class Shift:
             if o["world"].get("phase") != "night":
                 self.fire_until = now + 60
                 self.tree = (o["buddy"].get("guid"),target["tree_guid"])
-            if o["world"].get("phase") == "night" or slot=="buddy3" or slot=="buddy1" and o["world"].get("phase")=="dusk":
+            if row.get("_independent_cook") or o["world"].get("phase") == "night" or slot=="buddy3" or slot=="buddy1" and o["world"].get("phase")=="dusk":
                 tree = next((t for t in o["camp_work"]["trees"] if t.get("guid") == target["tree_guid"]), None)
                 if tree:
                     # Save a walked approach, never path directly onto a tree.
@@ -677,6 +735,7 @@ class Shift:
                         approach=dict(o["buddy"]["position"]), x=tree["x"], z=tree["z"], confirmed=False)
                     if o["world"].get("phase")=="day":
                         self.overnight[tree["guid"]]["day_left"]=o["world"].get("seconds_until_next_phase") or 0
+                        self.overnight[tree["guid"]]["stow_pending"]=True
         if (slot=="buddy1" and target["type"]=="explore"
                 and target.get("stop_on_products")==["silk"]):
             self.silk_turn = (self.silk_turn+1)%3
@@ -693,6 +752,29 @@ class Shift:
             self.__init__()
             self.world = world
         self.rejected_trees = {g:end for g,end in self.rejected_trees.items() if end > now}
+        # Model boards bypass the local offer/accepted callback. Remember a
+        # witnessed burn for recovery without issuing a job or crediting stock.
+        for slot, row in rows.items():
+            obs = row.get("observation") or {}
+            w = obs.get("world") or {}
+            pos = (obs.get("buddy") or {}).get("position") or {}
+            if (not world or w.get("world_id") != world or not _valid(w.get("day"))
+                    or not all(_valid(pos.get(k)) for k in ("x", "z"))):
+                continue
+            for job in (row.get("current_task_board") or {}).get("tasks") or ():
+                target = job.get("target") or {}
+                guid = target.get("tree_guid")
+                if (target.get("type") != "ignite_tree" or type(guid) is not int or guid in self.overnight
+                        or not job.get("id") or job.get("status") not in ("in_progress", "done")):
+                    continue
+                tree = next((t for t in (obs.get("camp_work") or {}).get("trees") or ()
+                             if t.get("guid") == guid and t.get("status") == "burning"), None)
+                if tree and _valid(tree.get("x")) and _valid(tree.get("z")):
+                    mark = dict(day=w["day"], task=job["id"], issued=now, slot=slot,
+                                approach=dict(pos), x=tree["x"], z=tree["z"], confirmed=True)
+                    if w.get("phase") == "day":
+                        mark.update(day_left=w.get("seconds_until_next_phase") or 0, stow_pending=True)
+                    self.overnight[guid] = mark
         for slot in {m.get("slot","buddy1") for m in self.overnight.values()}:
             if slot in rows:
                 self.observe_overnight(rows[slot], now)
@@ -769,6 +851,9 @@ class Shift:
                     del self.overnight[guid]
                 continue
             if day == mark["day"]:
+                if mark["confirmed"] and mark.get("stow_pending") and o.get("equipment") is not None:
+                    if not any(g.get("prefab")=="torch" and g.get("equipped") for g in o["equipment"]):
+                        mark["stow_pending"] = False
                 # Forget a harvested day tree while we still have a local scan.
                 if ("day_left" in mark and camp.get("available") and guid not in trees
                         and _distance(o["buddy"].get("position"),mark)<=8

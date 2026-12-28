@@ -300,15 +300,21 @@ class TimedReturnTests(unittest.TestCase):
 
 class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_enemy_interrupt_pauses_the_action_and_resumes_the_same_board(self):
+        await self._resume_after_escape("enemy_targeting", "tallbird")
+
+    async def test_fire_contact_resumes_the_same_board_after_escape(self):
+        await self._resume_after_escape("fire_damage", "acorn")
+
+    async def _resume_after_escape(self, reason, hazard):
         class EscapePeer(FakePeer):
             async def call_tool(self, name, args):
                 if name == "buddy_action" and args["op"] == "collect" and not getattr(self, "triggered", False):
                     self.calls.append((name, args))
                     self.triggered = True
                     action = self.bridge.action(**args)
-                    self.state["companion"]["escape"] = {"status": "escaping", "threat_prefab": "tallbird"}
+                    self.state["companion"]["escape"] = {"status": "escaping", "threat_prefab": hazard}
                     self.exchange([{"id": action["id"], "revision": action["revision"],
-                                    "status": "interrupted", "reason": "enemy_targeting"}])
+                                    "status": "interrupted", "reason": reason}])
                     return SimpleNamespace(is_error=False, structured_content=action)
                 return await super().call_tool(name, args)
 

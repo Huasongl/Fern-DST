@@ -10,7 +10,8 @@ for name in ("carrot corn potato tomato asparagus eggplant pumpkin watermelon dr
     crops[name]=true
 end
 local function farmer(a,slot)
-    return slot and slot.id=="buddy2" and (a.prefab=="wickerbottom" or a.prefab=="wilson")
+    return slot and ((a.prefab=="wickerbottom" and slot.id and slot.id:match("^buddy[1-4]$"))
+            or (a.prefab=="wilson" and slot.id=="buddy2"))
         and (not a.userid or a.userid=="" or (slot.host_manager==true and a._jev_companion_owner==a.userid))
 end
 -- Only the native builder event writes this marker. Keep it on the chest,
@@ -65,6 +66,9 @@ function M.new(G,E,push)
             and a.userid and a.userid~="" and a._jev_companion_owner==a.userid
             and E.is_host_manager and E.is_host_manager(a)
     end
+    local function can_farm(a,slot)
+        return farmer(a,slot) or (solo(a,slot) and slot.solo_host and slot.solo_host())
+    end
     local function at_home(e,home,limit)
         if not home or not number(home.x) or not number(home.z) then return false end
         local x,z=E.position(e)
@@ -94,7 +98,9 @@ function M.new(G,E,push)
         return best
     end
     function F.can_mark_bin(a)
-        return farmer(a,a._jev_companion_slot) or solo(a,a._jev_companion_slot)
+        -- Plant access does not grant another slot custody of the team's bins.
+        local slot=a._jev_companion_slot
+        return (slot and slot.id=="buddy2" and farmer(a,slot)) or solo(a,slot)
     end
     function F.mark_bin(a,item,new_build)
         local slot=a._jev_companion_slot
@@ -212,7 +218,7 @@ function M.new(G,E,push)
     end
     function F.start(a,q)
         local slot=a._jev_companion_slot
-        if not farmer(a,slot) or E.dead(a) then return false,"farmer_only" end
+        if not can_farm(a,slot) or E.dead(a) then return false,"farmer_only" end
         local b=q.args or {}
         local inv=a.components.inventory
         if q.op:match("^farm_bird") then return Breed.start(G,E,push,a,q) end
@@ -340,7 +346,7 @@ function M.new(G,E,push)
     -- Only use existing farmland at this team's actual home. Never accept model coordinates.
     local function area(a)
         local slot=a._jev_companion_slot
-        if not farmer(a,slot) or E.dead(a) then return end
+        if not can_farm(a,slot) or E.dead(a) then return end
         local book=a._jev_companion_places
         local home=book and book.home
         if not home or not number(home.x) or not number(home.z) then return end
@@ -457,6 +463,12 @@ function M.new(G,E,push)
                       team_storage=a._jev_companion_slot.camp_manager~=nil,
                       has_seed_bin=seed~=nil,has_supplies_bin=supplies~=nil,
                       has_field=has_field,near_home=near,plowing=plowing,hoe_equipped=can_till or false,options=opts}
+        -- Preserve the authoritative set of owner-built chests when fields are visible.
+        if solo(a,a._jev_companion_slot) then
+            local storage=F.shared_storage(a,entities)
+            report.supplies_bin=nil
+            for k,v in pairs(storage or {}) do report[k]=v end
+        end
         local shared=duo_supplies(a,entities)
         if shared then
             report.supplies_bin=shared

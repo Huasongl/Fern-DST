@@ -50,6 +50,21 @@ class ScienceTests(unittest.TestCase):
     def pos(self,k,x,z=0):
         self.obs[k]["buddy"]["position"] = dict(x=x,z=z)
 
+    def test_miner_can_use_local_wood_while_remote_logs_in_transit(self):
+        self.pos("buddy2",85)
+        self.pos("buddy3",1)
+        self.manager.update(log=20)
+        self.logger.update(goldnugget=4,rocks=12,twigs=7,flint=6)
+        self.obs["buddy3"]["recipes"]["axe"]=self.wood
+        self.obs["buddy3"]["work_targets"]=[dict(work="CHOP",products=["log"],guid=10,x=4,z=0)]
+        self.assertEqual(self.order()["buddy3"]["recipe_id"],"axe")
+        self.obs["buddy3"]["equipment"]=[dict(usable=True,guid=34,prefab="axe",tools=["CHOP"])]
+        action=self.order(2)["buddy3"]
+        self.assertEqual(action["prefab"],"log")
+        self.assertFalse(action["allow_search"])
+        self.pos("buddy2",2)
+        self.assertNotEqual(self.order(3).get("buddy3",{}).get("prefab"),"log")
+
     def test_day_four_live_shortage_then_native_chop_transfer_and_place(self):
         self.miner.update(twigs=40,cutgrass=40,flint=13,rocks=15,goldnugget=3,froglegs=3)
         self.manager.update(twigs=40,cutgrass=40,carrot=5,berries=3)

@@ -493,7 +493,7 @@ BIOME_ROUTES: dict[str, dict[str, Any]] = {
         "landmark_categories": ("charcoal", "burnt_forest", "forest"),
         "rules": (
             "仅从已烧焦树林安全被动采集木炭（带斧头砍伐已烧焦树可提高效率）。",
-            "严禁纵火焚烧活树林（NEVER burn live forests），避免森林野火失控烧毁营地与生态资源！",
+            "仅在当前观测确认树木可安全点燃时考虑制炭，避免火势蔓延至营地。",
         ),
         "abort_conditions": (
             "附近出现活跃火焰/野火蔓延或树精守卫仇恨时立即撤离",
@@ -1581,7 +1581,7 @@ def _build_summary_lines(plan: dict[str, Any]) -> list[str]:
     # Line 3: core tactical rule / anti-arson / abort reminder (capped at 3 lines total)
     biome = plan.get("biome")
     if biome == "burnt_forest":
-        lines.append("准则：仅采已烧焦树林，严禁纵火烧活林！")
+        lines.append("可砍焦树，也可按需要选择当前可安全点燃的树制炭。")
     elif biome == "swamp":
         lines.append("准则：仅白天快采快撤，远离触手/鱼人/蚊子，严禁停留。")
     elif biome == "desert":

@@ -163,6 +163,24 @@ local function add(name,p)
     objs[#objs+1]={x=p.x,z=p.z,HasTag=no,prefab=name,components={pickable={transplanted=true}}}
 end
 add("multiplayer_portal",{x=0,z=0})
+local gate_area=S.read(G,E,home)
+for _,kind in ipairs({"science","kitchen","hearth","storage","rest"}) do
+    assert(not S.fit(gate_area,-4,-4,kind),kind)
+    assert(S.fit(gate_area,-8,-8,kind),kind)
+    assert(S.fit(gate_area,-7,0,kind),kind)
+end
+assert(S.fit(gate_area,-5.5,-5.5,"field")) -- fields keep their existing clearance
+local moon_gate={prefab="multiplayer_portal_moonrock",x=10,z=-20,HasTag=no}
+local moon_area=S.read(G,E,{x=10,z=-20},{moon_gate})
+assert(not S.fit(moon_area,6,-24,"science"))
+assert(S.fit(moon_area,2,-28,"science"))
+assert(S.fit(moon_area,14,-16,"science"))
+assert(S.fit(S.read(G,E,{x=-4,z=-4},{}),-4,-4,"science"))
+local gate_backup=E.valid_point
+E.valid_point=function(_,x,z) return x<0 and z<0 end
+local behind=assert(B.candidates(G,E,a,"researchlab",-4,-4,8)[1])
+assert(-(behind.x+behind.z)/math.sqrt(2)>=10 or math.abs(behind.x-behind.z)/math.sqrt(2)>=4.5)
+E.valid_point=gate_backup
 local function place(name)
     local pt=assert(B.candidates(G,E,a,name,0,0,6)[1],name)
     assert(S.d2(pt.x,pt.z,home)>=25)
@@ -170,10 +188,14 @@ local function place(name)
     return pt
 end
 local lab=place("researchlab")
+assert(lab.x+lab.z>0,"prefer the visible side of the portal")
 a._jev_companion_places.home=lab
 local pit=place("firepit")
 local pot=place("cookpot")
 local chest=place("treasurechest")
+for _,pt in ipairs({pit,pot,chest}) do
+    assert(pt.x+pt.z>=0 or math.abs(pt.x-pt.z)/math.sqrt(2)>=4.5)
+end
 assert(S.d2(pot.x,pot.z,chest)>=9)
 assert(not B.candidates(G,E,a,"campfire",0,0,6))
 -- The future machine must fit even before its recipe has been unlocked.

@@ -1,4 +1,5 @@
 -- Server components only. No owner inventory, free materials or console execution.
+local CampMemory=require("jev_camp_memory")
 local M={}
 local Storage=require("jev_companion_storage")
 local Continuous=require("jev_continuous")
@@ -204,10 +205,38 @@ function M.new(G,E)
     local function carried(a,guid)
         return a.components.inventory:FindItems(function(item) return item.GUID==guid and item:IsValid() end)[1]
     end
+    -- Inventory:IsFull checks pockets only. Harvest hands the dish directly
+    -- to GiveItem, which can also use a worn backpack or a compatible stack.
+    local function has_space(inv)
+        if not inv then return false end
+        if not inv.IsFull or not inv:IsFull() then return true end
+        local pack=inv.GetOverflowContainer and inv:GetOverflowContainer()
+        return pack and pack.IsFull and not pack:IsFull()
+    end
     local function edible_for(a,item)
         local eater=a.components.eater
         return eater and item:IsValid() and not RAW_CAPS[item.prefab] and item.components.edible and not eater.eatwholestack
             and eater:CanEat(item) and eater:PrefersToEat(item)
+    end
+    -- Raw birchnuts and roasted birchnuts have different diet tags.
+    -- Check the SEEDS diet before spending a nut, then check the actual
+    -- native product again before eating it.
+    function A.can_roast_acorn(a)
+        local eater=a.components.eater
+        local seed=G.FOODTYPE and G.FOODTYPE.SEEDS
+        if not seed or not eater or eater.preferseatingtags or eater.eatwholestack then return false end
+        local function accepts(diet)
+            for _,entry in ipairs(diet or {}) do
+                if entry==seed then return true end
+                if type(entry)=="table" then
+                    for _,food in ipairs(entry.types or {}) do
+                        if food==seed then return true end
+                    end
+                end
+            end
+            return false
+        end
+        return accepts(eater.caneat) and accepts(eater.preferseating)
     end
     function A.foods(a)
         local eater=a.components.eater
@@ -218,7 +247,10 @@ function M.new(G,E)
             local edible=item.components.edible
             local multiplier=memory and memory:GetFoodMultiplier(item.prefab) or 1
             local effects=(edible.healthvalue>=0 and edible.sanityvalue>=0) or eater:DoFoodEffects(item)
+            local age=item.components.perishable
             foods[#foods+1]={guid=item.GUID,prefab=item.prefab,
+                freshness_ratio=age and age.GetPercent and age:GetPercent() or nil,
+                freshness=age and age.IsFresh and age.IsStale and (age:IsFresh() and "fresh" or age:IsStale() and "stale" or "spoiled") or nil,
                 count=item.components.stackable and item.components.stackable:StackSize() or 1,
                 hunger_delta=a.components.hunger and edible:GetHunger(a)*multiplier*eater.hungerabsorption or 0,
                 sanity_delta=a.components.sanity and (edible.sanityvalue>=0 or effects)
@@ -345,7 +377,7 @@ function M.new(G,E)
     end
     function A.work_target(a,guid)
         local e=G.Ents[guid]
-        if not usable(a,e) or e:HasTag("stump") then return end
+        if not usable(a,e,E.resource_radius) or e:HasTag("stump") then return end
         local burnt=e:HasTag("burnt")
         if burnt and not TREES[e.prefab] then return end
         local w=e.components.workable
@@ -483,6 +515,7 @@ function M.new(G,E)
     end
     local roast_meat={meat="cookedmeat",smallmeat="cookedsmallmeat",froglegs="froglegs_cooked",drumstick="drumstick_cooked",
         pondfish="fishmeat_small_cooked",fishmeat_small="fishmeat_small_cooked"}
+    local optional_roast={plantmeat="plantmeat_cooked",monstermeat="cookedmonstermeat"}
     local function managed_host(a,r)
         local slot=a._jev_companion_slot
         return r.is_self and r.host_return and not r.lease_expired and a==r.buddy and a==r.player
@@ -497,42 +530,73 @@ function M.new(G,E)
         if not receipt then return false,reason end
         q.receipt=receipt
         if receipt.count>=args.total_count then q.eat_complete=true;return true end
+        local cap=args.prefab=="blue_cap" or args.prefab=="green_cap"
+        local nut=args.prefab=="acorn" and not q.cooked
+        if nut and (not A.can_roast_acorn(a) or args.roast_nearby~=true or args.total_count~=1) then
+            return false,"food_not_carried_or_inedible"
+        end
+        local recovery=cap or args.prefab=="blue_cap_cooked" or args.prefab=="green_cap_cooked"
+        local function safe_cap(i)
+            local c=a.components
+            return c.health and c.health.currenthealth>30 and c.sanity and i:IsValid()
+                and i.components.perishable and i.components.perishable:IsFresh()
+        end
+        if cap and (a.prefab~="wickerbottom" or args.roast_nearby~=true or args.total_count~=1) then
+            return false,"raw_cap_forbidden"
+        end
         local item=a.components.inventory:FindItems(function(i)
-            return i.prefab==(q.cooked or args.prefab) and edible_for(a,i)
+            return i.prefab==(q.cooked or args.prefab) and (not recovery or safe_cap(i))
+                and ((cap and not q.cooked) or (nut and i:IsValid() and i.components.cookable
+                    and i.components.cookable.product=="acorn_cooked") or (not nut and edible_for(a,i)))
         end)[1]
         if not item then return false,"food_not_carried_or_inedible" end
         -- One native cook, then a distinct native eat. Only eating earns a receipt.
+        local preferred=optional_roast[item.prefab]
         if args.roast_nearby==true and (not r.is_self or managed_host(a,r)) and not q.cooked and args.total_count==1
-            and (item.prefab=="carrot" or item.prefab=="berries" or item.prefab=="berries_juicy" or roast_meat[item.prefab])
-            and not a.components.inventory:IsFull() and (roast_meat[item.prefab] or a.components.hunger.current>20) then
+            and (nut or cap or preferred or item.prefab=="carrot" or item.prefab=="berries" or item.prefab=="berries_juicy" or roast_meat[item.prefab])
+            and (nut or preferred or roast_meat[item.prefab] or cap or a.components.hunger.current>20) then
+            -- Native COOK removes one ingredient before returning its product.
+            -- A lone ingredient frees its own main-pack slot even at capacity.
+            local inv=a.components.inventory
+            local function room()
+                return has_space(inv) or (inv.GetItemSlot and inv:GetItemSlot(item)
+                    and (not item.components.stackable or item.components.stackable:StackSize()==1))
+            end
+            if not room() and (nut or cap or roast_meat[item.prefab]) then return false,"inventory_full" end
             local pits=A.fire_scan(a,nearby(a,3),3)
             local own=a._jev_cooking_fire and G.Ents[a._jev_cooking_fire]
             if own and own:IsValid() and not own:HasTag("INLIMBO") then table.insert(pits,1,own) end
             for _,pit in ipairs(pits) do
                 local function ready()
-                    return pit:IsValid() and E.distance(a,pit)<=3 and pit.components.cooker
+                    return room() and pit:IsValid() and E.distance(a,pit)<=3 and pit.components.cooker
                         and pit.components.cooker:CanCook(item,a)
                 end
                 if (pit.prefab=="firepit" or pit.prefab=="campfire") and ready() then
                     local cook=G.BufferedAction(a,pit,G.ACTIONS.COOK,item)
                     cook.validfn=function() return item:IsValid() and carried(a,item.GUID)==item and ready() end
-                    local product=roast_meat[args.prefab] or args.prefab.."_cooked"
+                    local product=roast_meat[args.prefab] or preferred or args.prefab.."_cooked"
                     cook:AddSuccessAction(function() q.cooked=product end)
                     q.roasting=true
                     return push(a,q,cook)
                 end
             end
         end
-        if args.roast_nearby and roast_meat[item.prefab] then return false,"need_lit_fire" end
+        if nut or RAW_CAPS[item.prefab] or args.roast_nearby and roast_meat[item.prefab] then return false,"need_lit_fire" end
         local action=G.BufferedAction(a,nil,G.ACTIONS.EAT,item)
         local hunger=a.components.hunger
         local before=hunger and hunger.current
-        action.validfn=function() return carried(a,item.GUID)==item and edible_for(a,item) end
+        local sanity_before=recovery and a.components.sanity.current
+        action.validfn=function() return carried(a,item.GUID)==item and edible_for(a,item) and (not recovery or safe_cap(item)) end
         action:AddSuccessAction(function()
-            if q.cooked and before and hunger.current<=before then
+            if recovery and a.components.sanity.current<=sanity_before then
+                q.native_failure="meal_no_sanity_gain"
+                return
+            end
+            if not recovery and q.cooked and before and hunger.current<=before then
                 q.native_failure="meal_no_hunger_gain"
                 return
             end
+            q.eaten_prefab=q.cooked or args.prefab
             Storage.record_items(r,q,1)
             -- A cooking plan, another actor's meal or a replayed receipt is not a meal here.
             if a.prefab=="wathgrithr" and guard_meals[args.prefab] and before and hunger.current>before then
@@ -629,6 +693,15 @@ function M.new(G,E)
     local function woodland_charcoal(a)
         local slot=a._jev_companion_slot
         local state=G.TheWorld and G.TheWorld.state
+        if E.wicker_squad and slot and state and state.season=="autumn"
+            and not state.israining and not state.issnowing then
+            if slot.host_manager then
+                return slot.id=="buddy2" and a.prefab=="wickerbottom" and E.is_host_manager and E.is_host_manager(a)
+            end
+            if a._jev_companion_owner~=nil and (slot.id=="buddy1" or slot.id=="buddy3" or slot.id=="buddy4") then
+                return true
+            end
+        end
         return state and state.season=="autumn" and not state.israining and not state.issnowing
             and slot and ((slot.id=="buddy3" and a.prefab=="winona" and a._jev_companion_owner~=nil)
             or (slot.id=="buddy1" and slot.host_manager==true and a.prefab=="wendy"
@@ -820,7 +893,18 @@ function M.new(G,E)
             local stewer=target.components and target.components.stewer
             if not stewer or not stewer:IsDone() then return false,"meal_not_ready" end
             local product=stewer.product
+            if not product or product~=args.product then return false,"meal_product_mismatch" end
+            local before=E.count(a,product)
+            local inv=a.components.inventory
+            if not has_space(inv) then
+                local stacks=inv and before>0 and inv:FindItems(function(item)
+                    local stack=item.components.stackable
+                    return item.prefab==product and stack and stack.RoomLeft and stack:RoomLeft()>0
+                end)
+                if not stacks or not stacks[1] then return false,"inventory_full" end
+            end
             if not stewer:Harvest(a) then return false,"meal_harvest_failed" end
+            if E.count(a,product)<=before then return false,"meal_not_in_inventory" end
             q.harvested_product=product;return true
         elseif op=="dry_meat" then
             local target,reason
@@ -951,7 +1035,11 @@ function M.new(G,E)
             if not item then return false,"fertilizer_not_carried" end
             q.fert_target=target;q.fert_prefab=prefab;q.before=E.count(a,prefab)
             local action=G.BufferedAction(a,target,G.ACTIONS.FERTILIZE,item)
-            action:AddSuccessAction(function() q.fertilized=true end)
+            local receipt=Nursery.receipt(E,a,target,"fertilized")
+            action:AddSuccessAction(function()
+                q.fertilized=true
+                if receipt then receipt.confirm() end
+            end)
             return push(a,q,action)
         elseif op=="attack" then
             local target=valid_guid(args.target_guid) and G.Ents[args.target_guid]
@@ -1004,6 +1092,18 @@ function M.new(G,E)
             local item=valid_guid(args.item_guid) and carried(a,args.item_guid)
             if not item or not can_equip(a,item) then return false,"item_not_equippable" end
             q.item_guid=item.GUID
+            -- The darkness reflex may already have equipped this exact torch.
+            -- At night use the same synchronous inventory operation so no
+            -- buffered EQUIP can race the reflex between check and commit.
+            if item.prefab=="torch" then
+                local inv=a.components.inventory
+                if inv:IsItemEquipped(item) then return true end
+                if G.TheWorld and G.TheWorld.state and G.TheWorld.state.isnight then
+                    inv:Equip(item)
+                    if not inv:IsItemEquipped(item) then return false,"item_not_equippable" end
+                    return true
+                end
+            end
             q.combat_gear=(item.components.armor~=nil) or (item.components.weapon~=nil and item.components.tool==nil)
             return push(a,q,G.BufferedAction(a,nil,G.ACTIONS.EQUIP,item))
         elseif op=="unequip" then
@@ -1106,7 +1206,7 @@ function M.new(G,E)
             return
         end
         if q.op=="eat" and q.eat_complete then
-            return "completed","food_eaten",{task_key=q.args.task_key,count=q.receipt.count}
+            return "completed","food_eaten",{task_key=q.args.task_key,count=q.receipt.count,eaten_prefab=q.eaten_prefab}
         elseif q.op=="heal" and q.heal_complete then
             return "completed","healed",{task_key=q.args.task_key,count=q.receipt.count}
         elseif q.op=="refuel" and q.refuel_complete then
@@ -1223,6 +1323,11 @@ function M.new(G,E)
             end
             local lit=target and target:IsValid() and (target:HasTag("burnt") or target:HasTag("fire")
                 or (burn and burn:IsBurning()))
+            if lit and not q.site_seen then
+                local tx,tz=position(target)
+                CampMemory.lit(a,q.args.tree_guid,tx,tz,E.now())
+                q.site_seen=true
+            end
             -- Smoldering warrants retreat, but cannot confirm a charcoal fire.
             local smoldering=burn and burn.IsSmoldering and burn:IsSmoldering()
             local self_burning=a.components and a.components.burnable and a.components.burnable:IsBurning()
@@ -1234,21 +1339,32 @@ function M.new(G,E)
                 return
             end
             if lit or smoldering or self_burning then
-                if not q.retreat_started then
+                -- Heat persists ten units from the flame, beyond direct fire damage.
+                local function cool(x,z,radius)
+                    for _,e in ipairs(G.TheSim:FindEntities(x,0,z,radius,nil,{"INLIMBO","FX","DECOR"})) do
+                        if e~=a and e:IsValid() and (e:HasTag("fire") or ((e.components or {}).burnable and e.components.burnable:IsBurning())) then
+                            return false
+                        end
+                    end
+                    return true
+                end
+                local ax,az=position(a)
+                local far=(not target or not target:IsValid() or E.distance(a,target)>=10.5) and cool(ax,az,10)
+                if not far and (not q.retreat_started or (q.retreat_dest and not cool(q.retreat_dest.x,q.retreat_dest.z,10))) then
                     q.retreat_started=true
-                    q.retreat_deadline=E.now()+4
-                    local ax,az=position(a)
+                    q.retreat_deadline=q.retreat_deadline or E.now()+4
                     local tx,tz=ax,az
                     if target and target:IsValid() then tx,tz=position(target) end
                     local base=math.atan2(az-tz,ax-tx)
                     local dest
-                    for _,dist in ipairs({7,6,8,5.5}) do
-                        for _,off in ipairs({0,math.pi/6,-math.pi/6,math.pi/3,-math.pi/3,math.pi/2,-math.pi/2,math.pi}) do
+                    for _,dist in ipairs({12,13,11,14}) do
+                        for _,off in ipairs({0,math.pi/6,-math.pi/6,math.pi/3,-math.pi/3,math.pi/2,-math.pi/2}) do
                             local rx,rz=tx+math.cos(base+off)*dist,tz+math.sin(base+off)*dist
-                            if E.valid_point(a,rx,rz,14) then
+                            if E.valid_point(a,rx,rz,14) and cool(rx,rz,10.5) then
                                 local safe=true
-                                for _,e in ipairs(G.TheSim:FindEntities(rx,0,rz,4.5,nil,{"INLIMBO","FX","DECOR"})) do
-                                    if e~=a and e:IsValid() and (e:HasTag("fire") or ((e.components or {}).burnable and e.components.burnable:IsBurning())) then
+                                for i=1,5 do
+                                    local x,z=ax+(rx-ax)*i/6,az+(rz-az)*i/6
+                                    if not E.valid_point(a,x,z,14) or not cool(x,z,1.5) then
                                         safe=false;break
                                     end
                                 end
@@ -1259,7 +1375,6 @@ function M.new(G,E)
                     end
                     q.retreat_dest=dest
                 end
-                local far=not target or not target:IsValid() or E.distance(a,target)>=5.5
                 if far or not q.retreat_dest or E.now()>=(q.retreat_deadline or 0) then
                     E.stop(a)
                     if not far then return "failed","retreat_failed" end
@@ -1327,7 +1442,8 @@ function M.new(G,E)
             if inv and inv.Has and inv:Has("petals",12) then watch(a,"flowerhat") end
             if inv and inv.Has and inv:Has("pigskin",1) then watch(a,"footballhat") end
             if a.prefab=="wickerbottom" then
-                for _,id in ipairs({"birdtrap","birdcage","papyrus","book_horticulture","farm_plow_item","farm_hoe","wateringcan"}) do watch(a,id) end
+                for _,id in ipairs({"birdtrap","birdcage","papyrus","book_horticulture","farm_plow_item","farm_hoe","wateringcan",
+                    "cookpot","cutstone","shovel","rope","torch"}) do watch(a,id) end
             end
             watch(a,"backpack")
             watch(a,"axe");local bytes=0

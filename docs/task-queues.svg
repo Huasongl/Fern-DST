@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="980" viewBox="0 0 1440 980" role="img" aria-labelledby="title desc">
+<title id="title">四人伙伴怎么从目标走到行动</title><desc id="desc">AI 选择目标。控制器记住建造和探索进度。角色自主接单，遇险可中断。游戏执行结果回写进度，重要分歧交回 AI。</desc>
+<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#547383"/></marker></defs>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<rect x="0" y="0" width="1440" height="980" rx="0" fill="#f5f8fa" stroke="none" stroke-width="2"/>
+<text x="52" y="58" fill="#122f3f" font-weight="700" font-size="36" text-anchor="start">四人伙伴  /  从目标到行动</text>
+<text x="52" y="99" fill="#203a47" font-weight="400" font-size="23" text-anchor="start">AI 做选择，队列记进度。四个人可以同时行动，每个人一次只执行一个动作。</text>
+<rect x="1130" y="32" width="252" height="49" rx="16" fill="#dce8ef" stroke="none" stroke-width="2"/>
+<text x="1256" y="64" fill="#325168" font-weight="700" font-size="19" text-anchor="middle">四人独立模式   ·   任务流程</text>
+<text x="53" y="178" fill="#66828e" font-weight="700" font-size="22" text-anchor="start">01</text>
+<text x="53" y="212" fill="#203f50" font-weight="700" font-size="23" text-anchor="start">AI 规划</text>
+<text x="53" y="342" fill="#66828e" font-weight="700" font-size="22" text-anchor="start">02</text>
+<text x="53" y="376" fill="#203f50" font-weight="700" font-size="23" text-anchor="start">目标队列</text>
+<text x="53" y="517" fill="#66828e" font-weight="700" font-size="22" text-anchor="start">03</text>
+<text x="53" y="551" fill="#203f50" font-weight="700" font-size="23" text-anchor="start">个人派单</text>
+<text x="53" y="710" fill="#66828e" font-weight="700" font-size="22" text-anchor="start">04</text>
+<text x="53" y="744" fill="#203f50" font-weight="700" font-size="23" text-anchor="start">游戏执行</text>
+<text x="53" y="854" fill="#66828e" font-weight="700" font-size="22" text-anchor="start">05</text>
+<text x="53" y="888" fill="#203f50" font-weight="700" font-size="23" text-anchor="start">结果回写</text>
+<rect x="208" y="134" width="1118" height="115" rx="16" fill="#163c4e" stroke="none" stroke-width="2"/>
+<text x="236" y="179" fill="#fff" font-weight="700" font-size="27" text-anchor="start">角色 AI 根据现场决定下一步</text>
+<text x="236" y="219" fill="#def1f5" font-weight="400" font-size="22" text-anchor="start">看队伍目标、当前状态和可选方案，决定接手、改顺序、换路线、暂缓或拒绝。</text>
+<path d="M474 249 V284" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M1060 249 V284" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="208" y="286" width="536" height="129" rx="16" fill="#e5f5ee" stroke="#afdace" stroke-width="2"/>
+<text x="232" y="325" fill="#126656" font-weight="700" font-size="25" text-anchor="start">建造目标  ·  持续跟踪</text>
+<text x="232" y="362" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">一本、锅、石火坑、二本、帐篷</text>
+<text x="232" y="392" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">保留负责人、材料缺口、已做步骤与完成条件</text>
+<rect x="790" y="286" width="536" height="129" rx="16" fill="#e9f2ff" stroke="#bcd3eb" stroke-width="2"/>
+<text x="814" y="325" fill="#285e96" font-weight="700" font-size="25" text-anchor="start">探索目标  ·  独立推进</text>
+<text x="814" y="362" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">找矿区、摸清虫洞出口、确认牛群位置</text>
+<text x="814" y="392" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">发现资源就更新共享地图，供建造和生存使用</text>
+<path d="M474 415 V441 H766 V462" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M1060 415 V441 H766 V462" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="208" y="465" width="1118" height="153" rx="16" fill="#fff" stroke="#cadbe1" stroke-width="2"/>
+<text x="232" y="504" fill="#203f50" font-weight="700" font-size="24" text-anchor="start">每个角色单独判断  ·  暂停或玩家接管时不自动派单</text>
+<rect x="230" y="524" width="330" height="77" rx="9" fill="#ffede5" stroke="none" stroke-width="2"/>
+<text x="245" y="554" fill="#963e28" font-weight="700" font-size="21" text-anchor="start">有紧急危险</text>
+<text x="245" y="584" fill="#203a47" font-weight="400" font-size="19" text-anchor="start">中断避险，保留原目标</text>
+<rect x="578" y="524" width="330" height="77" rx="9" fill="#eff5f9" stroke="none" stroke-width="2"/>
+<text x="593" y="554" fill="#235a73" font-weight="700" font-size="21" text-anchor="start">安全且正在做事</text>
+<text x="593" y="584" fill="#203a47" font-weight="400" font-size="19" text-anchor="start">继续有效动作，避免反复换单</text>
+<rect x="926" y="524" width="378" height="77" rx="9" fill="#e5f5ee" stroke="none" stroke-width="2"/>
+<text x="941" y="554" fill="#126656" font-weight="700" font-size="21" text-anchor="start">安全且空闲</text>
+<text x="941" y="584" fill="#203a47" font-weight="400" font-size="19" text-anchor="start">按 AI 选择续办或接新任务</text>
+<path d="M766 618 V652" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="208" y="655" width="1118" height="95" rx="16" fill="#fff" stroke="#cadbe1" stroke-width="2"/>
+<text x="234" y="693" fill="#203f50" font-weight="700" font-size="25" text-anchor="start">个人主行动队列   →   游戏校验并执行   →   核对回执、背包和现场</text>
+<text x="234" y="728" fill="#203a47" font-weight="400" font-size="20" text-anchor="start">只执行已认可的下一步。派出点火指令、点着树、拿到炭、建好锅，分开记录。</text>
+<path d="M766 750 V778 H380 V797" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M766 750 V797" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M766 750 V778 H1154 V797" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="208" y="800" width="346" height="131" rx="16" fill="#e5f5ee" stroke="#afdace" stroke-width="2"/>
+<text x="232" y="839" fill="#136354" font-weight="700" font-size="25" text-anchor="start">步骤成功</text>
+<text x="232" y="876" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">更新实际缺口，保留主目标</text>
+<text x="232" y="906" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">按已选计划继续下一步</text>
+<rect x="592" y="800" width="346" height="131" rx="16" fill="#fff2e2" stroke="#ecd2ae" stroke-width="2"/>
+<text x="616" y="839" fill="#945027" font-weight="700" font-size="25" text-anchor="start">中断或出现新选择</text>
+<text x="616" y="876" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">先核实现状，保留进度</text>
+<text x="616" y="906" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">把分歧和可选方案交回 AI</text>
+<rect x="976" y="800" width="350" height="131" rx="16" fill="#e9f2ff" stroke="#bcd3eb" stroke-width="2"/>
+<text x="1000" y="839" fill="#285e96" font-weight="700" font-size="25" text-anchor="start">目标达成</text>
+<text x="1000" y="876" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">现场确认锅已建成</text>
+<text x="1000" y="906" fill="#304e5a" font-weight="400" font-size="20" text-anchor="start">结束任务，释放占用</text>
+<path d="M380 931 V951 H175 V441 H472" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M765 931 V964 H1364 V190 H1328" fill="none" stroke="#547383" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/>
+</g></svg>

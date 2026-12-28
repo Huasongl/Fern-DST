@@ -25,6 +25,33 @@ function M.trials(G,E,a)
     return n>=2
 end
 
+-- Match the native horticulture spell's area and exclusions. This is a
+-- count of candidates only. The spell picks its own targets asynchronously.
+function M.garden(G,E,a)
+    local x,z=E.position(a)
+    local out={candidates=0,fields=0,berries=0,grass=0,other=0,
+        settling=(a._jev_trial_ready or 0)>E.now()}
+    local exclude={"magicgrowth","player","FX","leif","pickable","stump","withered",
+        "barren","INLIMBO","silviculture","tree","winter_tree"}
+    local include={"plant","lichen","oceanvine","mushroom_farm","kelp"}
+    for _,v in ipairs(G.TheSim:FindEntities(x,0,z,30,nil,exclude,include)) do
+        local c=v.components
+        local p=c.pickable
+        local growing=p and not p:CanBePicked() and not p:IsBarren()
+            and ((not p.useexternaltimer and p.task)
+                or (p.useexternaltimer and p.regentimerexists and p.regentimerexists(v)))
+        if growing or (c.growable and c.growable.magicgrowable)
+            or (c.crop and (c.crop.rate or 0)>0)
+            or (c.harvestable and v:HasTag("mushroom_farm") and c.harvestable:CanBeHarvested()) then
+            local k=v:HasTag("farm_plant") and "fields"
+                or v.prefab:match("^berrybush") and "berries" or v.prefab=="grass" and "grass" or "other"
+            out[k]=out[k]+1
+            out.candidates=out.candidates+1
+        end
+    end
+    return out
+end
+
 function M.scan(G,E,a,h,f,safe)
     if a.prefab~="wickerbottom" or not f.near_home or not G.TheWorld.state.isday then return end
     local function offer(kind,e,material)

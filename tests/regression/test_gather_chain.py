@@ -22,6 +22,27 @@ class GatherChain(unittest.TestCase):
     def plan(self):
         return batch(self.o,dict(target_guid=1),exposed_resources(self.o),target=self.target)
 
+    def test_short_pickup_beside_verified_cooker_preserves_other_hazards(self):
+        o = self.o
+        o["buddy"].update(position=dict(x=75.82,z=19.04),taking_fire_damage=False,overheating=False)
+        meat = dict(guid=12,product="monstermeat",kind="pickup",x=74.7,z=18.44,can_take=True)
+        o["nearby"] = [meat,dict(meat,guid=13,private=True),dict(meat,guid=14,kind="pick"),
+                       dict(meat,guid=15,can_take=False),dict(meat,guid=16,x=85)]
+        fire = dict(guid=40,prefab="campfire",kind="fire",x=77.5,z=20.5,radius=4)
+        o["perception"] = dict(hazards=[fire])
+        self.assertIn(12,exposed_resources(o))
+        o["refueling"] = dict(available=True,targets=[dict(fire,lit=True)])
+        self.assertEqual(exposed_resources(o),{13,14,15,16})
+        for key in ("taking_fire_damage","overheating"):
+            for value in (True,None):
+                o["buddy"][key]=value
+                self.assertIn(12,exposed_resources(o))
+            o["buddy"][key]=False
+        for hazard in (dict(fire,guid=41),dict(fire,guid=42,prefab="acorn"),
+                       dict(fire,guid=43,kind="hostile",prefab="killerbee")):
+            o["perception"]["hazards"]=[fire,hazard]
+            self.assertIn(12,exposed_resources(o))
+
     def test_prioritize_goal_then_collect_other_useful_products(self):
         args=self.plan()
         self.assertEqual(args["follow_guids"],[2,3,4])

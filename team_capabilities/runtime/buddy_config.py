@@ -27,7 +27,6 @@ DEFAULT_FORAGER_BLOCKED = [
     "receive_item",
     "attack",
     "defend_owner",
-    "ignite_tree",
     "withdraw",
     "deposit",
     "inspect_storage",
@@ -38,7 +37,6 @@ DEFAULT_FORAGER_BLOCKED = [
 DEFAULT_TRANSPLANTER_BLOCKED = [
     "give_owner",
     "receive_item",
-    "ignite_tree",
     "withdraw",
     "deposit",
     "inspect_storage",
@@ -48,7 +46,6 @@ DEFAULT_TRANSPLANTER_BLOCKED = [
 DEFAULT_COMBAT_SCOUT_BLOCKED = [
     "give_owner",
     "receive_item",
-    "ignite_tree",
     "withdraw",
     "deposit",
     "inspect_storage",
@@ -173,7 +170,15 @@ def load_config(path: Path | None = None) -> dict:
                     "restricted_actions": [],
                 },
             )
-            buddies[slot] = _merge(default_row, row)
+            entry = _merge(default_row, row)
+            # Migrate only the former stock presets, never an operator's custom list.
+            preset = {"buddy1": DEFAULT_FORAGER_BLOCKED, "buddy3": DEFAULT_TRANSPLANTER_BLOCKED,
+                      "buddy4": DEFAULT_COMBAT_SCOUT_BLOCKED}.get(slot)
+            restricted = entry.get("restricted_actions")
+            if (preset and isinstance(restricted, list) and all(isinstance(x, str) for x in restricted)
+                    and set(restricted) == {*preset, "ignite_tree"}):
+                entry["restricted_actions"] = list(preset)
+            buddies[slot] = entry
         if buddies:
             cfg["buddies"] = buddies
     return cfg
@@ -235,6 +240,8 @@ def for_roster(cfg: dict, members: dict) -> dict:
             or not is_wendy_host(members["buddy1"] or {}, "buddy1")):
         return cfg
     actor = _wendy_capabilities(cfg)
+    if set(cfg["buddies"]["buddy1"].get("restricted_actions") or ()) == set(DEFAULT_FORAGER_BLOCKED):
+        actor["restricted_actions"] = [op for op in actor["restricted_actions"] if op != "farm_plot"]
     actor["role"] = "camp_manager"
     return {**cfg, "buddies": {"buddy1": actor}, "solo_wendy": True}
 

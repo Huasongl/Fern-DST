@@ -497,7 +497,7 @@ class Household:
                 free -= accepted
                 jobs.append(dict(id=t.get("id"), kind=g.get("type"), prefab=g.get("prefab"),
                                  reserved=dict(accepted), status=t["status"]))
-                if g.get("type")=="cook_meal" and g.get("building_id"):
+                if g.get("type") in {"cook_meal", "harvest_meal"} and g.get("building_id"):
                     jobs[-1]["building_id"]=g["building_id"]
             keep = free & Counter(KEEP)
             keep.update({k: v for k, v in free.items() if k == "seeds" or k.endswith("_seeds")})

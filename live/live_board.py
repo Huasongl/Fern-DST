@@ -18,10 +18,11 @@ portraits = {
 }
 portrait_paths = {path for idle, coding, _ in portraits.values() for path in (idle, coding)}
 actions = dict(
+    jump_wormhole="穿越虫洞",
     attack="狩猎",
     collect="采集",
     search="探索",
-    work="采集资源",
+    work="野外作业",
     equip="换装备",
     place="建造",
     move="赶路",
@@ -63,6 +64,9 @@ items = dict(
     berries_juicy="多汁浆果",
     charcoal="木炭",
     researchlab="一本",
+    researchlab2="二本",
+    tent="帐篷",
+    pickaxe="镐子",
     cookpot="烹饪锅",
     axe="斧头",
     torch="火把",
@@ -78,7 +82,26 @@ items = dict(
     seeds="种子",
     garden_digamajig="耕地机",
 )
+daily_goals = {
+    1: "探矿建一本，攒够六块炭",
+    2: "架起第一口锅",
+    3: "打肉下锅，给小克烤蘑菇",
+    4: "建石火坑，试用烤蘑菇回理智",
+    5: "播下第一块田，给小克备好蘑菇",
+    6: "建二本，做背包",
+    7: "在家分区种树苗、草和浆果丛",
+    8: "做长矛和木甲，迎战猎犬",
+    9: "搭帐篷，备好睡前口粮",
+    10: "做暖石，备冬帽和过冬口粮",
+}
+
 fix_labels = {
+    "heat_clear": "点树后撤出热区再等炭",
+    "trail_seeds": "小克顺路捡种子",
+    "dusk_supply": "黄昏先保照明，再就近收炭",
+    "openforest": "空营地附近也能分头点树",
+    "spearfirst": "探矿途中优先备齐战矛材料",
+    "bishop": "遇到主教先拉开再绕行",
     "campfire51": "营地篝火不阻塞递肉备餐",
     "campmeat50": "篝火光照边救饥秒递肉食",
     "hunt49": "火坑采石让位肥鱼优先猎肉",
@@ -166,13 +189,28 @@ def round_fixes(cfg, day):
     )[:3]
 
 
+def fire_count(con, start, world):
+    fires = set()
+    for actor, action, raw in con.execute(
+        """SELECT actor, action, detail FROM events
+           WHERE world=? AND id>=? AND kind='action_result'
+           AND action IS NOT NULL AND detail LIKE '%tree_ignited%'""",
+        (world, start),
+    ):
+        receipt = json.loads(raw)
+        if (actor in ("buddy1", "buddy2", "buddy3", "buddy4")
+                and receipt.get("status") == "completed" and receipt.get("reason") == "tree_ignited"):
+            fires.add((actor, action))
+    return len(fires)
+
+
 def daily_progress(con, start, recent, day, world):
-    if day != 4:
+    if day not in (1, 2, 4, 6, 9):
         return []
     seen = set()
-    for actor, raw in con.execute(
+    for actor, raw, receipt in con.execute(
         """
-        SELECT q.actor,q.detail FROM events q JOIN events r
+        SELECT q.actor,q.detail,r.detail FROM events q JOIN events r
         ON r.action=q.action AND r.actor=q.actor AND r.world=q.world
         WHERE q.world=? AND q.id>=? AND r.id>q.id AND q.kind='action_queued'
         AND r.kind='action_result' AND q.detail LIKE '%"place"%'
@@ -183,7 +221,9 @@ def daily_progress(con, start, recent, day, world):
         if actor not in ("buddy1", "buddy2", "buddy3", "buddy4"):
             continue
         act = json.loads(raw)
-        if act.get("op") == "place":
+        result = json.loads(receipt)
+        if (act.get("op") == "place" and result.get("reason") == "new_structure_observed"
+                and result.get("status", "completed") == "completed"):
             seen.add((act.get("args") or {}).get("recipe_id"))
     bags = []
     for slot in names:
@@ -197,7 +237,33 @@ def daily_progress(con, start, recent, day, world):
 
     pot = "cookpot" in seen
     pit = "firepit" in seen
+    def built(label, prefab):
+        done = prefab in seen
+        return [label, "已建好" if done else "待建", done]
+
+    if day == 1:
+        fires = fire_count(con, start, world)
+        gold = any((json.loads(raw).get("inventory") or {}).get("goldnugget", 0) > 0
+                   for raw, in con.execute(
+                       """SELECT detail FROM events WHERE world=? AND id>=? AND kind='observed_board'
+                          AND actor IN ('buddy1','buddy2','buddy3','buddy4') AND detail LIKE '%goldnugget%'""",
+                       (world, start)))
+        return [
+            ["探矿拿金", "已拿到金子" if gold else "未见金子入包", gold],
+            built("建一本", "researchlab"),
+            ["成功点树", f"{fires} 次", bool(fires)],
+            ["随身木炭", "已用于锅" if pot else f"{total('charcoal')}/6 块", pot or total("charcoal") >= 6],
+        ]
+    if day == 6:
+        return [built("建二本", "researchlab2")]
+    if day == 9:
+        return [built("搭帐篷", "tent")]
     stone = total("rocks") + 3 * min(total("cutstone"), 0 if pot else 3)
+    if day == 2:
+        return [
+            ["第一口锅", "已架好" if pot else "备料中", pot],
+            ["随身木炭", "已用六块" if pot else f"{total('charcoal')}/6 块", pot or total("charcoal") >= 6],
+        ]
     used = 9 * pot + 12 * pit
     return [
         ["第一口锅", "已架好" if pot else "备料中", pot],
@@ -208,6 +274,43 @@ def daily_progress(con, start, recent, day, world):
         ],
         ["锅和火坑 · 折石", str(stone + used) + "/21", stone + used >= 21],
     ]
+
+
+def action_goal(board, action):
+    """Only label evidence attached to this action. No role-based guesses."""
+    op = action.get("op")
+    if op == "ignite_tree":
+        return "起锅备炭"
+    if op == "pond_fish":
+        return "钓鱼补肉"
+    if op == "eat":
+        return "补给"
+    task_id = action.get("_task")
+    tasks = {t["id"]: t for t in board.get("tasks") or () if t.get("id")}
+    task = tasks.get(task_id, {})
+    target = task.get("target") or {}
+    products = {"researchlab":"建一本", "researchlab2":"建二本", "cookpot":"起锅",
+                "firepit":"石火坑", "tent":"建帐篷", "spear_wathgrithr":"做战矛",
+                "charcoal":"起锅备炭", "seeds":"备种", "torch":"照明", "pickaxe":"探矿"}
+    direct = {"一本建设":"建一本","建家短采":"建家补料","单鸟狩猎":"猎大肉","猎取蛙腿":"狩猎","拾取猎获":"收猎物",
+              "外出找猎场":"找肉","核实猎场":"找肉","个人照明":"照明","备好火把":"照明",
+              "备火把材料":"照明","首金协作":"探矿","矿区连采":"采矿","农田取水":"种植","补野炊材料":"做饭"}
+    if task.get("activity")=="分区移栽" or str(target.get("prefab") or "").startswith("dug_"):
+        return "移栽施肥" if target.get("type")=="fertilize" else "营地移栽"
+    if task.get("activity") in direct:
+        return direct[task["activity"]]
+    for t in tasks.values():
+        if task_id and task_id in (t.get("depends_on") or ()) and t.get("status") in ("ready","scheduled","blocked"):
+            goal=t.get("target") or {}
+            name=goal.get("recipe_id") or goal.get("prefab")
+            if name in products and (goal.get("recipe_id") or goal.get("type")=="structure"):
+                return products[name]
+    if target.get("type") in ("farm_plot","plant","harvest","fertilize"):
+        return "种植"
+    item = target.get("recipe_id") or target.get("prefab") or (action.get("args") or {}).get("recipe_id")
+    if task.get("activity")=="护卫备战":
+        return products.get(item, "探矿备战")
+    return products.get(item, "")
 
 
 def round_config():
@@ -253,14 +356,16 @@ def state(*, require_paused=False):
     )
     if meta.parent.name != session:
         return {}
-    match = re.search(r"cycles=(\d+)", meta.read_text("utf8", errors="ignore"))
-    if not match:
+    snapshot = meta.read_text("utf8", errors="ignore")
+    match = re.search(r"cycles\s*=\s*(\d+)", snapshot)
+    # The initial dawn snapshot omits zero-valued clock and season fields.
+    if not match and not re.search(r"clock\s*=\s*\{\s*\}", snapshot):
         return {}
-    day = 1 + int(match.group(1))
+    day = 1 + int(match.group(1)) if match else 1
     with save.open("rb") as f:
         f.seek(max(0, f.seek(0, 2) - 131072))
         states = re.findall(
-            rb"Server (Paused|Unpaused|Autopaused)|Received world (rollback)", f.read()
+            rb"Server (Paused|Unpaused|Autopaused|Unautopaused)|Received world (rollback)", f.read()
         )
     paused = bool(states and states[-1][0] in (b"Paused", b"Autopaused"))
     if require_paused and not paused:
@@ -272,14 +377,18 @@ def state(*, require_paused=False):
     )
     try:
         rs = con.execute(
-            'select actor,kind,detail,utc from events where id>=? and world=? and kind in ("observed_board","action_queued","action_result") order by id desc limit 1800',
+            'select actor,kind,detail,utc,task from events where id>=? and world=? and kind in ("observed_board","action_queued","action_result") order by id desc limit 1800',
             (start, world),
         )
         recent = {}
-        for a, k, d, t in rs:
+        for a, k, d, t, task in rs:
             if a not in ("buddy1", "buddy2", "buddy3", "buddy4"):
                 continue
-            recent.setdefault((a, k), (json.loads(d), t))
+            if (a, k) not in recent:
+                info = json.loads(d)
+                if k == "action_queued":
+                    info["_task"] = task
+                recent[a, k] = (info, t)
             if len(recent) == 12:
                 break
         today = daily_progress(con, start, recent, day, world)
@@ -288,6 +397,8 @@ def state(*, require_paused=False):
     if not recent:
         return {}
     rows = []
+    vitals = {}
+    objectives = {}
     for i, n in names.items():
         slot = "buddy" + str(i)
         board, _ = recent.get((slot, "observed_board"), ({}, None))
@@ -297,6 +408,17 @@ def state(*, require_paused=False):
         args = action.get("args") or {}
         p = args.get("prefab") or args.get("recipe_id")
         label = actions.get(op, "整备中")
+        if op in ("collect", "work") and not p and action.get("_task"):
+            target = next((v.get("target") or {} for v in board.get("tasks") or ()
+                           if v.get("id") == action["_task"]), {})
+            goal_item = target.get("prefab")
+            if op == "work":
+                label = {"charcoal":"砍焦树","log":"砍树","rocks":"采石","goldnugget":"挖金矿",
+                         "flint":"敲矿石"}.get(goal_item, label)
+            elif goal_item in items and not target.get("recipe_id"):
+                label = "采集" + items[goal_item]
+        if op == "search" and set(args.get("products") or ()) >= {"flint","goldnugget"}:
+            label = "探矿"
         if op == "search" and len(args.get("products", [])) == 1:
             p = args["products"][0]
             if p in items:
@@ -314,7 +436,15 @@ def state(*, require_paused=False):
             label = "等待新动向"
         if board.get("dead"):
             label = "等待复活"
+        if label not in ("等待复活","等待新动向","调整计划","整备中"):
+            goal_label = action_goal(board, action)
+            if goal_label and goal_label != label:
+                objectives[n] = goal_label
         hunger = board.get("hunger")
+        vitals[n] = {
+            key: round(board[key]) if isinstance(board.get(key), (int, float)) else None
+            for key in ("health", "sanity")
+        }
         rows.append(
             [n, label, round(hunger) if isinstance(hunger, (int, float)) else None]
         )
@@ -328,13 +458,18 @@ def state(*, require_paused=False):
         phase = "暂停中"
     if phase == "复盘中" and not paused:
         phase = "进行中"
+    goal = cfg["goal"]
+    if cfg.get("daily_plan") and cfg["phase"] == "live":
+        goal = daily_goals.get(day, goal)
     return dict(
         today=today,
         day=day,
         run=int(cfg["run"]),
         phase=phase,
         rows=rows,
-        goal=cfg["goal"][:18],
+        objectives=objectives,
+        vitals=vitals,
+        goal=goal[:18],
         fixes=round_fixes(cfg, day),
         **portrait_state(cfg),
     )
@@ -401,6 +536,7 @@ if __name__ == "__main__":
                 "run": 1,
                 "phase": "复盘中",
                 "goal": "正在改代码… · 示例预览",
+                "vitals": {name: {"health": 110, "sanity": 95} for name in names.values()},
                 "fixes": [fix_labels["twig45"], fix_labels["rock45"]],
                 "rows": [
                     ["小克", "种植", 76],

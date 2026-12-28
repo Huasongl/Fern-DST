@@ -63,12 +63,17 @@ end
 -- the picker. This applies to the first bush and to a later batch target.
 function M.start_collect(E,a,q,t)
     q.berry=nil
+    local receipt=t.kind=="pick" and E.nursery_pick and E.nursery_pick(a,t)
+    q.nursery_receipt=receipt
     if t.kind~="pick" or t.prefab~="berrybush_juicy" or t.product~="berries_juicy" then
-        return E.collect(a,t)
+        return E.collect(a,t,receipt and receipt.confirm)
     end
     local b={x=t.x,z=t.z,tried={},started=E.now()}
     q.berry=b
-    return E.collect(a,t,function() b.picked_at=E.now() end,function() b.failed=true end)
+    return E.collect(a,t,function()
+        b.picked_at=E.now()
+        if receipt then receipt.confirm() end
+    end,function() b.failed=true end)
 end
 
 local function harvest(E,a,r,q,now)
@@ -136,7 +141,7 @@ function M.collect(E,a,r,q,now)
         q.next_id=i+1
         local id=ids[i]
         local t=type(id)=="number" and E.collect_target(a,id)
-        if t and staples[t.product] and t.can_take and t.distance<=6 and E.valid_point(a,t.x,t.z,6)
+        if t and not t.set_aside and staples[t.product] and t.can_take and t.distance<=6 and E.valid_point(a,t.x,t.z,6)
             and (t.x-q.origin_x)^2+(t.z-q.origin_z)^2<=16
             and (t.product~=args.main_product or E.count(a,t.product)<args.goal_count)
             and E.clear_collect_path(a,t) then
@@ -153,7 +158,9 @@ function M.collect(E,a,r,q,now)
 end
 -- Preserve the original deadline and receipts for ordinary collection.
 function M.progress_collect(E,a,r,q,now)
-    local gained=E.count(a,q.product)>q.before
+    local delta=E.count(a,q.product)-q.before
+    local gained=delta>0
+    if gained and q.nursery_receipt then q.nursery_receipt.received(q.product,delta) end
     if q.berry then
         local status,reason=harvest(E,a,r,q,now)
         if not status then return end

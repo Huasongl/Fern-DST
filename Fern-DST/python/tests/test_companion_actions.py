@@ -46,6 +46,37 @@ class NativeBridgeTests(unittest.TestCase):
     def action(self, op, args):
         return self.bridge.action(op, self.bridge.observe()["observation_id"], args)
 
+    def test_solo_wendy_farm_requires_verified_owner_and_live_option(self):
+        s = self.state["companion"]
+        s.update(buddy_id="buddy1", host_manager=True, is_self=False, owner={"guid": 21},
+                 farm={"solo_storage": True, "options": [{"id": "pick_71"}]})
+        s["buddy"].update(prefab="wendy", guid=22)
+        s["capabilities"].append("farm_plot")
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("farm_plot", {"plot_id": "pick_71"})
+        s["owner"]["guid"] = 22
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("farm_plot", {"plot_id": "pick_72"})
+        self.assertTrue(self.action("farm_plot", {"plot_id": "pick_71"})["id"])
+
+    def test_wicker_farm_plot_uses_live_offer_not_seat(self):
+        s = self.state["companion"]
+        s.update(buddy_id="buddy1", farm={"options": [{"id": "pick_71"}]}, is_self=False)
+        s["buddy"]["prefab"] = "wickerbottom"
+        s["capabilities"].append("farm_plot")
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("farm_plot", {"plot_id": "pick_72"})
+        s["buddy"]["prefab"] = "wendy"
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("farm_plot", {"plot_id": "pick_71"})
+        s["buddy"]["prefab"] = "wickerbottom"
+        self.exchange()
+        self.assertTrue(self.action("farm_plot", {"plot_id": "pick_71"})["id"])
+
     def test_work_and_equipment_must_be_offered_by_this_actor(self):
         with self.assertRaises(BridgeError): self.action("work", {"target_guid": 5, "work": "CHOP"})
         with self.assertRaises(BridgeError): self.action("work", {"target_guid": 100, "work": "MINE"})
@@ -76,6 +107,50 @@ class NativeBridgeTests(unittest.TestCase):
 
 
 class NativeTaskTests(unittest.TestCase):
+    def test_wicker_caps_are_roast_only_and_require_live_stock(self):
+        for cap in ("green_cap", "blue_cap"):
+            for role, fresh, health, allowed in (("wendy",1,100,False),("wickerbottom",0,100,False),
+                                                  ("wickerbottom",1,30,False),("wickerbottom",1,31,True)):
+                o = snapshot()
+                o["capabilities"].append("eat")
+                o.update(is_self=False, foods=[], library={"fresh_caps": {cap:fresh}})
+                o["buddy"].update(prefab=role, health=health, inventory={cap:1})
+                runtime = CompanionTasks()
+                with self.assertRaises(ValueError):
+                    board(dict(type="eat",prefab=cap,count=1))
+                runtime.adopt(board(dict(type="eat",prefab=cap+"_cooked",count=1)),o)
+                _, op, args = runtime.next_action(o)
+                self.assertEqual(op, "eat" if allowed else "needs_replan")
+                if allowed:
+                    self.assertEqual(args["prefab"], cap)
+                    self.assertTrue(args["roast_nearby"])
+                    self.assertEqual(args["total_count"], 1)
+
+
+    def test_pickaxe_resumes_after_torch_spent_twigs_without_skipping_followup(self):
+        o = snapshot()
+        o["recipes"]["pickaxe"] = recipe("pickaxe",ready=False)
+        runtime = CompanionTasks()
+        runtime.adopt(board(dict(type="inventory",prefab="pickaxe",recipe_id="pickaxe",count=1),
+                            dict(type="inventory",prefab="flint",count=2)),o)
+        self.assertEqual(runtime.next_action(o)[2]["reason"], "ingredients_missing")
+        runtime.defer_task("t0","ingredients_missing")
+        o["buddy"]["inventory"].update(flint=3,twigs=4)
+        self.assertEqual(runtime.next_action(o)[1],"idle")
+        o["recipes"]["pickaxe"] = recipe("pickaxe")
+        self.assertEqual(runtime.next_action(o)[1:], ("craft",{"recipe_id":"pickaxe"}))
+        o["buddy"]["inventory"].update(pickaxe=1,twigs=2,flint=1)
+        self.assertEqual(runtime.view(o)["ready_task_ids"],["t1"])
+        o["buddy"]["inventory"]["flint"]=2
+        self.assertEqual(runtime.view(o)["status"],"completed")
+
+    def test_recipe_readiness_does_not_override_action_failure(self):
+        o = snapshot()
+        runtime = CompanionTasks()
+        runtime.adopt(board(dict(type="inventory",prefab="axe",recipe_id="axe",count=1)),o)
+        runtime.defer_task("t0","action_failed:busy")
+        self.assertEqual(runtime.next_action(o)[1],"idle")
+
     def test_field_roast_uses_original_eat_receipt_and_unlocks_next_job(self):
         from executor.team_runner import _field_meal_task
         observed = snapshot()

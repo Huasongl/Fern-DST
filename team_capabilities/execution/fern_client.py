@@ -3,7 +3,7 @@ import time
 from team_capabilities.camp.buddy_camp_dispatch import CampDispatch, SLOTS, duplicate_build
 from team_capabilities.camp.buddy_foundation import survival_goal
 from team_capabilities.combat.buddy_hunts import guard_short, optional_watch
-from team_capabilities.execution.buddy_autonomy import owner as decision_owner, needs_review
+from team_capabilities.execution.buddy_autonomy import owner as decision_owner, needs_review, decision_point
 from team_capabilities.execution import buddy_forage as work
 from team_capabilities.execution.buddy_forage import (
     SLOT, Forager, expedition_orders, lit_here, local_work_in_progress, plan_camp_and_pond, review_cooldown,
@@ -77,6 +77,7 @@ def with_foraging(base, *, persist_goals=False):
                 # Never throttle changed player intent or a different world / life.
                 for slot in self.versions:
                     self.review_after[slot]=(self.request_markers[slot][0],time.monotonic()+40)
+                    self.camp.goals.reviewed(slot)
 
         async def _apply(self,members,plans):
             # Discard an incompatible proposal as a unit, including its cancellations.
@@ -93,7 +94,8 @@ def with_foraging(base, *, persist_goals=False):
             if getattr(self,"local_routines",False):
                 plans={k:v for k,v in plans.items() if k in self.versions}
                 watch=(plans.get("buddy4") or {}).get("tasks") or ()
-                if watch and all(optional_watch(t) for t in watch) and guard_short(members["buddy4"]):
+                if (set(members)!=SLOTS and watch and all(optional_watch(t) for t in watch)
+                        and guard_short(members["buddy4"])):
                     # Drop only a new stand-alone patrol, never an existing order.
                     plans.pop("buddy4")
                     self.handled["buddy4"]=self.marker(members["buddy4"])
@@ -131,6 +133,7 @@ def with_foraging(base, *, persist_goals=False):
                 cfg = for_roster(load_config(), rows)
                 self._publish_state(data,cfg)
                 for slot,row in rows.items():
+                    row.pop("_ai_turn",None)
                     if row.get("observation"):
                         row["observation"].setdefault("buddy_id",slot)
                 for s in buddy_slots(cfg):
@@ -187,14 +190,22 @@ def with_foraging(base, *, persist_goals=False):
                 owners = {k:decision_owner(r,answer_ready=ready_answer and self.versions.get(k)==r.get("version")
                                              and k in self.versions) for k,r in local.items()}
                 squad=cfg.get("independent_squad") and set(local)==SLOTS
+                solo_ai = (cfg.get("solo_wendy") and set(local)=={"buddy1"}
+                           and (brain is not None or getattr(self,"companion_model",None) is not None))
                 review=set()
                 if self.local_routines and not self.pending and now >= self.retry_at:
                     for k,r in local.items():
-                        if (not coordinated and owners[k]=="local" and r.get("ready") and survival_goal(r)
-                                and needs_review(r,self.review_after.get(k),now)
-                                and (self.marker(r)!=self.handled.get(k)
-                                     or (k in self.blocked_until and now >= self.blocked_until[k]))
-                                and self.finished.get(k)!=r.get("intent_version")):
+                        if (coordinated or owners[k]!="local" or not r.get("ready") or not survival_goal(r)
+                                or self.finished.get(k)==r.get("intent_version")):
+                            continue
+                        changed = self.marker(r)!=self.handled.get(k)
+                        if not changed and not (k in self.blocked_until and now >= self.blocked_until[k]):
+                            continue
+                        idle = (squad or solo_ai) and decision_point(r)
+                        # Completed work is a fresh choice even inside the retry
+                        # cooldown. Unchanged blocked boards still back off.
+                        previous = None if idle and changed else self.review_after.get(k)
+                        if needs_review(r,previous,now,queued=idle or squad and k in self.camp.goals.review):
                             if squad:
                                 review.add(k)
                             else:
@@ -202,6 +213,22 @@ def with_foraging(base, *, persist_goals=False):
                 busy={k for k,v in owners.items() if v in ("player","model","executor")}
                 camp_light_only=set()
                 handoff_only=review.copy()
+                # An idle actor gets the first choice. A low food bar on its own
+                # does not authorize a local scouting trip while the model thinks.
+                if squad and not coordinated and not self.pending and now>=self.retry_at:
+                    for k,r in local.items():
+                        if (owners[k]=="survival" and decision_point(r) and r.get("ready")
+                                and survival_goal(r) and not danger(r["observation"])
+                                and self.finished.get(k)!=r.get("intent_version")
+                                and self.marker(r)!=self.handled.get(k)):
+                            handoff_only.add(k)
+                if squad and self.pending:
+                    # Reserve both outstanding requests and peers finishing a
+                    # job while someone else's inference is still in flight.
+                    handoff_only.update(k for k,r in local.items()
+                                        if owners[k] in ("local","survival") and (k in self.versions or
+                                            decision_point(r) and r.get("ready") and survival_goal(r)
+                                            and self.marker(r)!=self.handled.get(k)))
                 from team_capabilities.camp.buddy_camp_pantry import lit_camp_fire
                 guard=(local["buddy4"].get("observation") or {}).get("buddy") if squad else None
                 starving=(guard and guard.get("hunger_max") and guard.get("hunger") is not None
@@ -224,7 +251,7 @@ def with_foraging(base, *, persist_goals=False):
                                     busy.add(k)
                                 elif k!="buddy4":
                                     handoff_only.add(k)
-                expedition_busy=busy|review|camp_light_only|({"buddy2"} if self.ponds.water.active else set())
+                expedition_busy=busy|handoff_only|camp_light_only|({"buddy2"} if self.ponds.water.active else set())
                 self.offers=expedition_orders(self,rows,external,restricted,expedition_busy)
                 if coordinated:
                     from team_capabilities.execution.team_orders import field_orders
@@ -234,6 +261,13 @@ def with_foraging(base, *, persist_goals=False):
                 recipients={t["target_buddy_id"] for _,t in self.camp.orders.values() if t["type"]=="give_buddy"}
                 for k in review-self.camp.orders.keys()-recipients:
                     owners[k]="model"
+                if squad:
+                    for k in handoff_only & local.keys():
+                        local[k]["_ai_turn"]=True
+                if solo_ai:
+                    # Use the same emergency-only gate between plans and while
+                    # waiting. Local errands must not invalidate a pending answer.
+                    local["buddy1"]["_ai_turn"]=True
                 managers = set(camp_manager_slots(cfg))
                 if cfg.get("duo_wendy") and set(local)=={"buddy1","buddy2"}:
                     # Wendy manages the first pot locally and also needs live recipes.

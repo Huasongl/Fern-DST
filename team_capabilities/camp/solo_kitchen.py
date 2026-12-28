@@ -430,7 +430,8 @@ def night_tree(row, shift, *, slot=SLOT, team_stock=None):
     o = row["observation"]
     w = o["world"]
     bag = _counts(o["buddy"].get("inventory"))
-    if (w.get("phase") != "night" or shift.world != w.get("world_id") or stage(row) == "meals"
+    daylight = team_stock is not None and row.get("_pot_errand") and w.get("phase") in ("day", "dusk")
+    if ((w.get("phase") != "night" and not daylight) or shift.world != w.get("world_id") or stage(row) == "meals"
             or ((o.get("recipes") or {}).get("cookpot") or {}).get("buffered")
             or (not bag["charcoal"] and (o["buddy"].get("free_slots") == 0 or len(bag) >= 15))):
         return

@@ -355,10 +355,13 @@ class PondDispatch:
         covered=(slot=="buddy1" and b.get("prefab")=="wendy" and o.get("sister_ready")
                  and w.get("phase")=="day" and b.get("health",0)>=45
                  and not o.get("sister_target") and dist(pos,home)<=20 and fish.get("rod"))
+        local_rod=(slot=="buddy4" and b.get("prefab")=="wathgrithr" and fish.get("rod")
+                   and w.get("phase")=="day" and b.get("hunger",0)>10
+                   and not any(bag.get(p) for p in ("meat","cookedmeat","froglegs","smallmeat")))
         if (not own.get("verified") or hh.get("transfers") or not _ready(slot, row)
                 or expedition_risk(o) or b.get("freezing") or b.get("overheating")
                 or not light(o) or w.get("phase") not in ("day", "dusk")
-                or any(not b.get(v+"_max") or b.get(v,0) <= .5*b[v+"_max"] and not (v=="health" and covered)
+                or any(not b.get(v+"_max") or b.get(v,0) <= .5*b[v+"_max"] and not (v=="health" and covered or v=="hunger" and local_rod)
                        for v in ("hunger", "health", "sanity"))):
             return
         if not trip and dist(pos,home)>8 and any(bag.get(p) for p in (*FISH,"froglegs")):

@@ -9,7 +9,7 @@ import time
 from collections import OrderedDict
 
 from common import autonomy
-from common.game_rules import ROAST_ONLY_MEATS
+from common.game_rules import OPTIONAL_ROAST_MEATS, ROAST_ONLY_MEATS
 from common.camp_work import SAFE_MEALS, query_meals
 from common.gather_chain import valid_batch
 from common.companion_transfer import COUNTED_TARGETS, guid, query_storage
@@ -33,7 +33,7 @@ from executor.companion_tasks import (
 from transport.http_bridge import BridgeError
 
 TERMINAL = {"completed", "failed", "interrupted"}
-OPS = {"check_rabbit_trap", "summon", "bind", "follow", "stay", "stop", "move", "collect", "recipes", "equip", "unequip", "work", "craft",
+OPS = {"jump_wormhole", "check_rabbit_trap", "summon", "bind", "follow", "stay", "stop", "move", "collect", "recipes", "equip", "unequip", "work", "craft",
        "place", "search", "visit_building", "refuel", "set_home",
        "cook_load", "start_meal", "harvest_meal", "ignite_tree", "attack",
        "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat", "harvest_rack"} | COUNTED_TARGETS | NEXTGEN_PRIMITIVES
@@ -225,6 +225,13 @@ class CompanionBridge:
             snapshot = self.state.get("companion") or {}
             if op in ({"recipes", "equip", "unequip", "work", "craft", "place", "search", "visit_building", "refuel", "ignite_tree", "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat"} | NEXTGEN_PRIMITIVES) and op not in snapshot.get("capabilities", []):
                 raise BridgeError("Companion capability unavailable; update the server mod")
+            if op == "jump_wormhole":
+                portal = args.get("target_guid")
+                if (snapshot.get("is_self") or "jump_wormhole" not in snapshot.get("capabilities", ())
+                        or type(portal) is not int or portal <= 0 or set(args) != {"target_guid"}
+                        or not any(p.get("guid")==portal and p.get("prefab")=="wormhole"
+                                   for p in (snapshot.get("perception") or {}).get("pois") or ())):
+                    raise BridgeError("Only an observed ordinary wormhole is available")
             if op == "check_rabbit_trap":
                 trap_guid = args.get("target_guid")
                 traps = (snapshot.get("camp_work") or {}).get("rabbit_traps") or ()
@@ -296,8 +303,11 @@ class CompanionBridge:
                 expected = {"prefab", "total_count", "task_key"} | extra_fields
                 if op=="eat" and args.get("prefab") in ROAST_ONLY_MEATS and args.get("roast_nearby") is not True:
                     raise BridgeError("Raw meat requires a native cooking step")
+                if op=="eat" and args.get("prefab")=="acorn" and (
+                        args.get("roast_nearby") is not True or snapshot.get("can_roast_acorn") is not True):
+                    raise BridgeError("Birchnut needs a compatible diet and native cooking")
                 if (op=="eat" and args.get("roast_nearby") is True and args.get("total_count")==1
-                        and not snapshot.get("is_self") and args.get("prefab") in (*ROAST_ONLY_MEATS,"carrot","berries","berries_juicy")):
+                        and not snapshot.get("is_self") and args.get("prefab") in (*ROAST_ONLY_MEATS,*OPTIONAL_ROAST_MEATS,"carrot","berries","berries_juicy","blue_cap","green_cap","acorn")):
                     expected.add("roast_nearby")
                 if capability not in snapshot.get("capabilities", []):
                     raise BridgeError("Companion capability unavailable; update the server mod")
@@ -345,8 +355,15 @@ class CompanionBridge:
                     raise BridgeError("Fishing requires an equipped or carried rod and an offered pond_guid")
             if op == "farm_plot":
                 opts=(snapshot.get("farm") or {}).get("options") or []
-                if (snapshot.get("buddy_id")!="buddy2" or snapshot.get("is_self") or
-                        (snapshot.get("buddy") or {}).get("prefab") not in ("wickerbottom","wilson") or
+                slot = snapshot.get("buddy_id")
+                actor = (snapshot.get("buddy") or {}).get("prefab")
+                farmer = (actor == "wickerbottom" and slot in ("buddy1", "buddy2", "buddy3", "buddy4")
+                          or actor == "wilson" and slot == "buddy2"
+                          or actor == "wendy" and slot == "buddy1" and snapshot.get("host_manager") is True
+                          and (snapshot.get("farm") or {}).get("solo_storage") is True
+                          and bool((snapshot.get("buddy") or {}).get("guid"))
+                          and snapshot["buddy"]["guid"] == (snapshot.get("owner") or {}).get("guid"))
+                if (not farmer or snapshot.get("is_self") or
                         set(args)!={"plot_id"} or not isinstance(args["plot_id"],str) or
                         not any(o.get("id")==args["plot_id"] for o in opts if isinstance(o,dict))):
                     raise BridgeError("Only a currently observed home farm action is supported")

@@ -2,7 +2,7 @@
 from collections import Counter
 
 from team_capabilities.perception.buddy_household import ACTIVE, _counts, _valid
-from common.camp_work import SAFE_MEALS, target_error, validate_target
+from common.camp_work import SAFE_MEALS, harvest_error, target_error, validate_target
 
 
 def _empty(pot):
@@ -38,11 +38,54 @@ def _cook_slot(row):
     return "buddy2"
 
 
+def pot_observations(row, slot, restricted=()):
+    """Expose per-pot choices to the planner without dispatching them."""
+    obs = row.get("observation") or {}
+    work = obs.get("camp_work") or {}
+    if not work.get("available") or "cook_meal" not in (obs.get("capabilities") or ()):
+        return []
+    taken = set(row.get("_claimed_pots") or ())
+    for peer, member in ((row.get("household") or {}).get("members") or {}).items():
+        if peer != slot:
+            taken.update(job.get("building_id") for job in member.get("jobs") or ()
+                         if job.get("kind") in {"cook_meal", "harvest_meal"})
+    fixtures = {p["building_id"]: p for p in work.get("fixtures") or ()
+                if p.get("prefab") == "cookpot" and p.get("building_id")}
+    pots = []
+    for building in (obs.get("places") or {}).get("buildings") or ():
+        bid = building.get("id")
+        if not bid or building.get("prefab") != "cookpot" or building.get("status") == "missing":
+            continue
+        pot = fixtures.get(bid) or {}
+        phase = pot.get("phase", "未在视野内")
+        item = dict(building_id=bid, 状态=phase, 已到锅边=bool(building.get("arrived")))
+        pots.append(item)
+        if building.get("status") == "unavailable" or phase == "burnt":
+            item["提示"] = "锅不可用"
+        elif not pot:
+            item["提示"] = "用 visit_building 回访，再核对锅况"
+        elif phase == "ready":
+            product = pot.get("product")
+            item["成品"] = product
+            if bid in taken or None in taken:
+                item["提示"] = "同伴已认领，先核实"
+            elif harvest_error(pot, product):
+                item["提示"] = "成品未知或暂不支持"
+            elif not {"cook_meal", "harvest_meal"}.intersection(restricted):
+                item["可取餐"] = dict(type="harvest_meal", building_id=bid, product=product)
+                item["提示"] = "可独立取餐，入包再吃。别用 inventory 到野外搜菜，别重复投料。"
+        elif phase == "unavailable":
+            item["提示"] = "烹煮中或暂不可用，稍后复查"
+        elif pot.get("contents_known"):
+            item["提示"] = "已有食材，核对配方" if pot.get("items") else "空锅，可核对配方"
+    return pots
+
+
 def reserved_pots(row):
     taken=set(row.get("_claimed_pots") or ())
     for member in (row.get("household") or {}).get("members",{}).values():
         for job in member.get("jobs") or ():
-            if job.get("kind")=="cook_meal":
+            if job.get("kind") in {"cook_meal", "harvest_meal"}:
                 taken.add(job.get("building_id"))
     # A legacy job without an identity is not proof that any pot is free.
     return taken

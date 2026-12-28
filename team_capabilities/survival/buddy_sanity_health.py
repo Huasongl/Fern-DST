@@ -111,8 +111,6 @@ SAFE_HEAL_FOODS: dict[str, dict[str, float]] = {
     "smallmeat_dried": {"health": 8.0, "sanity": 10.0, "hunger": 12.5},
     "butterflywings": {"health": 8.0, "sanity": 0.0, "hunger": 9.375},
     "honey": {"health": 3.0, "sanity": 0.0, "hunger": 9.375},
-    # Safe cooked blue cap (no -15 sanity penalty unlike raw blue_cap).
-    "blue_cap_cooked": {"health": 3.0, "sanity": 10.0, "hunger": 0.0},
 }
 
 # Safe sanity foods: default (sanity_delta, health_delta, hunger_delta).
@@ -129,7 +127,7 @@ SAFE_SANITY_FOODS: dict[str, dict[str, float]] = {
     "taffy": {"sanity": 15.0, "health": -3.0, "hunger": 25.0},
     "pumpkincookie": {"sanity": 15.0, "health": 0.0, "hunger": 37.5},
     "smallmeat_dried": {"sanity": 10.0, "health": 8.0, "hunger": 12.5},
-    "blue_cap_cooked": {"sanity": 10.0, "health": 0.0, "hunger": 0.0},
+    "blue_cap_cooked": {"sanity": 10.0, "health": -3.0, "hunger": 0.0},
 }
 
 # Sanity-restoring head gear (sanity per minute aura).
@@ -365,7 +363,7 @@ def _classify_vitals(
 def _is_food_stale_or_spoiled(row: dict[str, Any]) -> bool:
     if row.get("stale") is True or row.get("spoiled") is True:
         return True
-    for key in ("freshness_state", "spoilage", "state"):
+    for key in ("freshness_state", "freshness", "spoilage", "state"):
         val = row.get(key)
         if isinstance(val, str) and val.strip().lower() in ("stale", "spoiled", "rotten"):
             return True

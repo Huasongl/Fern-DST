@@ -1,5 +1,6 @@
 -- Next-generation safe action primitives for DST-Buddy (Lua 5.1).
 -- Enforces authentic DST safety invariants independently on the authoritative server.
+local CampMemory=require("jev_camp_memory")
 local M = {}
 
 M.CAPABILITIES = {
@@ -41,7 +42,7 @@ local SAFE_USE_ITEMS = {
 local WICKER_BOOK_SANITY_COST = {
     book_sleep = 33,
     book_horticulture = 33,
-    book_horticulture_upgraded = 50,
+    book_horticulture_upgraded = 33,
     book_silviculture = 33,
     book_tentacles = 50,
     book_birds = 50,
@@ -329,6 +330,26 @@ function M.new(G, E, Storage)
     local P = {}
     P.OPS = M.OPS
     P.CAPABILITIES = M.CAPABILITIES
+
+    function P.library(a)
+        local out={books={},fresh_caps={}}
+        local reader=a.components.reader
+        local san=a.components.sanity
+        for _,entry in ipairs(find_carried_entries(a,item_usable)) do
+            local item=entry.item
+            local key,c=item.prefab,item.components
+            if (key=="green_cap" or key=="blue_cap") and c.perishable and c.perishable:IsFresh() then
+                out.fresh_caps[key]=(out.fresh_caps[key] or 0)+(c.stackable and c.stackable:StackSize() or 1)
+            elseif (key=="book_horticulture" or key=="book_horticulture_upgraded") and c.book then
+                local cost=WICKER_BOOK_SANITY_COST[key]
+                local allowed=san and san.max>0 and (san.current-cost)/san.max>0.25
+                out.books[#out.books+1]={prefab=key,uses=c.finiteuses and c.finiteuses:GetUses(),
+                    cost=cost,above_floor=allowed or false,reader=reader and reader.Read~=nil or false}
+            end
+        end
+        if #out.books>0 then out.garden=require("jev_seed_breeding").garden(G,E,a) end
+        return out
+    end
 
     function P.can_handle(op)
         return M.OPS[op] == true
@@ -1205,12 +1226,11 @@ function M.new(G, E, Storage)
                 end
             end
 
-            local sanity_before = san and san.current or nil
-            local uses_before = item.components.finiteuses and item.components.finiteuses.GetUses
-                and item.components.finiteuses:GetUses() or nil
             local gardening = prefab=="book_horticulture" or prefab=="book_horticulture_upgraded"
-            if gardening and a._jev_companion_slot and not require("jev_seed_breeding").trials(G,E,a) then
-                return "failed", "local_trial_crop_required", { prefab = prefab }
+            if gardening then
+                local garden=require("jev_seed_breeding").garden(G,E,a)
+                if garden.settling then return "failed","growth_pending",{prefab=prefab} end
+                if garden.candidates==0 then return "failed","no_growing_plants",{prefab=prefab} end
             end
             local call_ok, read_ok, read_reason
             if a.components and a.components.reader and a.components.reader.Read then
@@ -1231,16 +1251,10 @@ function M.new(G, E, Storage)
                 local why = (type(read_reason) == "string" and read_reason ~= "") and read_reason or "book_read_failed"
                 return "failed", why, { prefab = prefab }
             end
-            if san and sanity_before and san.current >= sanity_before - 0.5 and san.DoDelta then
-                san:DoDelta(-cost)
-            end
-            if uses_before and item:IsValid() and item.components.finiteuses
-                and item.components.finiteuses.GetUses and item.components.finiteuses:GetUses() >= uses_before then
-                item.components.finiteuses:Use(1)
-            end
+            -- Native Book:OnRead owns both charges, including any character modifiers.
             local uses_left = (item:IsValid() and item.components.finiteuses and item.components.finiteuses.GetUses)
                 and item.components.finiteuses:GetUses() or 0
-            if gardening and a._jev_companion_slot then a._jev_trial_ready=E.now()+30 end
+            if gardening then a._jev_trial_ready=E.now()+8 end
             return "completed", "book_read", {
                 prefab = prefab,
                 uses_left = uses_left,
@@ -1419,6 +1433,9 @@ function M.new(G, E, Storage)
         local before = inventory_count(a, prefab)
         local drop_pt = G.Vector3(x, 0, z)
 
+        local function drop(...)
+            return CampMemory.set_aside(a,inv:DropItem(...),E.now())
+        end
         if whole_stack then
             local entries = find_carried_entries(a, function(i)
                 return i.prefab == prefab and transferable(i)
@@ -1426,7 +1443,7 @@ function M.new(G, E, Storage)
             if #entries == 0 then
                 return "failed", "item_not_carried", { prefab = prefab, dropped = 0 }
             end
-            inv:DropItem(entries[1].item, true, false, drop_pt, true)
+            drop(entries[1].item, true, false, drop_pt, true)
         else
             local remaining = count
             while remaining > 0 do
@@ -1437,11 +1454,11 @@ function M.new(G, E, Storage)
                 local item = entries[1].item
                 local sz = stack_size(item)
                 if remaining >= sz then
-                    local dropped = inv:DropItem(item, true, false, drop_pt, true)
+                    local dropped = drop(item, true, false, drop_pt, true)
                     if not dropped then break end
                     remaining = remaining - sz
                 elseif remaining == 1 then
-                    local dropped = inv:DropItem(item, false, false, drop_pt, true)
+                    local dropped = drop(item, false, false, drop_pt, true)
                     if not dropped then break end
                     remaining = remaining - 1
                 elseif item.components.stackable and item.components.stackable.Get then
@@ -1454,9 +1471,10 @@ function M.new(G, E, Storage)
                         and split.components.inventoryitem.OnDropped then
                         split.components.inventoryitem:OnDropped(false)
                     end
+                    CampMemory.set_aside(a,split,E.now())
                     remaining = 0
                 else
-                    local dropped = inv:DropItem(item, false, false, drop_pt, true)
+                    local dropped = drop(item, false, false, drop_pt, true)
                     if not dropped then break end
                     remaining = remaining - 1
                 end

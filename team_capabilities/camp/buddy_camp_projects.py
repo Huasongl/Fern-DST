@@ -452,6 +452,12 @@ class CampProjects:
                 and (k,j.get("prefab")) in self.shift.avoid)]
         active = {j.get("prefab") for j in jobs}
         projects = list(_projects(o,existing,active))
+        queue = (row.get("_goal_queue") or {}).get("建造")
+        if queue is not None:
+            # Resume accepted work only among choices still legal on this scan.
+            # A waiting project must never prevent a different, ready one.
+            projects = [(name,rec) for name,rec in projects if name == "treasurechest" or name in queue]
+            projects.sort(key=lambda pair: not (queue.get(pair[0]) or {}).get("负责人"))
         actors = (r.get("observation") or {} for k,r in rows.items() if members.get(k,{}).get("verified"))
         urgent_bed = ("tent" not in existing | active and needs_shelter(
             obs for obs in actors if (obs.get("world") or {}).get("world_id")==world))
@@ -560,6 +566,8 @@ class CampProjects:
         if priority and build_clear and MANAGER not in result:
             candidates = [k for k in ("buddy1","buddy3") if k in loads and k not in result
                           and _idle(rows[k],k,world,camp_work=True)]
+            if priority[0][0] == "cookpot":
+                candidates.sort(key=lambda k: k != self.shift.pot_lead)
             for k in candidates:
                 # Read readiness, unlocks and native building IDs from the worker's own scan.
                 obs = rows[k]["observation"]

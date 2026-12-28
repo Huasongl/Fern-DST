@@ -1,7 +1,7 @@
 """Deterministic scheduling for camp tasks, using only native action offers."""
 from collections import Counter
 
-from common.camp_work import fixture, loaded
+from common.camp_work import fixture, harvest_error, loaded
 from common.task_timing import number
 
 
@@ -16,6 +16,10 @@ def progress(task, record, state):
         task["status"] = "done"
     elif kind == "inspect_storage" and row.get("contents_known"):
         task.update(status="done", progress={"current": 1, "required": 1})
+    elif kind == "harvest_meal":
+        # A remembered pot may be visited. Only a live matching dish can be taken.
+        if row and (error := harvest_error(row, target["product"])):
+            task.update(status="blocked", blocked_reason=error)
     elif kind == "cook_meal":
         due = record.get("meal_due")
         if due is not None:
@@ -50,7 +54,10 @@ def choices(task, actions, state):
     identity = target["building_id"]
     row = fixture(state, identity) or {}
     offers = [(k, a) for k, a in actions.items() if a.get("building_id") == identity and a.get("planner_only")]
-    if kind == "cook_meal" and task.get("meal_started"):
+    if kind == "harvest_meal":
+        wanted = [(k, a) for k, a in offers if a["kind"] == "harvest_meal"
+                  and not harvest_error(row, target["product"])]
+    elif kind == "cook_meal" and task.get("meal_started"):
         wanted = [(k, a) for k, a in offers if a["kind"] == "harvest_meal"]
     elif kind == "cook_meal" and row.get("contents_known"):
         missing = Counter(target["ingredients"]) - loaded(row)
@@ -86,9 +93,9 @@ def on_completed(target, record, action, reason, state):
         if moved > 0:
             record["camp_count"] = record.get("camp_count", 0) + moved
     elif ((kind == "ignite_tree" and operation == "ignite_tree" and reason == "tree_ignited")
-            or (kind == "cook_meal" and operation == "harvest_meal" and reason == "meal_harvested:" + target["product"])):
+            or (kind in {"cook_meal", "harvest_meal"} and operation == "harvest_meal" and reason == "meal_harvested:" + target["product"])):
         record["camp_count"] = record.get("camp_count", 0) + 1
-    if kind == "cook_meal" and operation == "harvest_meal" and reason != "meal_harvested:" + target["product"]:
+    if kind in {"cook_meal", "harvest_meal"} and operation == "harvest_meal" and reason != "meal_harvested:" + target["product"]:
         record["camp_error"] = "harvest produced a different dish"
     if kind == "cook_meal" and operation == "start_meal" and reason == "pot_started":
         stamp = state.get("observed_at")
