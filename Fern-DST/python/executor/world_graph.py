@@ -19,6 +19,7 @@ MAX_SOURCES = 1024
 MAX_POIS = 128
 CLOCKWORK_SIGHTINGS = {"knight", "bishop", "rook"}
 FIELD_SITES = {"pigking", "pighouse", "spiderden"}
+FIELD_CLUES = FIELD_SITES | {"beefalo"}
 SAVE_INTERVAL_SECONDS = 15.0
 
 POI_ROOM_KEYWORDS = {
@@ -225,7 +226,7 @@ class WorldGraph:
                 # An empty pond with an unhooked catch has no timer yet. Scout later.
                 delay = max(1, seconds) if number(seconds) else 30
                 row = dict(row, fish_seen=round(now, 5), fish_due=round(now + delay / duration, 5))
-            if isinstance(row, dict) and row.get("prefab") in FIELD_SITES and number(day):
+            if isinstance(row, dict) and row.get("prefab") in FIELD_CLUES and number(day):
                 row = dict(row, seen_day=day)
             self._add_poi(row)
         if number(day):
@@ -284,7 +285,7 @@ class WorldGraph:
             **({"node_id": nid} if nid else {}),
         }
         prev = self.pois.get(key)
-        if prefab in FIELD_SITES and number(row.get("seen_day")):
+        if prefab in FIELD_CLUES and number(row.get("seen_day")):
             entry["seen_day"] = row["seen_day"]
         if prefab == "pond":
             seen, count, due = (row.get(k) for k in ("fish_seen", "fish_left", "fish_due"))
@@ -436,9 +437,9 @@ class WorldGraph:
                 **({"node_id": pnid, "hops": hops_map.get(pnid)} if pnid else {}),
             })
         poi_rows.sort(key=lambda r: (r.get("hops") if r.get("hops") is not None else 999, r["prefab"]))
-        sites = [p for p in reversed(self.pois.values()) if p["prefab"] in FIELD_SITES]
+        sites = [p for p in reversed(self.pois.values()) if p["prefab"] in FIELD_CLUES]
         notes = [{k:p[k] for k in ("prefab","x","z","seen_day") if k in p}
-                 for kind in sorted(FIELD_SITES) for p in [s for s in sites if s["prefab"] == kind][:3]]
+                 for kind in sorted(FIELD_CLUES) for p in [s for s in sites if s["prefab"] == kind][:3]]
         notes.extend(dict(p) for p in list(reversed(self.sightings.values()))[:5])
         return {
             **({"field_notes": notes} if notes else {}),

@@ -987,6 +987,9 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             if not c.combat or not c.health or c.health:IsDead()
                 or (c.follower and c.follower.leader) or not a.components.combat:CanTarget(e) then return end
             if boss(e) or personal_shadow(e) or e.prefab=="killerbee" then return end
+            -- The explicit attack rechecks the herd on every swing. Do not let
+            -- the automatic guard take over and bypass those checks.
+            if e.prefab=="beefalo" then return end
             if e.prefab=="frog" then
                 -- A second frog joining the same fight must not cancel the active swing.
                 local q=r.active
@@ -1400,6 +1403,10 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         if state.camp_work and (counts.trap or 0)>0 then
             state.camp_work.rabbit_holes=nextgen.rabbit_holes(a,entities)
+        end
+        if hosted then
+            state.beefalo_hunt=native.bell_scan(a,entities)
+            if state.beefalo_hunt then state.capabilities[#state.capabilities+1]="beefalo_bell" end
         end
         state.enemies=native.enemies(a,player,entities)
         state.guarding=r.guard_enemy~=nil

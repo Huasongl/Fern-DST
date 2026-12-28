@@ -312,6 +312,14 @@ RECIPES_BOM: dict[str, dict[str, Any]] = {
         "category": "gear",
         "label_zh": "兔耳罩",
     },
+    "beef_bell": {
+        "ingredients": {"goldnugget": 3, "flint": 1},
+        "tech": 1,
+        "output_count": 1,
+        "is_refine": False,
+        "category": "gear",
+        "label_zh": "牛铃",
+    },
     "beefalohat": {
         "ingredients": {"beefalowool": 8, "horn": 1},
         "tech": 1,

@@ -249,7 +249,7 @@ def nearby_loot(o, sweep):
         else:
             products = ("log","charcoal","twigs","pinecone","acorn") if sweep.get("work")=="CHOP" else ORE_ORDER
     elif b.get("prefab")=="wendy" and (b.get("hunger") or 0)>12:
-        products = ("tallbirdegg","gears","pigskin","silk","houndstooth","froglegs","drumstick","smallmeat","meat","spidergland","monstermeat")
+        products = ("horn","tallbirdegg","gears","beefalowool","pigskin","silk","houndstooth","froglegs","drumstick","smallmeat","meat","spidergland","monstermeat")
         if (not inv.get("abigail_flower") and not o.get("sister_summoned")
                 and not o.get("sister_ready") and not o.get("sister_active")):
             products=("abigail_flower",)+products
@@ -268,7 +268,7 @@ def nearby_loot(o, sweep):
         if sweep and (guid in sweep["seen"] or not number(r.get("x")) or not number(r.get("z"))
                 or math.hypot(sweep["x"]-r["x"],sweep["z"]-r["z"])>5):
             continue
-        if (product == "charcoal" and sweep) or product in {"silk", "pigskin", "gears", "houndstooth", "ice"}:
+        if (product == "charcoal" and sweep) or product in {"silk", "pigskin", "gears", "houndstooth", "ice", "horn", "beefalowool"}:
             if (b.get("free_slots") == 0 and not inv.get(product)
                     or product in (o.get("_unsafe_products") or ())
                     or product in (o.get("_team_claimed_products") or ())):

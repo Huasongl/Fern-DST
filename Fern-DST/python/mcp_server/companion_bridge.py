@@ -266,8 +266,14 @@ class CompanionBridge:
                     ratio = args["min_health_ratio"]
                     if type(ratio) not in {int, float} or not math.isfinite(ratio) or not 0.15 <= float(ratio) <= 0.85:
                         raise BridgeError("min_health_ratio must be between 0.15 and 0.85")
-                if not any(r.get("guid") == args["target_guid"] for r in snapshot.get("enemies", [])):
+                enemy = next((r for r in snapshot.get("enemies", []) if r.get("guid") == args["target_guid"]), None)
+                if not enemy:
                     raise BridgeError("attack requires an observed enemy target_guid")
+                hunt = snapshot.get("beefalo_hunt")
+                if enemy.get("prefab") == "beefalo" and hunt is not None and not any(
+                        e.get("guid") == args["target_guid"] and e.get("can_attack") is True
+                        for e in hunt.get("animals") or ()):
+                    raise BridgeError("beefalo_not_isolated_or_protected")
             if op == "ignite_tree":
                 if (set(args) != {"tree_guid"} or type(args.get("tree_guid")) is not int
                         or not any(r.get("guid") == args["tree_guid"] and r.get("status") == "ignitable"

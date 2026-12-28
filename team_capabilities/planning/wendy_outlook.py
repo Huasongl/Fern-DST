@@ -4,14 +4,14 @@ from collections import Counter
 from team_capabilities.camp.buddy_camp import materials
 
 SUPPLIES = frozenset("""
-log twigs cutgrass pinecone torch rocks flint pigskin silk houndstooth rope ice
+goldnugget beef_bell horn beefalowool log twigs cutgrass pinecone torch rocks flint pigskin silk houndstooth rope ice
 berries acorn carrot meat smallmeat monstermeat meatballs bonestew sewing_kit
 heatrock footballhat hambat gears spidergland armorwood winterhat beefalohat
 earmuffshat pickaxe spear hammer
 """.split())
 HUNTS = {"spider", "spider_warrior", "spiderqueen", "spiderden", "knight",
          "bishop", "rook", "pigman", "tallbird", "hound"}
-DROPS = {"silk", "spidergland", "monstermeat", "pigskin", "meat", "gears", "houndstooth"}
+DROPS = {"horn", "beefalowool", "silk", "spidergland", "monstermeat", "pigskin", "meat", "gears", "houndstooth"}
 
 
 def fields(row, keys):
@@ -45,11 +45,15 @@ def extra_costs(recipes, stock):
     result = {}
     for label, group in (("帐篷和针线包", ("tent", "sewing_kit")),
                          ("猪皮帽和火腿棒", ("footballhat", "hambat")),
+                         ("牛铃和牛角帽", ("beef_bell", "beefalohat")),
                          ("另做暖石", ("heatrock",)),
                          ("另备营火和火把", ("campfire", "torch"))):
+        if "beefalohat" in group and stock.get("beefalohat"):
+            result[label] = {"已备牛角帽": True}
+            continue
         bill, unknown = [], []
         for item in group:
-            if item in {"sewing_kit", "footballhat", "hambat"} and stock.get(item):
+            if item in {"sewing_kit", "footballhat", "hambat", "beef_bell", "beefalohat"} and stock.get(item):
                 continue
             recipe = recipes.get(item) or {}
             if recipe.get("buffered"):
@@ -85,6 +89,7 @@ def outlook(obs, board):
         "各方案按随身单独试算": extra_costs(obs.get("recipes") or {}, stock),
         "姐姐": {k:obs[k] for k in ("sister_summoned", "sister_health", "sister_health_max",
                   "sister_distance", "sister_target", "sister_active", "sister_combat_hits") if k in obs},
+        "牛铃和牛群": obs.get("beefalo_hunt"),
         "附近蛛巢": [fields(p, "guid x z stage health guards_inside")
                   for p in sight.get("pois") or () if p.get("prefab") == "spiderden"],
         "可见战况": [fields(t, "prefab guid distance health health_max targeting_buddy x z")

@@ -28,8 +28,9 @@ CAPABILITIES = {"collect", "move", "follow", "stay", "recipes", "equip", "unequi
                 "heal", "thermal", "refuel", "home", "hunger", "cook_meal", "ignite_tree", "combat",
                 "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat",
                 "use_inventory_item", "ignite_ground_item", "drop_item_stack",
-                "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent"}
+                "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent", "beefalo_bell"}
 NEXTGEN_PRIMITIVES = frozenset({
+    "beefalo_bell",
     "use_inventory_item",
     "ignite_ground_item",
     "drop_item_stack",
@@ -118,6 +119,7 @@ NEXTGEN_CAMP_ENRICH_OPS = frozenset({
     "kite_to_landmark",
 })
 NEXTGEN_ALLOWED_FIELDS = {
+    "beefalo_bell": {"target_guid", "bell_action"},
     "use_inventory_item": {"prefab", "camp_x", "camp_z", "target_guid"},
     "ignite_ground_item": {"prefab", "target_guid", "camp_x", "camp_z", "x", "z"},
     "drop_item_stack": {"prefab", "count", "whole_stack"},
@@ -223,7 +225,7 @@ def _parse_optional_camp_coords(raw, clean):
 
 
 def validate_nextgen_args(op, raw):
-    """Validate schema, whitelists, and static safety invariants for the 7 next-gen primitives."""
+    """Validate schema, whitelists, and static safety invariants for next-gen primitives."""
     if op not in NEXTGEN_PRIMITIVES:
         raise ValueError("Unsupported next-gen primitive: " + str(op))
     if not isinstance(raw, dict):
@@ -232,6 +234,11 @@ def validate_nextgen_args(op, raw):
     extra = set(raw) - allowed
     if extra:
         raise ValueError(f"Unsupported arguments for {op}: {', '.join(sorted(str(k) for k in extra)[:6])}")
+
+    if op == "beefalo_bell":
+        if not _is_pos_int(raw.get("target_guid")) or raw.get("bell_action") not in ("bind", "release"):
+            raise ValueError("beefalo_bell requires a positive target_guid and bind or release")
+        return dict(raw)
 
     if op == "use_inventory_item":
         prefab = raw.get("prefab")
@@ -365,6 +372,17 @@ def check_nextgen_safety(op, args, snapshot):
     snap = snapshot if isinstance(snapshot, dict) else {}
     buddy = snap.get("buddy") or {}
     world = snap.get("world") or {}
+
+    if op == "beefalo_bell":
+        info = snap.get("beefalo_hunt") or {}
+        flag = "can_" + args["bell_action"]
+        if (snap.get("host_manager") is not True or not _is_pos_int(buddy.get("guid"))
+                or (snap.get("owner") or {}).get("guid") != buddy["guid"]
+                or not _is_pos_int(info.get("bell_guid")) or info.get("other_bond")
+                or not any(e.get("guid") == args["target_guid"] and e.get(flag) is True
+                           for e in info.get("animals") or ())):
+            return ("bell_or_beefalo_unavailable", "Recheck the visible animal and carried hunting bell")
+        return None
 
     if op == "use_inventory_item":
         prefab = args["prefab"]
@@ -554,7 +572,7 @@ def _drop_retry_key(target):
     product = target.get("prefab")
     if product == "log":
         return "missing_logs"  # Keep compatibility with existing task records.
-    if product in ("ice", "silk", "gears", "pigskin", "houndstooth"):
+    if product in ("ice", "silk", "gears", "pigskin", "houndstooth", "horn", "beefalowool"):
         return "missing_" + product
 
 
@@ -710,7 +728,7 @@ def validate_target(target, *, supported=CAPABILITIES):
                 "use_inventory_item": "use_inventory_item", "ignite_ground_item": "ignite_ground_item",
                 "drop_item_stack": "drop_item_stack", "deploy_structure_item": "deploy_structure_item",
                 "give_entity": "give_entity", "kite_to_landmark": "kite_to_landmark",
-                "sleep_in_tent": "sleep_in_tent",
+                "sleep_in_tent": "sleep_in_tent", "beefalo_bell": "beefalo_bell",
                 "move_to": "move", "return_owner": "follow", "follow": "follow", "stay": "stay"}
     if kind not in required or required[kind] not in supported:
         raise ValueError("Unsupported companion task target/capability: " + str(kind))
@@ -719,6 +737,7 @@ def validate_target(target, *, supported=CAPABILITIES):
               "explore": {"type", "cells", "direction", "stop_on_products", "stop_on_pois"},
               "farm_plot": {"type","plot_id"},
               "pond_fish": {"type", "pond_guid"},
+              "beefalo_bell": {"type"} | NEXTGEN_ALLOWED_FIELDS["beefalo_bell"],
               "deploy": {"type", "prefab", "count", "x", "z", "radius", "nursery"},
               "fertilize": {"type", "count", "plant_guid"},
               "dry_meat": {"type", "building_id", "prefab"},
@@ -1616,6 +1635,11 @@ class CompanionTasks:
                 record["dry_done"] = True
                 return True
         if record and task and task["target"]["type"] in NEXTGEN_PRIMITIVES and action.get("status") == "completed":
+            if task["target"]["type"] == "beefalo_bell":
+                target = task["target"]
+                expected = "beefalo_bound" if target["bell_action"] == "bind" else "beefalo_released"
+                if action.get("reason") != expected or (action.get("data") or {}).get("target_guid") != target["target_guid"]:
+                    return False
             record["nextgen_done"] = True
             return True
         if record and task and task["target"]["type"] in STORAGE_TARGETS:
@@ -2253,6 +2277,11 @@ class CompanionTasks:
                         else:
                             navigation.append((task, "waiting", {}))
                         continue
+                if chosen.get("prefab") == "beefalo" and observed.get("beefalo_hunt") is not None:
+                    if ("target_guid" not in target or not any(
+                            e.get("guid") == chosen["guid"] and e.get("can_attack") is True
+                            for e in observed["beefalo_hunt"].get("animals") or ())):
+                        return task, "needs_replan", {"reason":"beefalo_not_isolated_or_protected"}
                 gear_guid = self._combat_gear_equip(observed, chosen.get("prefab"))
                 if gear_guid is not None:
                     return task, "equip", {"item_guid": gear_guid}

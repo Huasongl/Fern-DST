@@ -60,6 +60,9 @@ local function ensure_pairing_loaded()
 end
 AddPrefabPostInit("wilson",function(inst) Presentation.attach(G,inst) end)
 AddPlayerPostInit(function(inst) Presentation.attach(G,inst) end)
+AddPrefabPostInit("beef_bell",function(inst)
+    if G.TheWorld.ismastersim then require("jev_beefalo_bell").attach(inst) end
+end)
 AddPrefabPostInit("pighouse",function(inst)
     if not G.TheWorld.ismastersim then return end
     inst:ListenForEvent("onbuilt",function(house) house._jev_player_house=true end)

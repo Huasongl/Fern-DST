@@ -1,10 +1,10 @@
 -- One authoritative actor/executor per actual RPC sender.
 local M={}
-local OPS={jump_wormhole=true,check_rabbit_trap=true,summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
+local OPS={beefalo_bell=true,jump_wormhole=true,check_rabbit_trap=true,summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
     recipes=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,search=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,visit_building=true,refuel=true,set_home=true,
     cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,
     use_inventory_item=true,ignite_ground_item=true,drop_item_stack=true,deploy_structure_item=true,give_entity=true,kite_to_landmark=true,sleep_in_tent=true}
-local NATIVE={check_rabbit_trap=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,refuel=true,set_home=true,
+local NATIVE={beefalo_bell=true,check_rabbit_trap=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,refuel=true,set_home=true,
     cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,
     use_inventory_item=true,ignite_ground_item=true,drop_item_stack=true,deploy_structure_item=true,give_entity=true,kite_to_landmark=true,sleep_in_tent=true}
 local function finite(v) return type(v)=="number" and v==v and math.abs(v)<1e7 end
@@ -72,7 +72,7 @@ function M.new(env)
             r.buddy._jev_pending_bin=nil
         end
         r.active=nil
-        if reason=="low_health_retreat" then
+        if reason=="low_health_retreat" or reason=="beefalo_not_isolated_or_protected" then
             r.combat_stance_until=nil;r.combat_min_hp=nil
         elseif status=="completed" and (q.op=="attack" or (q.op=="equip" and q.combat_gear)) then
             r.combat_stance_until=env.now()+2.0
@@ -318,7 +318,11 @@ function M.new(env)
                 req.origin_x,req.origin_z=target.x,target.z
                 if Continuous.start_collect(env,rec.buddy,req,target)==false then return false,"collect_rejected" end
             elseif NATIVE[req.op] then
-                if req.op=="use_inventory_item" then
+                if req.op=="beefalo_bell" then
+                    if not valid_guid(a_args.target_guid) or (a_args.bell_action~="bind" and a_args.bell_action~="release") then
+                        return false,"invalid_bell_action"
+                    end
+                elseif req.op=="use_inventory_item" then
                     if not valid_prefab(a_args.prefab) then return false,"invalid_prefab" end
                 elseif req.op=="ignite_ground_item" then
                     if not valid_prefab(a_args.prefab) then return false,"invalid_prefab" end

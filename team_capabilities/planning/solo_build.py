@@ -182,7 +182,7 @@ def camp_facts(row):
     extras = ("shovel", "farm_hoe", "wateringcan", "papyrus", "book_horticulture",
               "book_horticulture_upgraded", "bookstation", "birdtrap", "birdcage") if wicker else ()
     if (obs.get("buddy") or {}).get("prefab") == "wendy":
-        extras = ("footballhat", "hambat", "hammer", "sewing_kit", "spear", "treasurechest")
+        extras = ("beef_bell", "footballhat", "hambat", "hammer", "sewing_kit", "spear", "treasurechest")
     for key in ("researchlab", "cookpot", "cutstone", "firepit", "researchlab2",
                 "boards", "transistor", "rope", "heatrock", "winterhat", "beefalohat",
                 "earmuffshat", "tent", "icebox", "farm_plow_item") + extras:

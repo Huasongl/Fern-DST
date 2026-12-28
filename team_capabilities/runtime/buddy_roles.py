@@ -310,7 +310,7 @@ class Router:
             if patch.get("reply"):
                 await client.rpc("send_planning_reply", text=patch["reply"], version=ack["versions"][slot], buddy_id=slot)
             return True
-        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal")
+        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal beefalo_hunt")
         obs["world"] = subset(o.get("world", {}), "day phase season remaining_days_in_season seconds_until_next_phase")
         obs["recipes"] = {
             k: subset(r, "product ingredients ready placement reason")

@@ -298,7 +298,7 @@ COMPACT_TASK_TYPES = [
     "set_home", "return_home", "stay_home",
     "refuel", "hunger_ratio", "health_ratio", "thermal_comfort",
     "cook_meal", "harvest_meal", "ignite_tree", "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat",
-    "attack", "defend_owner",
+    "attack", "defend_owner", "beefalo_bell",
     "use_inventory_item", "ignite_ground_item", "drop_item_stack",
     "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent",
 ]
@@ -321,6 +321,7 @@ def team_plan_json_schema(request_ids: list[str] | None = None) -> dict:
             "whole_stack": {"type": "boolean"},
             "plot_id": {"type": "string"},
             "pond_guid": {"type": "integer"},
+            "bell_action": {"type":"string", "enum":["bind", "release"]},
             "hammer_guid": {"type": "integer"},
             "recipe_id": {"type": "string"},
             "allow_search": {"type": "boolean"},

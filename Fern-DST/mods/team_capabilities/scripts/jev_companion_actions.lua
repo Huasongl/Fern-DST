@@ -541,6 +541,15 @@ function M.new(G,E)
         a.components.locomotor:PushAction(action,true)
         return true
     end
+    local bell=require("jev_beefalo_bell").new(G,E,push)
+    A.bell_scan=bell.scan
+    local function strike(a,e)
+        local act=G.BufferedAction(a,e,G.ACTIONS.ATTACK)
+        if e.prefab=="beefalo" then
+            act.validfn=function() return bell.can_attack(a,e) end
+        end
+        return act
+    end
     local roast_meat={meat="cookedmeat",smallmeat="cookedsmallmeat",froglegs="froglegs_cooked",drumstick="drumstick_cooked",
         pondfish="fishmeat_small_cooked",fishmeat_small="fishmeat_small_cooked"}
     local optional_roast={plantmeat="plantmeat_cooked",monstermeat="cookedmonstermeat"}
@@ -751,7 +760,7 @@ function M.new(G,E)
                     local phase="closed"
                     if e:HasTag("burnt") then phase="burnt"
                     elseif stewer and stewer:IsDone() or e:HasTag("donecooking") then phase="ready"
-                    elseif stewer and stewer:IsCooking() or (c and c.CanBeOpened and not c:CanBeOpened()) then phase="unavailable"
+                    elseif stewer and stewer:IsCooking() or (c and c.canbeopened==false) then phase="unavailable"
                     elseif c and c:IsOpenedBy(a) then phase="open" end
                     local items={}
                     local known=phase~="burnt" and phase~="unavailable" and c~=nil and not c:IsOpenedByOthers(a)
@@ -866,6 +875,37 @@ function M.new(G,E)
             pcall(target.OnEntityWake,target)
         end
     end
+    -- Open once per loading session so the real pot owns animation, UI and
+    -- closing on StartCooking. An interrupted queue must not lock the pot.
+    local function open_pot(a,pot)
+        local c=pot.components.container
+        local s=pot.components.stewer
+        if not c or not s or pot:HasTag("burnt") or c.canbeopened==false
+            or c:IsOpenedByOthers(a) or s:IsCooking() or s:IsDone() then return false end
+        if not c:IsOpenedBy(a) then
+            if not c:CanOpen() then return false end
+            c:Open(a)
+            if not c:IsOpenedBy(a) then return false end
+            local function closed(_,data)
+                if data and data.doer and data.doer~=a then return end
+                if pot._jev_lid_timer then pot._jev_lid_timer:Cancel() end
+                pot._jev_lid_timer=nil
+                pot._jev_lid_owner=nil
+                pot:RemoveEventCallback("onclose",closed)
+            end
+            pot._jev_lid_owner=a
+            pot:ListenForEvent("onclose",closed)
+        end
+        if pot._jev_lid_owner==a then
+            if pot._jev_lid_timer then pot._jev_lid_timer:Cancel() end
+            pot._jev_lid_timer=pot:DoTaskInTime(8,function()
+                pot._jev_lid_timer=nil
+                if pot.components.container==c and c:IsOpenedBy(a) then c:Close(a) end
+            end)
+        end
+        return not c:IsOpenedByOthers(a)
+    end
+
     function A.start(a,q,r)
         local args=q.args or {};local op=q.op
         if a.sg and a.sg.HasStateTag and (a.sg:HasStateTag("busy") or a.sg:HasStateTag("nointerrupt")) then
@@ -873,6 +913,7 @@ function M.new(G,E)
         end
         q.deferred=nil
         if op=="farm_plot" then return farm.run(a,q) end
+        if op=="beefalo_bell" then return bell.start(a,q) end
         if op=="pond_fish" then return fishing.start(a,q,r) end
         if op=="eat" then
             return eat(a,q,r)
@@ -891,7 +932,7 @@ function M.new(G,E)
             if not target or target.prefab~="cookpot" then return false,reason or "cookpot_missing" end
             if E.distance(a,target)>4 then return false,"cookpot_too_far" end
             local c=target.components and target.components.container
-            if not c or c:IsOpenedByOthers(a) or (c.CanBeOpened and not c:CanBeOpened()) then return false,"cookpot_busy" end
+            if not c or c:IsOpenedByOthers(a) or c.canbeopened==false then return false,"cookpot_busy" end
             local item=a.components.inventory:FindItems(function(i) return i:IsValid() and i.prefab==args.prefab end)[1]
             if not item then return false,"meal_ingredient_missing" end
             local slot
@@ -899,6 +940,10 @@ function M.new(G,E)
                 if not (c.slots or {})[s] and c:CanTakeItemInSlot(item,s) then slot=s;break end
             end
             if not slot then return false,"cookpot_full_or_rejected" end
+            if not open_pot(a,target) then return false,"cookpot_busy" end
+            if c.slots[slot] or not item:IsValid() or not c:CanTakeItemInSlot(item,slot) then
+                return false,"cookpot_full_or_rejected"
+            end
             local single=item.components.stackable and item.components.stackable:StackSize()>1 and item.components.stackable:Get(1)
                 or a.components.inventory:RemoveItem(item,false)
             if not single then return false,"ingredient_split_failed" end
@@ -911,7 +956,9 @@ function M.new(G,E)
             if E.distance(a,target)>4 then return false,"cookpot_too_far" end
             local stewer=target.components and target.components.stewer
             if not stewer or not stewer:CanCook() then return false,"cookpot_cannot_cook" end
+            if not open_pot(a,target) then return false,"cookpot_busy" end
             stewer:StartCooking(a)
+            if not stewer:IsCooking() then return false,"cookpot_cannot_cook" end
             q.meal_started=true;q.cook_seconds=30;return true
         elseif op=="harvest_meal" then
             local target,reason
@@ -1079,6 +1126,9 @@ function M.new(G,E)
             if target.prefab=="tallbird" and E.single_bird and not E.single_bird(a,target,E.now()) then
                 return false,"unsafe_single_bird"
             end
+            if target.prefab=="beefalo" and not bell.can_attack(a,target) then
+                return false,"beefalo_not_isolated_or_protected"
+            end
             q.attack_target=target
             -- Record hits on this target only. Damage alone cannot identify the attacker.
             if target.ListenForEvent and target.RemoveEventCallback then
@@ -1117,7 +1167,7 @@ function M.new(G,E)
             end
             q.last_swing=E.now()
             a.components.combat:SetTarget(target)
-            return push(a,q,G.BufferedAction(a,target,G.ACTIONS.ATTACK))
+            return push(a,q,strike(a,target))
         elseif op=="ignite_tree" then
             local target=valid_guid(args.tree_guid) and G.Ents[args.tree_guid]
             if not target or not target:IsValid() or not IGNITE_TREES[target.prefab] or target:HasTag("burnt") or target:HasTag("stump") or target:HasTag("monster") or target:HasTag("plantcreature") then
@@ -1254,6 +1304,7 @@ function M.new(G,E)
             return
         end
         if q.op=="farm_plot" and q.job then return farm.progress(a,q.job) end
+        if q.op=="beefalo_bell" then return bell.progress(q) end
         if q.op=="pond_fish" then return fishing.progress(a,q) end
         if q.op=="eat" and q.roasting and q.cooked then
             q.roasting=nil
@@ -1297,6 +1348,11 @@ function M.new(G,E)
             if dead then
                 if a.components.combat and a.components.combat.target==target then a.components.combat:SetTarget(nil) end
                 return "completed","target_killed",{target_guid=q.args.target_guid,target_prefab=q.target_prefab}
+            end
+            if target.prefab=="beefalo" and not bell.can_attack(a,target) then
+                if a.components.combat.target==target then a.components.combat:SetTarget(nil) end
+                a:ClearBufferedAction()
+                return "interrupted","beefalo_not_isolated_or_protected"
             end
             if E.passive_shadow and E.passive_shadow(a,target) then
                 if a.components.combat and a.components.combat.target==target then a.components.combat:SetTarget(nil) end
@@ -1362,7 +1418,7 @@ function M.new(G,E)
                 q.last_swing=now
                 q.swings_since_dodge=(q.swings_since_dodge or 0)+1
                 a.components.combat:SetTarget(target)
-                a.components.locomotor:PushAction(G.BufferedAction(a,target,G.ACTIONS.ATTACK),true)
+                a.components.locomotor:PushAction(strike(a,target),true)
             end
             return
         elseif q.op=="ignite_tree" then
@@ -1504,6 +1560,9 @@ function M.new(G,E)
             -- Keep the real bed recipe visible, and request a garland only when affordable.
             watch(a,"tent")
             watch(a,"sewing_kit")
+            if E.is_host_manager and E.is_host_manager(a) then
+                watch(a,"beef_bell");watch(a,"beefalohat")
+            end
             local inv=a.components.inventory
             if inv and inv.Has and inv:Has("petals",12) then watch(a,"flowerhat") end
             if inv and inv.Has and inv:Has("pigskin",1) then watch(a,"footballhat") end

@@ -400,7 +400,7 @@ def backend_class(api):
                     + "\nSTRICT target.type allowlist (NEVER invent target types like use_existing_torch; use equip {prefab:'torch'} instead): "
                     + "inventory, eat, hunger_ratio, heal, health_ratio, structure, equip, unequip, move_to, explore, "
                     + "visit_building, set_home, return_home, stay_home, refuel, thermal_comfort, cook_meal, harvest_meal, ignite_tree, "
-                    + "attack, defend_owner, farm_plot, pond_fish, deploy, fertilize, dry_meat, give_owner, give_buddy, "
+                    + "attack, defend_owner, farm_plot, pond_fish, beefalo_bell, deploy, fertilize, dry_meat, give_owner, give_buddy, "
                     + "drop_item, drop_item_stack, deposit, withdraw, inspect_storage, receive_item, follow, stay, return_owner, "
                     + "use_inventory_item, ignite_ground_item, deploy_structure_item, give_entity, kite_to_landmark, sleep_in_tent."
                     + "\nPlace target fields (prefab, count, building_id, x, z, radius, etc.) directly beside 'type' on each task; NEVER nest a 'target' object."

@@ -46,6 +46,27 @@ class NativeBridgeTests(unittest.TestCase):
     def action(self, op, args):
         return self.bridge.action(op, self.bridge.observe()["observation_id"], args)
 
+    def test_bell_checks_host_and_current_animal_before_sending(self):
+        s = self.state["companion"]
+        cow = dict(guid=90, can_bind=True, can_release=False, can_attack=False)
+        s.update(host_manager=True, owner=dict(guid=21), beefalo_hunt=dict(bell_guid=3, animals=[cow]),
+                 enemies=[dict(prefab="beefalo",guid=90)])
+        s["buddy"].update(prefab="wendy",guid=22)
+        s["capabilities"] += ["beefalo_bell", "combat"]
+        self.exchange()
+        args = dict(bell_action="bind",target_guid=90)
+        with self.assertRaises(BridgeError):
+            self.action("beefalo_bell",args)
+        s["buddy"]["guid"]=21
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("attack",dict(target_guid=90))
+        with self.assertRaises(BridgeError):
+            self.action("beefalo_bell",dict(args,bell_action="release"))
+        with self.assertRaises(BridgeError):
+            self.action("beefalo_bell",dict(args,target_guid=91))
+        self.assertEqual(self.action("beefalo_bell",args)["op"],"beefalo_bell")
+
     def test_solo_wendy_farm_requires_verified_owner_and_live_option(self):
         s = self.state["companion"]
         s.update(buddy_id="buddy1", host_manager=True, is_self=False, owner={"guid": 21},

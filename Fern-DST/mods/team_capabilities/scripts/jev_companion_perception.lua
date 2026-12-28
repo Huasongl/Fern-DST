@@ -279,6 +279,12 @@ function M.new(G,E)
         for _,e in ipairs(entities) do
             if e:IsValid() and e~=a then
                 local kind=POI_PREFABS[e.prefab]
+                -- A led or tame animal passing camp is not a new wild herd.
+                if e.prefab=="beefalo" and e.components then
+                    local c=e.components
+                    if (c.follower and c.follower.leader) or (c.domesticatable and
+                        (c.domesticatable:IsDomesticated() or c.domesticatable:GetDomestication()>0)) then kind=nil end
+                end
                 if kind then
                     local ex,ez=E.position(e)
                     local dedup=e.prefab=="beefalo" and ("beefalo:"..grid(ex)..":"..grid(ez)) or e.GUID

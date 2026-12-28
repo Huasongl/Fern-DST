@@ -52,7 +52,7 @@ def create_server(bridge, *, poll=.2, timing_path=None):
 
     @server.tool()
     def buddy_action(op: str, observation_id: str, args: dict[str, Any] | None = None, buddy_id: str | None = None) -> dict[str, Any]:
-        """Queue a native action. visit_building={building_id} accepts remembered buildings only, with up to 300 seconds of travel. work={target_guid,work:CHOP|MINE}, equip/unequip={item_guid}, craft={recipe_id}, place={recipe_id,x,z,radius?}, search={point_id,x,z,products:[prefab](0..6),timeout_seconds:0.2..8}. eat/give_owner/drop_item={prefab,total_count:1..100,task_key}; deposit/withdraw additionally require container_guid. Poll actual results."""
+        """Queue a native action. visit_building={building_id} accepts remembered buildings only, with up to 300 seconds of travel. work={target_guid,work:CHOP|MINE}, equip/unequip={item_guid}, craft={recipe_id}, place={recipe_id,x,z,radius?}, search={point_id,x,z,products:[prefab](0..6),timeout_seconds:0.2..8}. eat/give_owner/drop_item={prefab,total_count:1..100,task_key}; deposit/withdraw additionally require container_guid. Solo host beefalo_bell={target_guid,bell_action:bind|release} uses an offered beefalo_hunt animal. Move separately and recheck isolation before attack. Poll actual results."""
         if op not in {"summon", "bind", "recipes"}:
             invoke(tasks.check_manual_action, buddy_id)
         return member("action",buddy_id,op,observation_id,args)

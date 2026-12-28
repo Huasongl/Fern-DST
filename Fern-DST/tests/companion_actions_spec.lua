@@ -58,6 +58,166 @@ local function fixture()
     return w
 end
 
+local function herd_scene()
+    local w=fixture()
+    local a=w.actor
+    a.userid="host"
+    w.G.AllPlayers={a}
+    w.env.is_host_manager=function(actor) return actor==a end
+    w.G.ACTIONS.USEITEMON="USEITEMON"
+    w.G.ACTIONS.STOPUSINGITEM="STOPUSINGITEM"
+    w.G.ACTIONS.ATTACK="ATTACK"
+    w.G.TheWorld.state={isday=true}
+    w.env.now=function() return w.time end
+    function a:ClearBufferedAction() w.cleared=true end
+    a.components.combat={CanTarget=function() return true end,SetTarget=function(c,t) c.target=t end}
+    local b=w:entity(6,"beef_bell")
+    w.items={b}
+    b.components.useabletargeteditem={CanInteract=function() return not b.beef end}
+    function b:GetBeefalo() return self.beef end
+    function b:CleanUpBell() self.beef=nil end
+    require("jev_beefalo_bell").attach(b)
+    local e=w:entity(7,"beefalo",3,0,{beefalo=true})
+    e.components.combat={}
+    e.components.health={IsDead=function() return false end,maxhealth=1000,currenthealth=1000}
+    e.components.rideable={GetRider=function() return nil end,IsSaddled=function() return e.saddled end}
+    e.components.domesticatable={IsDomesticated=function() return e.domestic end,GetDomestication=function() return e.trained or 0 end}
+    e.components.follower={GetLeader=function(c) return c.leader end}
+    e.components.writeable={IsWritten=function(c) return e.named or c.text~=nil end,
+        IsBeingWritten=function(c) return c.writer~=nil end,
+        EndWriting=function(c)
+            c.writer=nil
+            if not c:IsWritten() then e.components.follower.leader=nil;b:CleanUpBell() end
+        end,
+        Write=function(c,actor,name)
+            assert(c.writer==actor)
+            if not w.reject_name then c.text=name end
+            c:EndWriting()
+        end}
+    function e:GetIsInMood() return self.mood end
+    function e:SetBeefBellOwner() self.components.follower.leader=b;b.beef=self;self.components.writeable.writer=a end
+    function e:GetBeefBellOwner() return b.beef==self and a end
+    w.other=w:entity(9,"beefalo",7,0,{beefalo=true})
+    w.bind={op="beefalo_bell",args={target_guid=7,bell_action="bind"}}
+    w.release={op="beefalo_bell",args={target_guid=7,bell_action="release"}}
+    w.attack={op="attack",args={target_guid=7}}
+    return w,a,b,e
+end
+
+test("bell links only a wild adult and a loaded hunting bell can be released",function()
+    local w,a,b,e=herd_scene()
+    local function row() return w.native.bell_scan(a,{e}).animals[1] end
+    for _,flag in ipairs({"named","saddled","mood","domestic","trained"}) do
+        e[flag]=1;assert(not row() and not w.native.start(a,w.bind,{}));e[flag]=nil
+    end
+    e.tags.baby=true;assert(not row());e.tags.baby=nil
+    e.components.follower.leader=w.other
+    assert(not w.native.start(a,w.bind,{}))
+    e.components.follower.leader=nil
+    assert(row().can_bind and not row().isolated and not row().can_attack)
+    assert(w.native.start(a,w.bind,{}) and w.action.action=="USEITEMON" and w.action.invobject==b)
+    e.mood=true;assert(not w.action.validfn());e.mood=false
+    e:SetBeefBellOwner()
+    w.action.success()
+    assert(not e.components.writeable.writer and e.components.writeable.text=="小远")
+    local s,r,d=w.native.progress(a,w.bind,{})
+    assert(s=="completed" and r=="beefalo_bound" and d.target_guid==7)
+    assert(not w.native.start(a,w.attack,{}))
+    local saved={}
+    b:OnSave(saved)
+    b._jev_lure_owner=nil;b._jev_lure_target=nil
+    assert(not w.native.start(a,w.release,{}))
+    b:OnLoad(saved)
+    a.x=60
+    assert(not row() and not w.native.start(a,w.release,{}))
+    e.x=58
+    assert(row().isolated and row().can_release and not row().can_attack)
+    assert(w.native.start(a,w.release,{}) and w.action.action=="STOPUSINGITEM" and w.action.validfn())
+    e.components.follower.leader=nil;e.components.writeable.text=nil;b:CleanUpBell();w.action.success()
+    assert(select(2,w.native.progress(a,w.release,{}))=="beefalo_released")
+    assert(row().can_attack and not b._jev_lure_owner)
+end)
+
+test("bell cancellation must not acknowledge a vanished link or take a tethered animal",function()
+    local w,a,b,e=herd_scene()
+    e.tags.hitched=true;assert(not w.native.start(a,w.bind,{}));e.tags.hitched=nil
+    w.reject_name=true
+    assert(w.native.start(a,w.bind,{}))
+    e:SetBeefBellOwner()
+    w.action.success()
+    assert(not b:GetBeefalo() and not b._jev_lure_owner)
+    assert(w.native.progress(a,w.bind,{})=="failed")
+end)
+
+test("beefalo isolation is centered on the animal and rechecked mid-combat",function()
+    local w,a,b,e=herd_scene()
+    e.x=12;w.other.x=50
+    assert(not w.native.start(a,w.attack,{}))
+    w.other.x=56
+    w.G.TheWorld.state.isspring=true
+    assert(not w.native.start(a,w.attack,{}))
+    w.G.TheWorld.state.isspring=false
+    assert(w.native.start(a,w.attack,{}) and w.action.validfn())
+    w.other.x=42
+    assert(not w.action.validfn())
+    local s,r=w.native.progress(a,w.attack,{})
+    assert(s=="interrupted" and r=="beefalo_not_isolated_or_protected" and w.cleared)
+    assert(not a.components.combat.target)
+    e:SetBeefBellOwner()
+    assert(w.native.bell_scan(a,{e}).other_bond and not w.native.start(a,w.release,{}))
+end)
+
+local function pot_scene()
+    local w=fixture()
+    local a=w.actor
+    local pot=w:entity(5,"cookpot",1,0)
+    function pot:ListenForEvent(event,fn) self[event]=fn end
+    function pot:RemoveEventCallback(event,fn) self[event]=nil end
+    function pot:DoTaskInTime(_,fn) w.timer={run=fn,Cancel=function(t) t.cancelled=true end};return w.timer end
+    w.env.place_target=function() return pot end
+    local c={slots={},opens=0}
+    local s={}
+    pot.components.container=c;pot.components.stewer=s
+    function c:IsOpenedByOthers() return self.occupied end
+    function c:IsOpenedBy(actor) return self.actor==actor end
+    function c:CanOpen() return not self.locked end
+    function c:Open(actor) self.opens=self.opens+1;if not self.denied then self.actor=actor end end
+    function c:Close(actor) self.actor=nil;if pot.onclose then pot:onclose({doer=actor}) end end
+    function c:CanTakeItemInSlot() return true end
+    function c:GiveItem(item,slot) assert(self.actor==a);self.slots[slot]=item;return true end
+    function s:IsDone() return false end
+    function s:IsCooking() return self.cooking end
+    function s:CanCook() return #c.slots==4 end
+    function s:StartCooking(actor) assert(c.actor==actor);self.cooking=true;c:Close(actor) end
+    for id=11,14 do w.items[#w.items+1]=w:entity(id,"berries") end
+    function a.components.inventory:RemoveItem(item) return table.remove(w.items,1) end
+    function w:load() return self.native.start(a,{op="cook_load",args={building_id="building:5",prefab="berries"}},{}) end
+    function w:cook() return self.native.start(a,{op="start_meal",args={building_id="building:5"}},{}) end
+    return w,c,s
+end
+
+test("one native lid open for four ingredients and native close on cooking",function()
+    local w,c,s=pot_scene()
+    for i=1,4 do assert(w:load() and c.opens==1 and #c.slots==i) end
+    assert(w:cook() and c.opens==1 and s.cooking and not c.actor and w.timer.cancelled)
+end)
+
+test("busy or unopened pot consumes nothing and an interrupted load closes only its own lid",function()
+    local w,c=pot_scene()
+    for _,flag in ipairs({"occupied","denied","locked"}) do
+        c[flag]=true;assert(not w:load() and #w.items==4);c[flag]=nil
+    end
+    assert(w:load())
+    w.timer.run()
+    assert(not c.actor and #c.slots==1)
+    c:Open(w.actor)
+    w.timer=nil
+    for i=1,3 do assert(w:load()) end
+    assert(not w.timer)
+    c.occupied=true;assert(not w:cook())
+    c.occupied=nil;assert(w:cook())
+end)
+
 test("food telemetry preserves negative effects and native eating counts successful bites only",function()
     local w=fixture()
     local a=w.actor
