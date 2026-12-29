@@ -313,6 +313,9 @@ class WickerbottomOutlookTests(unittest.TestCase):
         )
         san = sanity_check(obs, board)
         self.assertIn("blue_cap_cooked", san["蓝蘑菇生熟提示"])
+        self.assertIn("已在foods", san["蓝蘑菇生熟提示"])
+        obs_no_raw = dict(obs, foods=[row for row in obs["foods"] if row["prefab"] != "blue_cap"])
+        self.assertIn("未列在foods", sanity_check(obs_no_raw, board)["蓝蘑菇生熟提示"])
         self.assertEqual(san["现场菇点"][0]["harvestable"], True)
         revisits = san["菇点回访（上次目击，采前复查）"]
         self.assertEqual(len(revisits), 3)

@@ -305,11 +305,18 @@ def sanity_check(obs: dict[str, Any], board: dict[str, Any] | None = None) -> di
             revisit_mushrooms.append(row)
 
     fresh_caps = dict(library.get("fresh_caps") or {})
-    blue_cap_tip = (
-        "生吃blue_cap回+20血/-15理智；回理智须近火用eat(blue_cap_cooked,1)回+10理智/-3血"
-        if fresh_caps.get("blue_cap") or stock.get("blue_cap")
-        else None
+    raw_blue_in_foods = any(
+        isinstance(f, dict) and f.get("prefab") == "blue_cap"
+        for f in (obs.get("foods") or ())
     )
+    if fresh_caps.get("blue_cap") or stock.get("blue_cap"):
+        blue_cap_tip = (
+            "blue_cap已在foods可生吃(+20血+12.5饱/-15理智)；回理智须近火用eat(blue_cap_cooked,1)回+10理智/-3血(不回饱食)"
+            if raw_blue_in_foods
+            else "blue_cap未列在foods(任务板禁下eat生吃，仅作0.5配菜)；回理智须近火用eat(blue_cap_cooked,1)回+10理智/-3血(不回饱食)"
+        )
+    else:
+        blue_cap_tip = None
 
     return {
         "当前理智": round(sanity, 1) if sanity is not None else None,
