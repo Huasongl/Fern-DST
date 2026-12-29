@@ -400,6 +400,33 @@ do
     d.components.combat.target=w
     G.TheWorld.state.isnight=false
     nearby={d}
+    -- The companion has its own lease. No player control or copied host orders.
+    local peer=item("wickerbottom",78)
+    peer.Transform=w.Transform
+    peer.GetDistanceSqToInst=w.GetDistanceSqToInst
+    peer.components={combat=wc.combat,inventory=inv,health=wc.health,hunger=wc.hunger}
+    peer._jev_companion_owner="local"
+    peer._jev_companion_slot={id="buddy2"}
+    w.userid="local"
+    local other={player=w,buddy=peer,portal_auto=true}
+    d.components.combat.target=peer
+    assert(E.guard_target(other,36)==d,"armored buddy defends")
+    inv.head=nil
+    assert(not E.guard_target(other,37),"unarmored buddy")
+    inv.head=hat
+    other.lease_expired=true
+    assert(not E.guard_target(other,38),"expired lease")
+    other.lease_expired=false
+    peer._jev_companion_owner="different"
+    assert(not E.guard_target(other,39),"other owner")
+    peer._jev_companion_owner="local"
+    nearby[2]=dog(81)
+    nearby[2].components.combat.target=peer
+    assert(E.guard_target(other,40)==d,"buddy with Wendy and Abigail")
+    wc.ghostlybond.summoned=false
+    assert(not E.guard_target(other,41),"no solo pack for buddy")
+    nearby={d}
+    d.components.combat.target=w
     inv.head=nil
     wc.ghostlybond=nil
 end

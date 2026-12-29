@@ -891,9 +891,16 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     -- Wigfrid guards the team and intercepts hounds. Abigail initiates hunts.
     local guard_hounds={hound=true,icehound=true,firehound=true,mutatedhound=true}
     local guard_score
-    local function solo_defense(r,a,now)
-        -- Only the opted-in autonomous Wendy host. Never pursue passing hounds.
-        if not managed_wendy(r,a) or E.dead(a) or E.casting_sister(a) then return end
+    local function escorted_buddy(r,a)
+        local owner=r.player
+        return not r.is_self and r.portal_auto and not r.lease_expired and owner and owner~=a
+            and owner.prefab=="wendy" and owner.userid and a._jev_companion_owner==owner.userid
+            and a._jev_companion_slot and not a._jev_companion_slot.host_manager
+            and E.is_host_manager(owner)
+    end
+    local function hound_defense(r,a,now,escort)
+        -- Only counter actual attackers. Host and companions keep separate leases.
+        if E.dead(a) or E.casting_sister(a) then return end
         local c=a.components
         if not c.inventory or not c.combat or not c.health or (c.health.currenthealth or 0)<60
             or E.health_ratio(a)<.5 or not c.hunger or c.hunger.current<=5 then return end
@@ -905,6 +912,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         local head=inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)
         local armor=head and head.prefab=="footballhat" and head:IsValid() and head.components.armor
         local protected=armor and armor:GetPercent()>0
+        if escort and not protected then return end
         local min_damage=protected and 27 or 34
         if guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))<min_damage
             and not inv:FindItem(function(i) return guard_score(i)>=min_damage end) then return end
@@ -929,8 +937,19 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         if not dog or not dog:IsValid() or not dog.components.combat or dog.components.combat.target~=a
             or not dog.components.health or dog.components.health:IsDead() then return end
         if r.solo_pack>1 then
-            local bond=c.ghostlybond
-            if not protected or r.solo_pack>4 or not cover_ready(r,a,bond and bond.ghost) then return end
+            if not protected or r.solo_pack>4 then return end
+            if escort then
+                local owner=r.player
+                if not owner:IsValid() or E.dead(owner) or E.distance(a,owner)>10 then return end
+                local bond=owner.components.ghostlybond
+                local pet=bond and bond.summoned and bond.ghost
+                if not pet or not pet:IsValid() or pet._playerlink~=owner or pet._is_transparent
+                    or not pet.components.health or pet.components.health:GetPercent()<.35
+                    or E.distance(a,pet)>12 then return end
+            else
+                local bond=c.ghostlybond
+                if not cover_ready(r,a,bond and bond.ghost) then return end
+            end
         end
         local distance=E.distance(a,dog)
         if distance>7 and not protected then return end
@@ -969,7 +988,10 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     end
     function E.guard_target(r,now)
         local a=r.buddy
-        if a and r.is_self and a.prefab=="wendy" then return solo_defense(r,a,now) end
+        if a and r.is_self and managed_wendy(r,a) then return hound_defense(r,a,now,false) end
+        if a and escorted_buddy(r,a) and a.prefab~="wathgrithr" then
+            return hound_defense(r,a,now,true)
+        end
         if not a or a.prefab~="wathgrithr" or not r.portal_auto or r.is_self or a==r.player
             or not a._jev_companion_owner or E.dead(a) or not a.components.combat then return end
         local ready
@@ -1102,7 +1124,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             r.guard_swing=nil
             if trace then trace("guard_intercept",{buddy_guid=a.GUID,target_guid=target.GUID,prefab=target.prefab}) end
         end
-        if r.is_self and a.prefab=="wendy" and r.hold_dog==target then
+        if r.hold_dog==target then
             E.stop(a)
             return
         end
