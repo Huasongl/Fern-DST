@@ -640,18 +640,33 @@ function M.new(G,E)
                 end
             end
         end
-        if nut or RAW_CAPS[item.prefab] or args.roast_nearby and roast_meat[item.prefab] then return false,"need_lit_fire" end
+        -- The planner already chose this meal. At starvation, a missing
+        -- cooker must not make a fresh, edible portion impossible to eat.
+        local emergency=false
+        if args.roast_nearby and roast_meat[item.prefab] then
+            local function can_eat_now()
+                local c=item.components
+                return args.total_count==1 and not q.cooked and (not r.is_self or managed_host(a,r))
+                    and a.components.hunger and a.components.hunger.current<=0
+                    and c.perishable and c.perishable:IsFresh()
+                    and c.edible:GetHunger(a)>0 and c.edible:GetHealth(a)>=0
+            end
+            if not can_eat_now() then return false,"need_lit_fire" end
+            emergency=can_eat_now
+        end
+        if nut or RAW_CAPS[item.prefab] then return false,"need_lit_fire" end
         local action=G.BufferedAction(a,nil,G.ACTIONS.EAT,item)
         local hunger=a.components.hunger
         local before=hunger and hunger.current
         local sanity_before=recovery and a.components.sanity.current
-        action.validfn=function() return carried(a,item.GUID)==item and edible_for(a,item) and (not recovery or safe_cap(item)) end
+        action.validfn=function() return carried(a,item.GUID)==item and edible_for(a,item) and (not recovery or safe_cap(item))
+            and (not emergency or emergency()) end
         action:AddSuccessAction(function()
             if recovery and a.components.sanity.current<=sanity_before then
                 q.native_failure="meal_no_sanity_gain"
                 return
             end
-            if not recovery and q.cooked and before and hunger.current<=before then
+            if not recovery and (q.cooked or emergency) and before and hunger.current<=before then
                 q.native_failure="meal_no_hunger_gain"
                 return
             end

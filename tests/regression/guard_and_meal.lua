@@ -64,6 +64,31 @@ inv.items={meat}
 local q={op="eat",args={prefab="froglegs",total_count=1,task_key=string.rep("a",32),roast_nearby=true}}
 local ok,reason=A.start(a,q,r)
 assert(not ok and reason=="need_lit_fire",tostring(reason))
+-- A teammate handed us fresh small meat away from the fire while starving.
+do
+    local snack=item("smallmeat",88)
+    snack.components.edible={GetHunger=function() return 12.5 end,GetHealth=function() return 0 end}
+    snack.components.perishable={IsFresh=no}
+    inv.items={snack}
+    c.hunger.current=0
+    local job={op="eat",args={prefab="smallmeat",total_count=1,task_key="starving",roast_nearby=true}}
+    assert(not A.start(a,job,r),"never relax freshness")
+    snack.components.perishable.IsFresh=yes
+    assert(A.start(a,job,r))
+    local bite=pushed[#pushed]
+    assert(bite.action=="EAT" and bite.validfn())
+    c.hunger.current=1
+    assert(not bite.validfn(),"cancel emergency if fed before eating")
+    c.hunger.current=0
+    assert(bite.validfn())
+    c.hunger.current=12.5
+    bite:finish()
+    assert(job.receipt.count==1)
+    local replay={op="eat",args=job.args}
+    assert(A.start(a,replay,r) and pushed[#pushed]==bite)
+    c.hunger.current=1
+    inv.items={meat}
+end
 a._jev_cooking_fire=7
 G.Ents[7]=pit
 inv.IsFull=yes
