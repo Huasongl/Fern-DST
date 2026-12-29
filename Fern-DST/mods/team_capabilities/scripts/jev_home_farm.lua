@@ -299,12 +299,11 @@ function M.new(G,E,push)
         end
         return false,"unknown_farm_op"
     end
-    function F.progress(a,q)
+    local function verify(a,q)
         if q.native_failure then return "failed",q.native_failure end
         if not q.native_succeeded then return end
         if q.op:match("^farm_bird") then
-            if q.op=="farm_birdloot" and E.count(a,q.args.material)<=q.before then return "failed","bird_loot_missing" end
-            return "completed",q.op
+            return Breed.progress(E,a,q)
         end
         if Care.ops[q.op] then return care.progress(a,q) end
         if q.op=="farm_tend" then
@@ -342,6 +341,43 @@ function M.new(G,E,push)
         -- Native success alone does not prove loot reached the inventory.
         -- A failed verification requires a fresh observation, never blind replay.
         return "failed","reobserve_plot_and_inventory"
+    end
+    -- Load-local evidence. Never carry a previous world's or anchor's harvest into a new site.
+    local function record(a)
+        local home=a._jev_companion_places and a._jev_companion_places.home
+        if not home or not home.anchor_id then return end
+        if a._jev_garden_anchor~=home.anchor_id then
+            a._jev_garden_anchor=home.anchor_id
+            a._jev_garden_record={sown={},harvest={},seed_loot={},replanted={}}
+        end
+        return a._jev_garden_record
+    end
+    function F.progress(a,q)
+        local state,reason,data=verify(a,q)
+        if state=="completed" and not q.recorded then
+            local r=record(a)
+            if r then
+                q.recorded=true
+                local function add(t,k) if k then t[k]=(t[k] or 0)+1 end end
+                if q.op=="farm_sow" then
+                    local seed=q.args.seed
+                    add(r.sown,seed)
+                    local crop=seed and seed:match("^([a-z]+)_seeds$")
+                    if crop and (r.seed_loot[seed] or r.harvest[crop]) then add(r.replanted,seed) end
+                elseif (q.op=="farm_pick" and reason=="produce_in_inventory") or q.op=="farm_gather" then
+                    if crops[q.product] then add(r.harvest,q.product) end
+                elseif q.op=="farm_birdstore" or q.op=="farm_birdcheck" or q.op=="farm_birdset"
+                    or q.op=="farm_birdbait" or q.op=="farm_birdtomato" or q.op=="farm_birdasparagus"
+                    or q.op=="farm_birdpotato" then
+                    add(r,q.op)
+                elseif q.op=="farm_birdloot" and q.args.material:match("_seeds$") then
+                    add(r.seed_loot,q.args.material)
+                elseif q.op=="farm_tend" or q.op=="farm_water" or q.op=="farm_feed" then
+                    add(r,q.op)
+                end
+            end
+        end
+        return state,reason,data
     end
     -- Only use existing farmland at this team's actual home. Never accept model coordinates.
     local function area(a)
@@ -583,6 +619,8 @@ function M.new(G,E,push)
             end
             if best then opts[#opts+1]=best end
         end
+        report.verified=record(a)
+        report.ripe=#picks
         Breed.scan(G,E,a,home,report,safe)
         return report
     end

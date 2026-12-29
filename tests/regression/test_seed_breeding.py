@@ -223,6 +223,7 @@ class Trials(unittest.TestCase):
         self.assertEqual(self.orders()["buddy2"]["prefab"],"book_horticulture")
         self.o["buddy"]["sanity"]=60
         self.assertNotEqual(self.orders().get("buddy2",{}).get("prefab"),"book_horticulture")
+        validate_target(dict(type="farm_plot",plot_id="birdasparagus_17"))
         with self.assertRaises(ValueError):
             validate_target(dict(type="farm_plot",plot_id="birdunknown_17"))
 

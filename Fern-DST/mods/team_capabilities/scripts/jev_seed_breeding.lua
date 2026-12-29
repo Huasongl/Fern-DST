@@ -53,7 +53,7 @@ function M.garden(G,E,a)
 end
 
 function M.scan(G,E,a,h,f,safe)
-    if a.prefab~="wickerbottom" or not f.near_home or not G.TheWorld.state.isday then return end
+    if a.prefab~="wickerbottom" or not f.near_home then return end
     local function offer(kind,e,material)
         local code=kind.."_"..e.GUID
         table.insert(f.options,{id=code,action="farm_"..kind,target_guid=e.GUID,material=material})
@@ -67,38 +67,51 @@ function M.scan(G,E,a,h,f,safe)
                 if not cage or E.distance(a,e)<E.distance(a,cage) then cage=e end
             elseif e.prefab=="birdtrap" and e.components.trap then
                 if not trap or e.components.trap:IsSprung() then trap=e end
-            elseif (e.prefab=="tomato_seeds" or e.prefab=="potato_seeds" or e.prefab=="guano")
+            elseif (e.prefab=="tomato_seeds" or e.prefab=="potato_seeds" or e.prefab=="asparagus_seeds" or e.prefab=="guano")
                  and e.components.inventoryitem and not e.components.inventoryitem.owner then
                 table.insert(drops,e)
             end
         end
     end
-    if not cage then return end
-    local bird=cage.components.occupiable:GetOccupant()
-    f.cage=bird and "occupied" or "empty"
-    for _,e in ipairs(drops) do
-        if E.distance(e,cage)<=4 and E.distance(a,e)<=8 then offer("birdloot",e,e.prefab) end
+    -- Observe the cage at night too. Native interactions still require daylight.
+    f.bird_trap=trap~=nil
+    if trap then
+        local t=trap.components.trap
+        f.trap_state=t:IsSprung() and "sprung" or (t:IsBaited() and "baited" or "placed")
+        f.trap_distance=E.distance(a,trap)
     end
+    if not cage then f.cage="absent"; return end
+    local bird=cage.components.occupiable:GetOccupant()
+    local held=captive(a,cage)
+    f.bird_held=held~=nil
+    f.cage=not bird and "empty" or (bird:HasTag("bird_mutant") and "mutant" or "occupied")
+    f.cage_distance=E.distance(a,cage)
+    if not G.TheWorld.state.isday then return end
+    local pending={}
+    for _,e in ipairs(drops) do
+        if E.distance(e,cage)<=4 then
+            pending[e.prefab]=true
+            if E.distance(a,e)<=8 then offer("birdloot",e,e.prefab) end
+        end
+    end
+    f.bird_drops=pending
     if bird then
         local tr=cage.components.trader
         if not tr or bird:HasTag("bird_mutant") or E.distance(a,cage)>8 then return end
-        for _,name in ipairs({"tomato","potato","seeds"}) do
+        for _,name in ipairs({"tomato","potato","asparagus","seeds"}) do
             local v=item(a,name)
-            if v and (name~="seeds" or E.count(a,name)>8) and tr:WantsToAccept(v,a,1) then
+            if v and not pending[name.."_seeds"] and (name~="seeds" or E.count(a,name)>8) and tr:WantsToAccept(v,a,1) then
                 offer("bird"..name,cage,name)
             end
         end
         return
     end
-    local held=captive(a,cage)
-    f.bird_held=held~=nil
-    f.bird_trap=trap~=nil
     if held then
         if E.distance(a,cage)<=8 then offer("birdstore",cage) end
     elseif trap then
         if E.distance(a,trap)>8 then return end
         local t=trap.components.trap
-        if t:IsSprung() then offer("birdcheck",trap)
+        if t:IsSprung() then offer("birdcheck",trap); f.options[#f.options].cage_guid=cage.GUID
         elseif not t:IsBaited() and t:AcceptingBait() and E.count(a,"seeds")>1 then
             offer("birdbait",trap,"seeds")
         end
@@ -114,20 +127,49 @@ function M.start(G,E,push,a,q)
     local k=q.op
     local v=b.material and item(a,b.material)
     if b.material and k~="farm_birdloot" and not v then return false,"bird_item_missing" end
+    q.subject=e
+    q.item=v
+    if b.material then q.before=E.count(a,b.material) end
     local A=G.ACTIONS
     if k=="farm_birdset" then
         local x,z=E.position(a)
         return push(a,q,G.BufferedAction(a,nil,A.DROP,v,G.Vector3(x,0,z)))
-    elseif k=="farm_birdcheck" then return push(a,q,G.BufferedAction(a,e,A.CHECKTRAP))
+    elseif k=="farm_birdcheck" then
+        q.cage=G.Ents[b.cage_guid]
+        return push(a,q,G.BufferedAction(a,e,A.CHECKTRAP))
     elseif k=="farm_birdbait" then return push(a,q,G.BufferedAction(a,e,A.BAIT,v))
     elseif k=="farm_birdstore" then
         local p=captive(a,e)
         if not p then return false,"missing_bird" end
         return push(a,q,G.BufferedAction(a,e,A.STORE,p))
     elseif k=="farm_birdloot" then
-        q.before=E.count(a,b.material)
         return push(a,q,G.BufferedAction(a,e,A.PICKUP))
     end
     return push(a,q,G.BufferedAction(a,e,A.GIVE,v))
+end
+-- A successful animation is not proof that a bird was caught or a seed collected.
+function M.progress(E,a,q)
+    local op,e,mat=q.op,q.subject,q.args.material
+    local c=e and e:IsValid() and e.components
+    local ok=false
+    if op=="farm_birdloot" then
+        ok=E.count(a,mat)>q.before
+    elseif op=="farm_birdset" then
+        local v=q.item
+        ok=v and v:IsValid() and v.components.trap and v.components.inventoryitem
+            and not v.components.inventoryitem.owner and E.distance(a,v)<=8
+    elseif op=="farm_birdbait" then
+        ok=c and c.trap and (c.trap:IsBaited() or c.trap:IsSprung())
+    elseif op=="farm_birdcheck" then
+        local cage=q.cage
+        ok=cage and cage:IsValid() and cage.components.occupiable and captive(a,cage)~=nil
+    elseif op=="farm_birdstore" then
+        ok=c and c.occupiable and c.occupiable:GetOccupant()~=nil
+    elseif mat then
+        -- Feeding and recovering the crop seed are separate events.
+        ok=E.count(a,mat)<q.before
+    end
+    if ok then return "completed",op end
+    return "failed","bird_result_unverified"
 end
 return M

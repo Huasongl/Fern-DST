@@ -39,8 +39,24 @@ class WickerbottomOutlookTests(unittest.TestCase):
             "立即可食鲜粮",
             "harvest_meal",
             "wateringcan",
+            "farm_plow_item",
+            "farm_hoe",
+            "hoe_equipped",
+            "empty_mounds",
+            "farm_split",
+            "farm_fill",
             "farm_weed",
+            "birdcage",
+            "birdtrap",
+            "trial_only",
             "book_horticulture",
+            "农耕验收",
+            "D2 备种",
+            "D3 开田",
+            "D4 首播 4 株",
+            "D6 前养护",
+            "D8 首收+备笼捕鸟",
+            "D10 定向留种复种",
             "bookstation",
             "green_cap_cooked",
             "blue_cap_cooked",
@@ -311,6 +327,96 @@ class WickerbottomOutlookTests(unittest.TestCase):
         # Without ice, vegstinger must NOT be suggested
         obs_no_ice = dict(obs, buddy=dict(obs["buddy"], inventory=dict(asparagus=1, carrot=1, blue_cap=1)))
         self.assertFalse(any("vegstinger" in c for c in food_and_sharing(obs_no_ice)["可做锅菜线索"]))
+
+    def test_farm_status_reads_live_tile_tools_seeds_and_blockers(self):
+        obs = dict(
+            world=dict(season="autumn", remaining_days_in_season=6, phase="day"),
+            buddy=dict(
+                prefab="wickerbottom",
+                inventory=dict(
+                    farm_hoe=1,
+                    seeds=3,
+                    tomato_seeds=4,
+                    boards=2,
+                    rope=1,
+                    flint=2,
+                    twigs=2,
+                    log=4,
+                    cutgrass=3,
+                ),
+            ),
+            equipment=[dict(prefab="wateringcan", guid=88, equipped=False, usable=True)],
+            recipes=dict(
+                farm_plow_item=recipe(boards=3, rope=2, flint=2),
+                farm_hoe=recipe(twigs=2, flint=2),
+                wateringcan=recipe(boards=2, rope=1),
+                birdcage=recipe(papyrus=2, goldnugget=6, seeds=2),
+                boards=recipe(log=4),
+                rope=recipe(cutgrass=3),
+            ),
+            farm=dict(
+                near_home=True,
+                plowing=False,
+                fields=1,
+                plants=5,
+                dry=1,
+                untended=2,
+                empty_mounds=0,
+                hoe_equipped=False,
+                need_hammer=True,
+                empty_can=True,
+                water_trip="empty",
+                trial_only=False,
+                tile=dict(
+                    weeds_or_rot=1,
+                    nutrients=[2, 0, 4],
+                    demand=[4, 4, 0],
+                    wet=False,
+                    counts=dict(tomato=3, potato=2),
+                    family=dict(tomato=3, potato=2),
+                    giants=1,
+                    water_ready=False,
+                ),
+                options=[
+                    dict(id="sow_91_tomato_seeds", action="farm_sow", seed="tomato_seeds"),
+                    dict(id="fill_301", action="farm_fill", x=12, z=34),
+                ],
+            ),
+            camp_facts=dict(农耕验收=dict(阶段="D8首收+备笼捕鸟", 已开田=True, 已捕鸟=False)),
+        )
+        before = json.dumps(obs, sort_keys=True)
+        res = farm_status(obs)
+        self.assertEqual(before, json.dumps(obs, sort_keys=True))
+
+        self.assertEqual(res["weeds_or_rot"], 1)
+        self.assertEqual(res["农耕验收"]["阶段"], "D8首收+备笼捕鸟")
+        self.assertEqual(res["demand"], [4, 4, 0])
+        self.assertEqual(res["water_trip"], "empty")
+        self.assertTrue(res["随身种田工具"]["farm_hoe"])
+        self.assertTrue(res["随身种田工具"]["wateringcan"])
+        self.assertEqual(res["随身可播种子"], {"seeds": 3, "tomato_seeds": 4})
+        self.assertEqual(res["田块养分与作物"]["缺肥维度"], ["催长", "堆肥"])
+        self.assertEqual(res["田块养分与作物"]["巨型待敲"], 1)
+        self.assertEqual(res["种田工具缺料试算"]["园艺锄"], {"已有": True})
+        self.assertEqual(res["种田工具缺料试算"]["浇水壶"], {"已有": True})
+        self.assertEqual(res["种田工具缺料试算"]["耕地机"]["还缺"], {})
+        self.assertEqual(res["可执行田间选项"][0]["seed"], "tomato_seeds")
+        self.assertEqual(res["可执行田间选项"][1]["x"], 12)
+        blockers = res["田间阻塞提示"]
+        self.assertTrue(any("farm_hoe" in b for b in blockers))
+        self.assertTrue(any("farm_split" in b for b in blockers))
+        self.assertTrue(any("farm_fill" in b for b in blockers))
+        self.assertTrue(any("禁用园艺书" in b for b in blockers))
+
+        # Soon season change (<= 3 days) warns against opening new fields
+        obs_soon = dict(
+            world=dict(season="autumn", remaining_days_in_season=2, phase="day"),
+            buddy=dict(prefab="wickerbottom", inventory={}),
+            farm=dict(near_home=False, fields=0, plowing=False, options=[]),
+        )
+        res_soon = farm_status(obs_soon)
+        self.assertTrue(any("未近营地8格内" in b for b in res_soon["田间阻塞提示"]))
+        self.assertTrue(any("临近换季" in b for b in res_soon["田间阻塞提示"]))
 
 
 if __name__ == "__main__":

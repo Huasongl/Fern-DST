@@ -1,0 +1,127 @@
+"""Shared farming review. No task submission or cross-player plot IDs."""
+from collections import Counter
+
+from team_capabilities.food.buddy_fields import SEEDS, field_plan, stock
+
+BREEDS = ("tomato", "asparagus", "potato")
+TOOLS = ("farm_plow_item", "farm_hoe", "wateringcan", "birdtrap", "birdcage", "papyrus")
+BIRD = {
+    "farm_birdloot": "捡回种子或鸟粪", "farm_birdstore": "将活鸟放入笼中",
+    "farm_birdcheck": "查捕鸟器并核实活鸟", "farm_birdset": "安放捕鸟器",
+    "farm_birdbait": "留足播种用种后放饵", "farm_birdtomato": "用番茄换种",
+    "farm_birdasparagus": "用芦笋换种", "farm_birdpotato": "用土豆换种",
+}
+
+
+def garden_review(obs, peer=None):
+    """Both planners see the same milestones. Only the actor sees its legal moves."""
+    from team_capabilities.camp.buddy_camp import materials
+
+    members = [v for v in (obs, peer) if v and v.get("buddy")]
+    if not members:
+        return {}
+    # Wickerbottom can operate the birdcage. Fall back to a confirmed plot capability.
+    farmer = next((v for v in members if v["buddy"].get("prefab") == "wickerbottom"), None)
+    if not farmer:
+        farmer = next((v for v in members if "farm_plot" in (v.get("capabilities") or ())), None)
+    if not farmer:
+        return {}
+    other = next((v for v in members if v is not farmer), {})
+    actor = farmer["buddy"]
+    sheet = farmer.get("farm") or {}
+    world = farmer.get("world") or {}
+    day = world.get("day") or 0
+    visible = sheet.get("near_home") is True and "fields" in sheet
+    legal = "farm_plot" in (farmer.get("capabilities") or ())
+    inv = Counter(actor.get("inventory") or {})
+    carried, bank, chest = stock(farmer, sheet)
+    verified = sheet.get("verified") or {}
+    sown = verified.get("sown") or {}
+    harvest = verified.get("harvest") or {}
+    seeds = carried + bank
+    crops = {name: seeds[name + "_seeds"] for name in BREEDS}
+    at_hand = {name: inv[name] for name in BREEDS if inv[name]}
+    peer_bag = (other.get("buddy") or {}).get("inventory") or {}
+    team_items = {k: n for k, n in peer_bag.items() if k in SEEDS or k in
+                  (*BREEDS, "ice", "cutreeds", "silk", "papyrus", "log", "boards",
+                   "rope", "cutgrass", "flint", "goldnugget", "twigs", "poop", "spoiled_food")}
+    field = sheet.get("fields", 0)
+    standing = sheet.get("plants", 0) + sheet.get("ripe", 0)
+    first = sum(sown.values()) >= 4 or (visible and standing >= 4)
+    cage = sheet.get("cage")
+    raised = verified.get("replanted") or {}
+    care = {k: sheet[k] for k in ("dry", "untended", "need_shovel", "need_hammer",
+            "hazardous_weed", "empty_can", "water_trip", "site_blocked") if sheet.get(k)}
+    tile = sheet.get("tile") or {}
+    if tile.get("weeds_or_rot"):
+        care["杂草或腐败"] = tile["weeds_or_rot"]
+    nutrients = tile.get("nutrients") or ()
+    demand = tile.get("demand") or ()
+    if demand:
+        short = {label: want - have for label, want, have in
+                 zip(("催长", "堆肥", "粪肥"), demand, nutrients) if want > have}
+        if len(nutrients) < len(demand):
+            care["养分"] = "待复查"
+        elif short:
+            care["养分缺口"] = short
+    cared = any(verified.get(k) for k in ("farm_tend", "farm_water", "farm_feed"))
+    # A dispatched action, a random sprout and a fed bird prove none of the later steps.
+    home = (farmer.get("places") or {}).get("home") or {}
+    checks = [
+        (2, "确认营地", bool(home.get("anchor_id"))),
+        (2, "备四粒种", sum(seeds.values()) + sum(sown.values()) >= 4 or first),
+        (3, "耕地落成", field > 0),
+        (4, "播下四株", first),
+        (6, "照料与水肥复查", bool(visible and field and (standing or harvest) and cared and not care)),
+        (8, "首收进包", bool(harvest)),
+        (8, "捕鸟入笼", cage == "occupied"),
+        (10, "番茄或芦笋定向留种", any(crops[k] or raised.get(k + "_seeds") for k in BREEDS[:2])),
+        (10, "番茄或芦笋复种", any(raised.get(k + "_seeds") for k in BREEDS[:2])),
+    ]
+    missing = [f"D{due} {name}" for due, name, done in checks if not done and day >= due]
+    result = {
+        "耕作角色": actor.get("prefab"), "到期未核实": missing,
+        "下个检查": next((f"D{d} {name}" for d, name, done in checks if not done), "核对下一茬和库存"),
+        "地块": field if "fields" in sheet else "待核实",
+        "随身种子": dict(carried), "种子箱": dict(bank) if chest else "未核实",
+        "可换种原料": at_hand, "队友另持未交接": team_items,
+        "本次载入同营地实绩": verified,
+        "鸟笼": cage or "待近营复查", "捕鸟器": sheet.get("trap_state") or
+            ("未见" if cage else "未核实"), "活鸟在手": sheet.get("bird_held"),
+        "笼旁掉落待拾": sheet.get("bird_drops") or {},
+    }
+    if visible:
+        result.update(在田=standing, 成熟待收=sheet.get("ripe", 0), 照料缺口=care)
+    if not legal:
+        result["复查"] = "核对自家建筑和 set_home，重载后重认建筑；未收到 farm_plot 时不可猜地块。"
+    elif not visible:
+        result["复查"] = "返营近看田块与鸟笼，野外未见不算失败。"
+    if not home.get("anchor_id"):
+        result["营地"] = "尚未核实营地锚点"
+    else:
+        result["营地"] = {k:v for k,v in home.items() if k in ("prefab", "x", "z")}
+    recipes = farmer.get("recipes") or {}
+    needed = {}
+    for name in TOOLS:
+        if (name == "farm_plow_item" and (field or sheet.get("plowing"))
+                or name in ("birdcage", "papyrus") and cage in ("empty","occupied","mutant")
+                or name == "birdtrap" and (sheet.get("bird_trap") or sheet.get("bird_held") or cage == "occupied")):
+            continue
+        rec = recipes.get(name) or {}
+        if rec.get("supported") is not True:
+            continue
+        if inv[name]:
+            needed[name] = "已携带"
+        else:
+            needed[name] = {"状态": "就绪" if rec.get("ready") else rec.get("reason", "待核实"),
+                            "缺料": dict(materials(rec, recipes, inv))}
+    result["单件按耕作者库存试算"] = needed
+    if farmer is obs and legal and visible:
+        plan = field_plan(farmer, other) if "养分" not in care else {}
+        result["田间建议"] = {k: plan[k] for k in ("下一步", "种子交接", "优先播种", "补肥来源",
+            "田况", "策略", "留种缺口", "补工具", "水源") if k in plan}
+        options = sheet.get("options") or ()
+        result["捕鸟育种可选"] = [
+            {"事项": BIRD[k], "plot_id": v["id"]} for k in BIRD for v in options
+            if v.get("action") == k and v.get("id")]
+    return result

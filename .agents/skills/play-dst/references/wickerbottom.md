@@ -20,9 +20,15 @@
 
 ## 移栽、农田、书籍与书架
 
-- **移栽建配菜基地**：按「移栽复查」的 site 在营地安全区种浆果丛、草和树苗，及时施肥并验收再次成熟入包；离营扫描不全，勿把未知当零。
-- **高效农田闭环**：确认营地锚点后按「田间操作」当前 options 的 id 派 farm_plot(plot_id)。开地后种满多坑，早做 wateringcan（2 木板 + 1 草绳）去淡水池塘补水；出现 weeds_or_rot 且 need_shovel 时切铲子执行 farm_weed；缺养分用 farm_feed 补肥。建鸟笼把土豆与番茄提纯成 1:1 省肥循环，番茄同步供应蔬菜鸡尾酒。
-- **书籍与书架**：园艺书（book_horticulture，-33 理智，催长 10 株植物）需纸、种子和粪便，先扣现成纸算芦苇（避多触手）。带书看「园艺与恢复」的 uses、reader、above_floor 和 candidates（30 单位内含野生植物），值得读用 use_inventory_item(book_horticulture)，读后理智须高于上限四分之一，settling 表示结算中。魔法催长影响巨型作物，冲巨型走自然照料。建书架（bookstation）可存放并自动恢复书籍耐久。
+- **移栽建配菜基地**：按「移栽复查」site 在营地安全区移栽浆果丛、草和树苗，施肥并验收成熟入包；离营扫描不全，勿把未知当零。
+- **早期农耕验收节奏（核对共享 `observation.camp_facts.农耕验收`，与备光/首锅并轨）**：
+  - **D2 备种**：起手顺拾普通种子 `seeds`（≥4），利用自带一本免科技备齐 **耕地机 `farm_plow_item`（3 木板+2 草绳+2 燧石）**、**园艺锄 `farm_hoe`（2 枝+2 燧石）**、**浇水壶 `wateringcan`（2 木板+1 草绳）**。
+  - **D3 开田**：定营锚定 `set_home` 后，白天在营地 **8 格内（`near_home=true`）** 才刷 `farm.options`；持耕地机执行 `farm_plot(plow_*)` 开首田（`plowing=true` 等钻完，不重开；入冬 ≤3 天不再新开死茬田）。
+  - **D4 首播 4 株**：先 **`equip farm_hoe`（`hoe_equipped=true`）** 且带种子才出 `till_*`；有 `empty_mounds` 先 `sow_*` 再翻新坑，第 4 天完成首播 ≥4 株。
+  - **D6 前养护**：严格按当前 `farm.options` 的 `id` 派 `farm_plot(plot_id)`（不复用旧 `id`），顺序为 `farm_water`/`farm_fill`（空壶 `empty_can` 白天去淡水池塘补水，不去海边/冻塘）→ `farm_feed`（按 `[催长,堆肥,粪肥]` 缺口补肥）→ `farm_weed`（`weeds_or_rot` 且 `need_shovel` 切铲子，避 `hazardous_weed`）→ `farm_tend`。
+  - **D8 首收+备笼捕鸟**：首茬成熟即 `farm_pick` / `farm_gather`（巨型先 `equip hammer` 敲 `farm_split` 再拾取）；一本旁建 **鸟笼 `birdcage`（2 纸+6 金+2 种子，首做 +15 理智）**，空笼做 `birdtrap` 依序 `farm_birdset→birdbait→birdcheck→birdstore` 捕鸟入笼。
+  - **D10 定向留种复种**：有鸟后喂番茄/土豆（`farm_birdtomato`/`farm_birdpotato`）并 `farm_birdloot` 拾回 1:1 纯种（缺粪肥且种子 >8 可 `farm_birdseeds` 换鸟粪）。单块田最多 9 坑，**秋/春同块田种 4 番茄+4 土豆（留 1 空位，零耗肥自平衡+家族加成+蔬菜鸡尾酒原料）**；留种 ≥4×田块数，换季 ≤3 天冬留番茄种/夏留土豆种，首田达标（≥6 株、无干/杂草/缺肥/未照料）再开第 2 块。双人局队友外采供肉/木石/种子粪肥，小克守安全营区统筹农田与育种。
+- **书籍与书架**：园艺书（`book_horticulture`，-33 理智，催长 10 株）需纸、种子和粪便，先扣现成纸算芦苇。带书看 `uses`、`reader`、`above_floor`、`candidates`（30 格内，读后理智 > 上限 25%，`settling` 结算中）。**魔法催长使 30 格内作物失去巨型资格**：仅 `trial_only=true` 或催长移栽浆果丛/草时用 `use_inventory_item(book_horticulture)`，4:4 巨型田禁用。建书架（`bookstation`）存放并自动修补耐久。
 
 ## 不睡觉怎么稳住理智（蘑菇、鸡尾酒与格罗姆）
 

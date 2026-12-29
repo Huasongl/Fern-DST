@@ -529,19 +529,140 @@ def warmth_and_winter(obs: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+FARM_TOOLS: tuple[str, ...] = (
+    "farm_plow_item",
+    "farm_hoe",
+    "wateringcan",
+    "premiumwateringcan",
+    "shovel",
+    "hammer",
+)
+
+NUTRIENT_LABELS: tuple[str, str, str] = ("催长", "堆肥", "粪肥")
+
+
 def farm_status(obs: dict[str, Any]) -> dict[str, Any]:
-    """Summarize Wickerbottom's home farm, weeds, water, nutrients, and bird breeding."""
+    """Summarize Wickerbottom's home farm, tools, tile nutrients, weeds, water, and bird breeding."""
     farm = obs.get("farm") or {}
+    tile = farm.get("tile") if isinstance(farm.get("tile"), dict) else {}
+    actor = obs.get("buddy") or {}
+    stock = actor.get("inventory") or {}
+    equip = [e for e in obs.get("equipment") or () if isinstance(e, dict)]
+    recipes = obs.get("recipes") or {}
+    world = obs.get("world") or {}
+
     out = _fields(
         farm,
-        "near_home plowing fields plants dry untended weeds_or_rot need_shovel "
-        "need_water_refill hoe_equipped demand cage bird_trap bird_held",
+        "near_home plowing fields plants dry untended empty_mounds weeds_or_rot "
+        "need_shovel need_hammer hazardous_weed empty_can need_water_refill water_trip "
+        "hoe_equipped site_blocked trial_only demand cage bird_trap bird_held "
+        "seed_types seed_bin supplies_bin",
     )
+    if "weeds_or_rot" not in out and "weeds_or_rot" in tile:
+        out["weeds_or_rot"] = tile["weeds_or_rot"]
+    if "demand" not in out and "demand" in tile:
+        out["demand"] = tile["demand"]
+
+    held_tools: dict[str, bool] = {}
+    for tool_name in FARM_TOOLS:
+        has_tool = (type(stock.get(tool_name)) is int and stock[tool_name] > 0) or any(
+            e.get("prefab") == tool_name and e.get("usable", True) is not False for e in equip
+        )
+        if has_tool:
+            held_tools[tool_name] = True
+    out["随身种田工具"] = held_tools
+
+    carried_seeds = {
+        k: int(v)
+        for k, v in sorted(stock.items())
+        if (k == "seeds" or k.endswith("_seeds")) and type(v) is int and v > 0
+    }
+    out["随身可播种子"] = carried_seeds
+
+    if tile:
+        nutrients = tile.get("nutrients") if isinstance(tile.get("nutrients"), list) else []
+        demand = tile.get("demand") if isinstance(tile.get("demand"), list) else []
+        missing_nutrients = [
+            NUTRIENT_LABELS[i]
+            for i in range(min(3, len(nutrients), len(demand)))
+            if _num(nutrients[i]) and _num(demand[i]) and float(nutrients[i]) < float(demand[i])
+        ]
+        tile_summary: dict[str, Any] = {
+            "养分": nutrients,
+            "需求": demand,
+            "缺肥维度": missing_nutrients,
+        }
+        if tile.get("counts"):
+            tile_summary["在田作物"] = dict(tile["counts"])
+        if tile.get("family"):
+            tile_summary["邻株家族"] = dict(tile["family"])
+        if tile.get("giants"):
+            tile_summary["巨型待敲"] = tile["giants"]
+        if "water_ready" in tile:
+            tile_summary["水壶就绪"] = bool(tile["water_ready"])
+        out["田块养分与作物"] = tile_summary
+
+    tool_bills: dict[str, Any] = {}
+    for label, prefab in (
+        ("耕地机", "farm_plow_item"),
+        ("园艺锄", "farm_hoe"),
+        ("浇水壶", "wateringcan"),
+        ("鸟笼", "birdcage"),
+    ):
+        if held_tools.get(prefab) or (prefab == "birdcage" and (_has_structure(obs, "birdcage") or farm.get("cage"))):
+            tool_bills[label] = {"已有": True}
+            continue
+        rec = recipes.get(prefab) or {}
+        if rec.get("buffered"):
+            tool_bills[label] = {"还缺": {}}
+        elif rec.get("supported") and rec.get("ingredients"):
+            tool_bills[label] = {"还缺": dict(materials(rec, recipes, stock))}
+    if tool_bills:
+        out["种田工具缺料试算"] = tool_bills
+
+    blockers: list[str] = []
+    season = world.get("season")
+    rem_days = world.get("remaining_days_in_season")
+    soon_change = _num(rem_days) and float(rem_days) <= 3.0
+    fields = int(farm.get("fields") or 0)
+    empty_mounds = int(farm.get("empty_mounds") or 0)
+    if farm.get("near_home") is False:
+        blockers.append("未近营地8格内(不刷新farm.options)")
+    if soon_change:
+        blockers.append("临近换季(<=3天)，暂缓新开田或播下季失效种子")
+    if fields == 0 and not farm.get("plowing") and not held_tools.get("farm_plow_item") and not soon_change and season in ("autumn", "spring"):
+        blockers.append("尚未开田，需先做耕地机(farm_plow_item)于白天开地")
+    if farm.get("site_blocked"):
+        blockers.append("开田点被占用，需清理营地周边空地")
+    if fields >= 1 and carried_seeds and not empty_mounds and not farm.get("hoe_equipped") and not farm.get("plowing"):
+        if held_tools.get("farm_hoe"):
+            blockers.append("需先equip园艺锄(farm_hoe)才能翻土出till选项")
+        else:
+            blockers.append("需先做并装备园艺锄(farm_hoe)才能翻土开坑")
+    if farm.get("need_shovel"):
+        blockers.append("有杂草/残骸需装备铲子(shovel)执行farm_weed")
+    if farm.get("need_hammer"):
+        blockers.append("有巨型作物需装备锤子(hammer)执行farm_split后拾取")
+    if farm.get("hazardous_weed"):
+        blockers.append("田内有危险杂草，避开硬挖")
+    if farm.get("empty_can") or farm.get("need_water_refill"):
+        blockers.append("水壶已空，白天安全时去淡水池塘执行farm_fill补水")
+    if tile.get("counts") and farm.get("trial_only") is not True:
+        blockers.append("已有具名作物生长中，禁用园艺书以免失去巨型资格")
+    if blockers:
+        out["田间阻塞提示"] = blockers
+
     out["可执行田间选项"] = [
-        _fields(opt, "id action material product")
+        _fields(opt, "id action seed material product x z")
         for opt in farm.get("options") or ()
         if isinstance(opt, dict) and opt.get("id")
     ][:10]
+    camp_facts = obs.get("camp_facts") if isinstance(obs.get("camp_facts"), dict) else {}
+    farm_acceptance = camp_facts.get("农耕验收")
+    if isinstance(farm_acceptance, dict):
+        out["农耕验收"] = dict(farm_acceptance)
+    elif farm_acceptance is not None:
+        out["农耕验收"] = farm_acceptance
     return out
 
 

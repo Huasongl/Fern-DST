@@ -278,11 +278,15 @@ def camp_facts(row, *, peer=None):
     if (obs.get("buddy") or {}).get("prefab") == "wendy":
         _wendy_facts(facts, obs, tasks, stock, row.get("current_task_board") or {})
     if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
+        from team_capabilities.planning.garden_progress import garden_review
+        review = garden_review(obs, peer)
+        if review:
+            facts["农耕验收"] = review
         farm = obs.get("farm") or {}
         if "farm_plot" in (obs.get("capabilities") or ()):
             field = {k: farm[k] for k in ("near_home","plowing","fields","plants","dry","untended",
                                          "hoe_equipped","hazardous_weed") if k in farm}
-            field["options"] = [{k: item[k] for k in ("id","action","material") if k in item}
+            field["options"] = [{k: item[k] for k in ("id","action","material","seed","product") if k in item}
                                 for item in farm.get("options") or () if item.get("id")]
             facts["田间操作"] = field
     if (option := menu(obs, tasks)):

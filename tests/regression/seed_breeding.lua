@@ -79,6 +79,36 @@ G.Ents[20]=seed
 seed.components.inventoryitem={}
 objects={cage,seed}
 action("pickup")
+local report={options={},near_home=true,plants=0}
+B.scan(G,E,a,a,report,yes)
+assert(report.cage=="occupied" and report.bird_drops.tomato_seeds and #report.options==1)
+local pickup={op="farm_birdloot",args=report.options[1]}
+assert(B.start(G,E,push,a,pickup))
+assert(B.progress(E,a,pickup)=="failed")
+own("tomato_seeds",1)
+assert(B.progress(E,a,pickup)=="completed")
+bag.tomato_seeds=nil
+bag.tomato=nil
+own("asparagus",1)
+local view={options={},near_home=true,plants=0}
+objects={cage}
+B.scan(G,E,a,a,view,yes)
+assert(view.options[1].action=="farm_birdasparagus")
+local give={op=view.options[1].action,args=view.options[1]}
+assert(B.start(G,E,push,a,give))
+assert(B.progress(E,a,give)=="failed")
+bag.asparagus=nil
+assert(B.progress(E,a,give)=="completed")
+local store={op="farm_birdstore",subject=cage,args={}}
+assert(B.progress(E,a,store)=="completed")
+bird=nil
+assert(B.progress(E,a,store)=="failed")
+G.TheWorld.state.isday=false
+objects={cage,trap}
+local night={options={},near_home=true,plants=0}
+B.scan(G,E,a,a,night,yes)
+assert(night.cage=="empty" and night.trap_state=="sprung" and #night.options==0)
+G.TheWorld.state.isday=true
 local plants={}
 objects=plants
 for i=1,2 do
@@ -143,6 +173,12 @@ assert(feed()=="spoiled_fish_small")
 nutrients={0,0,0}
 assert(feed()=="glommerfuel")
 
+local picked={native_succeeded=true,op="farm_pick",product="tomato",before=0}
+assert(farm.progress(a,picked)=="failed")
+own("tomato",1)
+assert(farm.progress(a,picked)=="completed")
+assert(farm.progress(a,picked)=="completed")
+assert(farm.scan(a).verified.harvest.tomato==1)
 local w=G.TheWorld
 w.ListenForEvent=noop
 w.RemoveEventCallback=noop

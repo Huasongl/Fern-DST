@@ -124,7 +124,7 @@ def prepare(row, fixtures, home):
             if t:
                 return t
     if cage=="occupied":
-        for crop in ("potato","tomato"):
+        for crop in ("potato","tomato","asparagus"):
             action = "farm_bird"+crop
             if (action in opts and free[crop] and counts[crop]+inv[crop+"_seeds"]<4
                     and (free[crop]>1 or member.get("hunger_points",0)>=25)
