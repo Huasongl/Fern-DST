@@ -498,3 +498,43 @@ do
         assert(A.progress(a,job,r)=="completed" and job.receipt.count==1 and c.hunger.current==80)
     end
 end
+
+do
+    local cap=item("blue_cap",139)
+    c.eater.hungerabsorption,c.eater.healthabsorption,c.eater.sanityabsorption=1,1,1
+    c.eater.DoFoodEffects=yes
+    cap.components.perishable={IsFresh=yes,IsStale=no}
+    cap.components.edible={healthvalue=20,sanityvalue=-15,GetHunger=function() return 12.5 end,
+        GetSanity=function() return -15 end,GetHealth=function() return 20 end}
+    inv.items={cap}
+    c.hunger.current,c.sanity.current=0,90
+    local function raw(n)
+        return {op="eat",args={prefab=cap.prefab,total_count=n,task_key="blue-rescue"}}
+    end
+    for _,color in ipairs({"red_cap","green_cap"}) do
+        cap.prefab=color
+        assert(#A.foods(a)==0 and not A.start(a,raw(1),r))
+    end
+    cap.prefab="blue_cap"
+    assert(not A.start(a,raw(2),r))
+    c.hunger.current=40
+    assert(#A.foods(a)==0 and not A.start(a,raw(1),r))
+    c.hunger.current=0
+    c.eater.CanEat=no
+    assert(#A.foods(a)==0)
+    c.eater.CanEat=yes
+    local meal=raw(1)
+    assert(A.foods(a)[1].sanity_delta==-15 and A.start(a,meal,r))
+    local bite=pushed[#pushed]
+    assert(bite.action=="EAT" and bite.validfn())
+    cap.components.perishable.IsFresh=no
+    assert(not bite.validfn() and #A.foods(a)==0)
+    cap.components.perishable.IsFresh=yes
+    c.sanity.current=15
+    assert(not bite.validfn())
+    c.sanity.current=90
+    assert(bite.validfn())
+    c.hunger.current=12.5
+    bite:finish()
+    assert(A.progress(a,meal,r)=="completed" and meal.receipt.count==1)
+end

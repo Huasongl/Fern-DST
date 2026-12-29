@@ -256,9 +256,19 @@ function M.new(G,E)
         local pack=inv.GetOverflowContainer and inv:GetOverflowContainer()
         return pack and pack.IsFull and not pack:IsFull()
     end
+    -- Raw blue caps can rescue a starving companion. Recheck on the bite,
+    -- never substitute a raw bite for a requested sanity roast.
+    local function emergency_blue(a,item)
+        local c=a.components
+        local food=item.components.edible
+        local age=item.components.perishable
+        return item.prefab=="blue_cap" and c.hunger and c.hunger.current<=20
+            and age and age:IsFresh() and food and food:GetHunger(a)>0 and food:GetHealth(a)>=0
+            and c.sanity and c.sanity.current+food:GetSanity(a)*c.eater.sanityabsorption>0
+    end
     local function edible_for(a,item)
         local eater=a.components.eater
-        return eater and item:IsValid() and not RAW_CAPS[item.prefab] and item.components.edible and not eater.eatwholestack
+        return eater and item:IsValid() and (not RAW_CAPS[item.prefab] or emergency_blue(a,item)) and item.components.edible and not eater.eatwholestack
             and eater:CanEat(item) and eater:PrefersToEat(item)
     end
     -- Raw birchnuts and roasted birchnuts have different diet tags.
@@ -629,7 +639,8 @@ function M.new(G,E)
         if not receipt then return false,reason end
         q.receipt=receipt
         if receipt.count>=args.total_count then q.eat_complete=true;return true end
-        local cap=args.prefab=="blue_cap" or args.prefab=="green_cap"
+        local raw_blue=args.prefab=="blue_cap" and not args.roast_nearby and args.total_count==1
+        local cap=not raw_blue and (args.prefab=="blue_cap" or args.prefab=="green_cap")
         local nut=args.prefab=="acorn" and not q.cooked
         if nut and (not A.can_roast_acorn(a) or args.roast_nearby~=true or args.total_count~=1) then
             return false,"food_not_carried_or_inedible"
@@ -694,7 +705,7 @@ function M.new(G,E)
             if not can_eat_now() then return false,"need_lit_fire" end
             emergency=can_eat_now
         end
-        if nut or RAW_CAPS[item.prefab] then return false,"need_lit_fire" end
+        if nut or (RAW_CAPS[item.prefab] and not raw_blue) then return false,"need_lit_fire" end
         local action=G.BufferedAction(a,nil,G.ACTIONS.EAT,item)
         local hunger=a.components.hunger
         local before=hunger and hunger.current
@@ -706,7 +717,7 @@ function M.new(G,E)
                 q.native_failure="meal_no_sanity_gain"
                 return
             end
-            if not recovery and (q.cooked or emergency) and before and hunger.current<=before then
+            if not recovery and (q.cooked or emergency or raw_blue) and before and hunger.current<=before then
                 q.native_failure="meal_no_hunger_gain"
                 return
             end
