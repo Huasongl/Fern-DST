@@ -188,7 +188,14 @@ class Table:
                 self.waiting.clear()
                 self.recent.clear()
             summary = '    /    '.join(NAMES[k] for k in (active_keys or NAMES))
-            label='游戏暂停' if snap.get('paused') else (f'{summary}    ·    自主' if ident else '等待伙伴就绪    ·    仅限小队')
+            if snap.get('paused'):
+                label='游戏暂停'
+            elif len(ids)==len(rows)==1:
+                label=f'{summary}    ·    单人冒险'
+            elif ident:
+                label=f'{summary}    ·    自主'
+            else:
+                label='等待伙伴就绪    ·    仅限小队'
             if self.label!=label:
                 post('state',label);self.label=label
             self.speakers=set()

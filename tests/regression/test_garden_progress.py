@@ -89,3 +89,64 @@ class GardenProgress(unittest.TestCase):
         self.assertIn("D2 确认营地", self.review()["到期未核实"])
         self.assertIn("set_home", self.review()["复查"])
         self.assertFalse(garden_review(self.b))
+
+    def test_existing_variety_breeding_tracks_stay_visible_alongside_stinger_track(self):
+        rec = dict(
+            sown={"seeds": 4, "potato_seeds": 1, "garlic_seeds": 2},
+            specialty_sown={"potato_seeds": 1, "garlic_seeds": 2},
+            harvest={"potato": 1, "pumpkin": 1},
+            replanted={"potato_seeds": 1},
+            farm_tend=7,
+            farm_water=1,
+            restored_from_save=True,
+        )
+        self.a["buddy"]["inventory"].update(potato_seeds=1, pumpkin_seeds=1)
+        self.field.update(
+            fields=1,
+            plants=4,
+            near_home=True,
+            verified=rec,
+            tile=dict(
+                counts=dict(potato=1, pumpkin=1, garlic=2),
+                family=dict(potato=1, pumpkin=1, garlic=2),
+                nutrients=[20, 20, 20],
+                demand=[4, 4, 4],
+            ),
+        )
+        out = self.review(10)
+        tracks = out["品种路线验收"]
+        self.assertEqual(tracks["首收已核实"], {"potato": 1, "pumpkin": 1})
+        self.assertIn("potato", tracks["已有品种留种"])
+        self.assertIn("pumpkin", tracks["已有品种留种"])
+        self.assertIn("potato", tracks["已有品种复种"])
+        self.assertIn("garlic", tracks["已有品种复种"])
+        self.assertIn("potato", tracks["同种扩种"]["多株扩繁(>=2)"])
+        self.assertIn("garlic", tracks["同种扩种"]["多株扩繁(>=2)"])
+        self.assertIn("奶油土豆泥", tracks["同种扩种"]["土豆泥路线"])
+        self.assertFalse(tracks["番茄或芦笋专项"]["定向留种"])
+        self.assertIn("无鸟笼时照常", tracks["无鸟笼留种说明"])
+        self.assertEqual(out["证据区分"]["存档边界"], "已沿用同世界同营地存档实绩")
+
+    def test_away_from_field_preserves_history_and_separates_pending_rechecks(self):
+        rec = dict(
+            sown={"seeds": 2},
+            harvest={"potato": 1},
+            specialty_sown={"potato_seeds": 1},
+            farm_tend=5,
+            last_seen_day=8,
+            last_seen_fields=1,
+            last_seen_plants=4,
+            last_seen_counts=dict(potato=1, pumpkin=1, garlic=2),
+            restored_from_save=True,
+        )
+        self.field.update(fields=1, plants=0, near_home=False, options=[], verified=rec)
+        out = self.review(10)
+        self.assertNotIn("D2 备四粒种", out["到期未核实"])
+        self.assertNotIn("D4 播下四株", out["到期未核实"])
+        self.assertNotIn("D8 首收进包", out["到期未核实"])
+        ev = out["证据区分"]
+        self.assertIn("离田不可见", ev["当前可见性"])
+        self.assertEqual(ev["当前田边眼前缺口"], "离田未见，返营后复查")
+        self.assertTrue(any("已核实首播>=4株" in x for x in ev["同存档已核实实绩"]))
+        self.assertTrue(any("当前离田" in x for x in ev["离田或重载待复查项"]))
+        self.assertIn("仅1株/1粒土豆", out["品种路线验收"]["同种扩种"]["土豆泥路线"])

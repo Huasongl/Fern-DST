@@ -312,7 +312,9 @@ def field_food(row,slot,restricted):
     bag=b.get("inventory") or {}
     if guard and any(bag.get(p) for p in COOKED):return
     hurt=(b.get("health") or 0)<=.35*(b.get("health_max") or 200)
-    missing=wendy and not (bag.get("abigail_flower") or o.get("sister_summoned") or o.get("sister_ready"))
+    missing=wendy and not bag.get("abigail_flower") and (
+        (o.get("sister_commands") or {}).get("reason")=="flower_missing"
+        or not (o.get("sister_summoned") or o.get("sister_ready")))
     wanted=list(COOKED+MEAT) if not any(bag.get(p) for p in RATIONS) else []
     if missing:wanted.insert(0,"abigail_flower")
     # After a spider fight secure the first rod's silk, even with a partial stack.

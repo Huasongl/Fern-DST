@@ -75,7 +75,7 @@ function M.new(G,E)
         end
         return count>=10 or M.frog_rain(G),count
     end
-    local function hazards(a,entities)
+    local function hazards(a,entities,retreat)
         local alert,count=P.frog_alert(a,entities)
         local result={}
         for _,e in ipairs(entities) do
@@ -88,6 +88,9 @@ function M.new(G,E)
                             and not c.fueled:IsEmpty() and c.burnable and c.burnable:IsBurning()) then
                         kind="fire"
                     end
+                elseif retreat and (e.prefab=="spiderden" or e.prefab=="spider" or e.prefab=="spider_warrior")
+                    and not e:HasTag("burnt") and not (c.health and c.health:IsDead()) then
+                    kind,radius="hostile",e.prefab=="spiderden" and 13 or 9
                 elseif e.prefab=="killerbee" then
                     radius=P.bee_radius(a,e)
                     if radius then kind="hostile" end
@@ -364,9 +367,62 @@ function M.new(G,E)
         if best and escape then escape.gap_heading=best.heading end
         return best
     end
+    -- Use a visible unclaimed pair, never a stale map marker. Aim beyond
+    -- the cows and avoid doubling back through the pursuing hounds.
+    local function wild_cow(e)
+        local c=e.components or {}
+        local d=c.domesticatable
+        return e.prefab=="beefalo" and e:IsValid() and not e:HasTag("baby")
+            and not e:HasTag("aggro") and not e:HasTag("hitched") and not e:HasTag("companion")
+            and not e._jev_companion_owner and e.GetIsInMood and not e:GetIsInMood()
+            and c.health and not c.health:IsDead() and c.combat and not c.combat.target
+            and d and not d:IsDomesticated() and d:GetDomestication()==0
+            and c.follower and not c.follower.leader and not c.follower:GetLeader()
+            and c.rideable and not c.rideable:IsSaddled() and not c.rideable:GetRider()
+            and not (c.writeable and c.writeable:IsWritten())
+    end
+    function P.herd_exit(a,threats,entities,escape)
+        local chased=false
+        for _,t in ipairs(threats) do
+            if t.prefab~="hound" then return end
+            if t.targeting_buddy then chased=true end
+        end
+        if not chased then return end
+        local cows={}
+        for _,e in ipairs(entities) do
+            if wild_cow(e) then cows[#cows+1]=e end
+        end
+        if #cows<2 then return end
+        local dangers=hazards(a,entities,true)
+        for _,t in ipairs(threats) do dangers[#dangers+1]=t end
+        local x,z=E.position(a)
+        local best,rank
+        for i,e in ipairs(cows) do
+            local ex,ez=E.position(e)
+            for j=i+1,#cows do
+                local bx,bz=E.position(cows[j])
+                local dx,dz=(bx+ex)*.5-x,(bz+ez)*.5-z
+                local dist=math.sqrt(dx*dx+dz*dz)
+                if (ex-bx)^2+(ez-bz)^2<=100 and dist>1 and dist<=20 then
+                    local step=math.min(19,dist+5)
+                    local px,pz=x+dx*step/dist,z+dz*step/dist
+                    local forward=not escape or not escape.herd_dx or dx*escape.herd_dx+dz*escape.herd_dz>0
+                    if forward and (not rank or dist<rank) and segment(a,px,pz,dangers,true) then
+                        best={x=px,z=pz,id="herd:"..e.GUID..":"..cows[j].GUID,herd=true}
+                        rank=dist
+                    end
+                end
+            end
+        end
+        if best and escape then escape.herd_dx,escape.herd_dz=best.x-x,best.z-z end
+        return best
+    end
     function P.escape_point(a,threats,entities,escape)
+        local refuge=P.herd_exit(a,threats,entities,escape)
+        if refuge then return refuge end
         local data=P.observe(a,entities)
         if not data then return end
+        if escape and not escape.fire then data.hazards=hazards(a,entities,true) end
         -- A character between burning vegetation and a working campfire
         -- may have no grid direction that increases both distances. During
         -- actual fire contact, allow a side exit around the cooker's centre.

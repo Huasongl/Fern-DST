@@ -28,10 +28,10 @@ CAPABILITIES = {"collect", "move", "follow", "stay", "recipes", "equip", "unequi
                 "heal", "thermal", "refuel", "home", "hunger", "cook_meal", "ignite_tree", "combat",
                 "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat",
                 "use_inventory_item", "ignite_ground_item", "drop_item_stack",
-                "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent", "beefalo_bell", "check_rabbit_trap"}
+                "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent", "abigail_command", "beefalo_bell", "check_rabbit_trap"}
 NEXTGEN_PRIMITIVES = frozenset({
     "check_rabbit_trap",
-    "beefalo_bell",
+    "abigail_command", "beefalo_bell",
     "use_inventory_item",
     "ignite_ground_item",
     "drop_item_stack",
@@ -121,6 +121,7 @@ NEXTGEN_CAMP_ENRICH_OPS = frozenset({
 })
 NEXTGEN_ALLOWED_FIELDS = {
     "check_rabbit_trap": {"target_guid"},
+    "abigail_command": {"sister_action", "target_guid"},
     "beefalo_bell": {"target_guid", "bell_action"},
     "use_inventory_item": {"prefab", "camp_x", "camp_z", "target_guid"},
     "ignite_ground_item": {"prefab", "target_guid", "camp_x", "camp_z", "x", "z"},
@@ -241,6 +242,12 @@ def validate_nextgen_args(op, raw):
         if not _is_pos_int(raw.get("target_guid")):
             raise ValueError("check_rabbit_trap requires a live trap GUID")
         return {"target_guid": raw["target_guid"]}
+
+    if op == "abigail_command":
+        if not ((raw.get("sister_action") == "escape" and "target_guid" not in raw)
+                or (raw.get("sister_action") == "dash" and _is_pos_int(raw.get("target_guid")))):
+            raise ValueError("abigail_command requires escape or dash with a target_guid")
+        return dict(raw)
 
     if op == "beefalo_bell":
         if not _is_pos_int(raw.get("target_guid")) or raw.get("bell_action") not in ("bind", "release"):
@@ -385,6 +392,16 @@ def check_nextgen_safety(op, args, snapshot):
         if (world.get("phase") not in ("day", "dusk") or snap.get("escape") or snap.get("guarding")
                 or not any(t.get("guid") == args["target_guid"] and t.get("ready") is True for t in traps)):
             return ("trap_unavailable", "Recheck your own visible trap with loot in daylight")
+        return None
+
+    if op == "abigail_command":
+        offered = snap.get("sister_commands") or {}
+        if (buddy.get("prefab") != "wendy" or buddy.get("dead") or snap.get("is_self")
+                or not snap.get("sister_summoned") or not _is_pos_int(offered.get("flower_guid"))
+                or not ((args.get("sister_action") == "escape" and offered.get("escape") is True)
+                        or (args.get("sister_action") == "dash"
+                            and args.get("target_guid") in (offered.get("dash_targets") or ())))):
+            return ("sister_command_unavailable", "Recheck the flower, cooldown and visible targets")
         return None
 
     if op == "beefalo_bell":
@@ -744,7 +761,7 @@ def validate_target(target, *, supported=CAPABILITIES):
                 "use_inventory_item": "use_inventory_item", "ignite_ground_item": "ignite_ground_item",
                 "drop_item_stack": "drop_item_stack", "deploy_structure_item": "deploy_structure_item",
                 "give_entity": "give_entity", "kite_to_landmark": "kite_to_landmark",
-                "sleep_in_tent": "sleep_in_tent", "beefalo_bell": "beefalo_bell",
+                "sleep_in_tent": "sleep_in_tent", "abigail_command": "abigail_command", "beefalo_bell": "beefalo_bell",
                 "check_rabbit_trap": "check_rabbit_trap", "query_recipe": "recipes",
                 "move_to": "move", "return_owner": "follow", "follow": "follow", "stay": "stay"}
     if kind not in required or required[kind] not in supported:
@@ -754,6 +771,7 @@ def validate_target(target, *, supported=CAPABILITIES):
               "explore": {"type", "cells", "direction", "stop_on_products", "stop_on_pois"},
               "farm_plot": {"type","plot_id"},
               "pond_fish": {"type", "pond_guid"},
+              "abigail_command": {"type"} | NEXTGEN_ALLOWED_FIELDS["abigail_command"],
               "beefalo_bell": {"type"} | NEXTGEN_ALLOWED_FIELDS["beefalo_bell"],
               "check_rabbit_trap": {"type", "target_guid"},
               "query_recipe": {"type", "recipe_id"},
@@ -1668,6 +1686,11 @@ class CompanionTasks:
         if record and task and task["target"]["type"] in NEXTGEN_PRIMITIVES and action.get("status") == "completed":
             if task["target"]["type"] == "check_rabbit_trap" and action.get("reason") != "rabbit_trap_checked":
                 return False
+            if task["target"]["type"] == "abigail_command":
+                target = task["target"]
+                if (action.get("reason") != "abigail_" + target["sister_action"]
+                        or (action.get("data") or {}).get("target_guid") != target.get("target_guid")):
+                    return False
             if task["target"]["type"] == "beefalo_bell":
                 target = task["target"]
                 expected = "beefalo_bound" if target["bell_action"] == "bind" else "beefalo_released"
@@ -2107,7 +2130,8 @@ class CompanionTasks:
                 reserved = {
                     t["target"].get("product") or t["target"].get("prefab")
                     for t in view["tasks"]
-                    if t["id"] != task["id"] and t["target"].get("type") in {"cook_meal", "give_owner", "deposit", "drop_item"}
+                    if t["id"] != task["id"] and t.get("status") not in {"done", "failed", "expired", "cancelled", "canceled"}
+                    and t["target"].get("type") in {"cook_meal", "give_owner", "give_buddy", "deposit", "drop_item"}
                 }
                 unreserved = [row for row in (safe or foods) if row.get("prefab") not in reserved]
                 chosen = max(unreserved or safe or foods, key=lambda r: r["hunger_delta"], default=None)
@@ -2123,7 +2147,8 @@ class CompanionTasks:
                 reserved = {
                     t["target"].get("product") or t["target"].get("prefab")
                     for t in view["tasks"]
-                    if t["id"] != task["id"] and t["target"].get("type") in {"heal", "cook_meal", "give_owner", "deposit", "drop_item"}
+                    if t["id"] != task["id"] and t.get("status") not in {"done", "failed", "expired", "cancelled", "canceled"}
+                    and t["target"].get("type") in {"heal", "cook_meal", "give_owner", "give_buddy", "deposit", "drop_item"}
                 }
                 healers = [row for row in observed.get("healers", []) if number(row.get("health_delta")) and row["health_delta"] > 0]
                 unreserved_healers = [row for row in healers if row.get("prefab") not in reserved]

@@ -104,6 +104,26 @@ class Speech:
                 if now-self._last_err.get(ename,-999)>=300:
                     self._last_err[ename]=now
                     print('千问语音仅显示文字',ename,flush=True)
+    def party_loop(self,room,started):
+        # Independent of game snapshots. Only read explicit local voice requests.
+        while not self.closed:
+            time.sleep(.25)
+            try:
+                item=room.claim_voice(started)
+                if not item or item["slot"] not in SLOTS or self.closed:
+                    continue
+                text=line(item["text"])
+                if not text or os.environ.get("TEAM_CAPABILITIES_TEXT_ONLY")=="1":
+                    continue
+                k=item["slot"]
+                world=self.meter.world
+                asyncio.run(cloud.play(text,cloud.selected(k),gate=self.gate,
+                    valid=lambda: not self.closed and time.time()-item["stamp"]<12,
+                    on_usage=lambda usage:self.meter.record(k,world,usage),max_wait=7.8))
+            except Exception as exc:
+                log.info("party_text_only %s",type(exc).__name__)
+                time.sleep(1)
+
     def stop(self):
         with self.cv:
             self.closed=True;self.pending.clear();self.cv.notify_all()
@@ -119,9 +139,12 @@ def with_speech(base):
             super().__init__(*a,**kw)
             setup_log()
             from team_capabilities.voice import team_feed
+            team_feed.speech_active=True
             team_feed.launch()
             global live
             self.audio=live=Speech()
+            if team_feed.room is not None:
+                threading.Thread(target=self.audio.party_loop,args=(team_feed.room,team_feed.started),daemon=True).start()
             self.next_voice_status=0
             self.conversation=PlanConversation()
             for slot in SLOTS:threading.Thread(target=self.audio.run,args=(slot,),daemon=True).start()

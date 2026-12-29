@@ -25,6 +25,9 @@ def client_class(base, *, voice=False, microphone=False):
     if voice:
         from team_capabilities.voice.fish_game_voice import with_speech
         base = with_speech(base)
+    else:
+        from team_capabilities.voice.team_feed import with_text
+        base = with_text(base)
     return base
 
 
@@ -146,10 +149,13 @@ def main():
             voice = action == "2"
             microphone = voice and speech.read().get("ptt", False)
             session_client = client_class(PlanningClient, voice=voice, microphone=microphone)
+            if not voice:
+                from team_capabilities.voice import team_feed
+                team_feed.launch()
             if microphone:
                 print("自主模式下，在游戏内按 F8，听提示音后说一句。只发识别文字给当前规划器。")
             if voice:
-                print("千问分角色语音已加载，仅读取伙伴回复，失败时保留文字。",flush=True)
+                print("千问分角色语音已加载，朗读伙伴回复和指定的小队消息，失败时保留文字。",flush=True)
             print(f"多伙伴分工与提前觅食已启用：{routing_summary}", flush=True)
             sys.argv = [str(AGENT), "--execute", "--backend", "codex", "--port", str(port)]
             if session:

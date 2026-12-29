@@ -1,10 +1,10 @@
 -- One authoritative actor/executor per actual RPC sender.
 local M={}
-local OPS={beefalo_bell=true,jump_wormhole=true,check_rabbit_trap=true,summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
+local OPS={abigail_command=true,beefalo_bell=true,jump_wormhole=true,check_rabbit_trap=true,summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
     recipes=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,search=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,visit_building=true,refuel=true,set_home=true,
     cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,
     use_inventory_item=true,ignite_ground_item=true,drop_item_stack=true,deploy_structure_item=true,give_entity=true,kite_to_landmark=true,sleep_in_tent=true}
-local NATIVE={beefalo_bell=true,check_rabbit_trap=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,refuel=true,set_home=true,
+local NATIVE={abigail_command=true,beefalo_bell=true,check_rabbit_trap=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,refuel=true,set_home=true,
     cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,
     use_inventory_item=true,ignite_ground_item=true,drop_item_stack=true,deploy_structure_item=true,give_entity=true,kite_to_landmark=true,sleep_in_tent=true}
 local function finite(v) return type(v)=="number" and v==v and math.abs(v)<1e7 end
@@ -126,7 +126,7 @@ function M.new(env)
         end
         if not fire and now<(r.next_threat_scan or 0) then return r.escape~=nil end
         r.next_threat_scan=now+.25
-        local threats=env.threats(r.buddy,r)
+        local threats=env.threats(r.buddy,r,true)
         if fire then table.insert(threats,1,fire) end
         local escape=r.escape
         if fire and escape and not escape.fire then
@@ -170,6 +170,9 @@ function M.new(env)
                     if env.move(r.buddy,point.x,point.z)~=false then
                         if lure and escape.destination~=point.id and env.trace then
                             env.trace("hound_lure",{buddy_guid=r.buddy.GUID,trap_guid=lure,x=point.x,z=point.z})
+                        end
+                        if point.herd and escape.destination~=point.id and env.trace then
+                            env.trace("hound_herd_exit",{buddy_guid=r.buddy.GUID,x=point.x,z=point.z})
                         end
                         escape.destination=point.id;escape.status="escaping"
                     else
@@ -321,7 +324,12 @@ function M.new(env)
                 req.origin_x,req.origin_z=target.x,target.z
                 if Continuous.start_collect(env,rec.buddy,req,target)==false then return false,"collect_rejected" end
             elseif NATIVE[req.op] then
-                if req.op=="beefalo_bell" then
+                if req.op=="abigail_command" then
+                    if not ((a_args.sister_action=="escape" and a_args.target_guid==nil)
+                        or (a_args.sister_action=="dash" and valid_guid(a_args.target_guid))) then
+                        return false,"invalid_sister_action"
+                    end
+                elseif req.op=="beefalo_bell" then
                     if not valid_guid(a_args.target_guid) or (a_args.bell_action~="bind" and a_args.bell_action~="release") then
                         return false,"invalid_bell_action"
                     end
@@ -634,7 +642,10 @@ function M.new_team(env)
                     or player.HasTag and player:HasTag("playerghost")) then return player end
             end
             wrapped.spawn_buddy=function() return nil,"manager_unavailable" end
-            wrapped.activate=function(a) a._jev_companion_slot=slot end
+            wrapped.activate=function(a)
+                a._jev_companion_slot=slot
+                if env.watch_combat then env.watch_combat(a) end
+            end
             wrapped.deactivate=function(a)
                 if a._jev_companion_slot==slot then a._jev_companion_slot=nil end
                 if a:IsValid() then env.stop(a) end

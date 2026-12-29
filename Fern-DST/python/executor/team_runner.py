@@ -248,10 +248,12 @@ def nearby_loot(o, sweep):
             products = tuple(sweep["products"])
         else:
             products = ("log","charcoal","twigs","pinecone","acorn") if sweep.get("work")=="CHOP" else ORE_ORDER
-    elif b.get("prefab")=="wendy" and (b.get("hunger") or 0)>12:
+    elif b.get("prefab")=="wendy" and number(b.get("hunger")):
         products = ("horn","tallbirdegg","gears","beefalowool","pigskin","silk","houndstooth","froglegs","drumstick","smallmeat","meat","spidergland","monstermeat")
-        if (not inv.get("abigail_flower") and not o.get("sister_summoned")
-                and not o.get("sister_ready") and not o.get("sister_active")):
+        if b["hunger"] <= 12:
+            products=("meat","smallmeat","froglegs","drumstick","seeds","monstermeat")
+        if not inv.get("abigail_flower") and ((o.get("sister_commands") or {}).get("reason")=="flower_missing"
+                or not (o.get("sister_summoned") or o.get("sister_ready") or o.get("sister_active"))):
             products=("abigail_flower",)+products
     elif b.get("prefab")=="wathgrithr":
         products = ("meat","smallmeat","froglegs","drumstick","drumstick_cooked")
@@ -264,6 +266,10 @@ def nearby_loot(o, sweep):
         if (r.get("kind")!="pickup" or product not in products or not guid or guid in blocked
                 or any(r.get(k) for k in ("container_guid","private","owner","owner_guid","reserved"))
                 or not number(r.get("distance")) or r["distance"]>(9 if sweep else 14) or r.get("can_take") is False):
+            continue
+        if not sweep and b.get("prefab")=="wendy" and b["hunger"]<=12 and (
+                r["distance"]>10 or not r.get("can_take") or o.get("guarding")
+                or (b.get("free_slots")==0 and not inv.get(product))):
             continue
         if sweep and (guid in sweep["seen"] or not number(r.get("x")) or not number(r.get("z"))
                 or math.hypot(sweep["x"]-r["x"],sweep["z"]-r["z"])>5):
@@ -1130,6 +1136,43 @@ class ActorRunner:
             return self.previous
         return self.tasks.view(self.observed)
 
+    async def steer_escape(self, observed, observation_id):
+        """Allow a directed retreat or an equipped counter against a pursuing hound."""
+        escape = observed.get("escape")
+        if (not self.plan or observed.get("guarding") or not isinstance(escape, dict)
+                or escape.get("fire") or escape.get("threat_prefab") not in {"hound", "firehound", "icehound"}):
+            return
+        buddy = observed.get("buddy") or {}
+        if not buddy.get("health_max") or (buddy.get("health") or 0) < .25 * buddy["health_max"]:
+            return
+        board = self.tasks.view(observed)
+        ready = board.get("execution_task_ids") or []
+        if not ready:
+            return
+        first = next((t for t in board["tasks"] if t["id"] == ready[0]), None)
+        if not first:
+            return
+        target = first["target"]
+        if target["type"] == "attack":
+            gear = [i for i in observed.get("equipment") or () if i.get("equipped") and i.get("usable")]
+            if ((observed.get("world") or {}).get("phase") not in ("day", "dusk")
+                    or buddy["health"] < max(.5, target.get("min_health_ratio") or 0) * buddy["health_max"]
+                    or not any(i.get("armor") for i in gear)
+                    or not any((i.get("damage") or 0) > 10 for i in gear)
+                    or not any(e.get("guid") == target.get("target_guid") and e.get("guid")
+                               and e.get("prefab") == escape["threat_prefab"] and e.get("targeting_buddy")
+                               for e in observed.get("enemies") or ())):
+                return
+        elif target["type"] != "kite_to_landmark":
+            return
+        task, op, args = self.tasks.next_action(observed)
+        if op != target["type"] or task["id"] != first["id"]:
+            return
+        action = await self.rpc("buddy_action", op=op, observation_id=observation_id, args=args)
+        self.tasks.note_action(task, op, args)
+        self.active = (action["id"], task["id"], task["target"]["type"])
+        self.trace("action_queued", action_id=action["id"], task_id=task["id"], op=op, args=args)
+
     async def reply(self, text, revision, finish=False, *, keep_mode=False):
         scope = {} if self.dialogue_revision is None else {"dialogue_revision": self.dialogue_revision}
         if keep_mode:
@@ -1453,6 +1496,8 @@ class ActorRunner:
         if observed.get("escape") or observed.get("guarding"):
             self.sweep = None
             self.waiting_at = self.waiting_position = None
+            if not dialogue_pending:
+                await self.steer_escape(observed, packet["observation_id"])
             return
         if (autonomous and self.external_board and self.buddy_id and not dialogue_pending
                 and not control.get("instruction") and not control.get("messages")

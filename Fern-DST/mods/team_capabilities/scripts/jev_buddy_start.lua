@@ -25,6 +25,9 @@ function M.new(options)
     if wicker or options.team=="host_duo_wicker" then
         roster={roles[1],librarian,roles[3],roles[4]}
     end
+    if options.team=="host_wicker" then
+        host_id,size,roster=librarian.id,1,{librarian}
+    end
     for i=1,size do expected[roster[i].id]=roster[i] end
     local flow={done=false}
     local attempts,total,next_wake=0,0,-math.huge
@@ -140,7 +143,7 @@ function M.host(G,get,notice)
     local mode=get("buddy_start") or "auto"
     if mode=="off" then return end
     local team=get("buddy_team") or "host_wicker_squad"
-    local wicker=team=="host_wicker_squad"
+    local wicker=team=="host_wicker_squad" or team=="host_wicker"
     local wendy=team=="host_wendy" or team=="host_duo" or team=="host_duo_wicker"
     if not (wendy or wicker or team=="squad" or team=="duo" or team=="feiyu") then
         notice("该队伍选项已移除，请在模组设置中重新选择。四人托管请选房主小克（薇克巴顿）。")
@@ -163,7 +166,9 @@ function M.host(G,get,notice)
             goal="温蒂独立生存，依次采集、制作工具、建科学机器、烧炭、建锅做饭，储备过冬。独自完成，每次专注一项任务。"
         end
     end
-    if wicker then
+    if team=="host_wicker" then
+        goal="薇克巴顿单人建家，按现场条件安排三餐、作物育种与稳定理智来源，独立备冬。"
+    elseif wicker then
         goal=goal.."肥鱼优先供肉起锅，小克并行建家育种，阿吉采集移栽，小妮先采矿备装、狩猎供肉，吃上锅料理后再护卫。共用营地，按需补位。"
     elseif team=="squad" then
         goal=goal.."肥鱼觅食，小克建家，阿吉移栽，小妮先备装和狩猎，供餐稳定后再护卫。"
@@ -175,7 +180,7 @@ function M.host(G,get,notice)
         return
     end
     local flow=M.new({mode=mode,team=team,goal=goal})
-    if (team=="host_duo_wicker" or team=="host_duo") and get("duo_review")==true then
+    if (team=="host_duo_wicker" or team=="host_duo" or team=="host_wicker") and get("duo_review")==true then
         local session=net.GetSessionIdentifier and net:GetSessionIdentifier()
         require("jev_daily_review").install(G,{session=session,days=20},notice)
     elseif wicker or team=="host_wendy" then
@@ -184,7 +189,7 @@ function M.host(G,get,notice)
     end
     local world,warned=G.TheWorld,false
     local rotation=tonumber(get("buddy_camera_seconds")) or 180
-    local auto_camera=wicker and rotation>0
+    local auto_camera=team=="host_wicker_squad" and rotation>0
     local function wake()
         G.TheSim:QueryServer("http://127.0.0.1:18766/v1/wake",function(_,success,code)
             if code~=204 and not warned and G.TheWorld==world then

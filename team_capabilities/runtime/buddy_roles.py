@@ -272,6 +272,7 @@ class Router:
     async def _take_slot(self, client, snap, slot, cfg):
         from team_capabilities.camp.buddy_camp import notes
         from team_capabilities.voice.buddy_exchange import table
+        from team_capabilities.voice import team_feed
         from executor.board_contract import validate_team_plan
 
         rows = snap["members"]
@@ -344,7 +345,7 @@ class Router:
             if patch.get("reply"):
                 await client.rpc("send_planning_reply", text=patch["reply"], version=ack["versions"][slot], buddy_id=slot)
             return True
-        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal beefalo_hunt library character_skills escape guarding")
+        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal beefalo_hunt library sister_commands character_skills escape guarding recent_hit")
         obs["world"] = subset(o.get("world", {}), "day phase season remaining_days_in_season seconds_until_next_phase moonphase isfullmoon")
         obs["recipes"] = {
             k: subset(r, "product ingredients ready placement reason")
@@ -360,7 +361,8 @@ class Router:
             if len(rows) == 2:
                 from team_capabilities.planning.solo_build import serving_facts
                 obs["camp_facts"]["队友另计未交接"] = {
-                    k: serving_facts(v["observation"]) for k, v in rows.items()
+                    k: serving_facts(v["observation"], (v.get("current_task_board") or {}).get("tasks") or ())
+                    for k, v in rows.items()
                     if k != slot and (v.get("observation") or {}).get("buddy")}
             obs["unsupported_recipes"] = {k: recipe.get("reason") for k, recipe in (o.get("recipes") or {}).items()
                                           if recipe.get("supported") is False and recipe.get("reason")}
@@ -381,7 +383,7 @@ class Router:
                 history=row["role_history"],
                 peer=primary_peer,
                 peers=peers,
-                team=table.read([slot]),
+                team={**table.read([slot]), **team_feed.context()},
                 advice=notes(snap),
                 observation=obs,
             ),

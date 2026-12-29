@@ -67,7 +67,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         resource_radius=math.min(20,scan_radius),
         scan_radius=scan_radius,action_delay_ms=action_delay_ms,wicker_squad=options.host_wicker==true}
     function E.is_host_manager(player)
-        if not player or not player.userid or not ((options.host_wicker and player.prefab=="wickerbottom")
+        if not player or not player.userid or not (((options.host_wicker or options.solo_wicker) and player.prefab=="wickerbottom")
             or (options.host_wendy and player.prefab=="wendy")) then return false end
         if G.ThePlayer==player and G.TheNet:GetIsHosting() then return true end
         return G.TheNet.GetIsServerOwner and G.TheNet:GetIsServerOwner(player.userid)==true or false
@@ -423,6 +423,11 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
     end
     function E.watch_torch(a)
+        -- Restored equipment may have emitted "equip" before the companion attached.
+        local inv=a.components and a.components.inventory
+        if inv and inv.GetEquippedItem then
+            keep_torch_light_awake(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
+        end
         if a.ListenForEvent and not a._jev_companion_torch_listener then
             a._jev_companion_torch_listener=function(inst,data)
                 -- itemranout can equip a replacement between two server ticks.
@@ -431,7 +436,27 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             a:ListenForEvent("equip",a._jev_companion_torch_listener)
         end
     end
+    function E.watch_combat(a)
+        if not trace or not a.ListenForEvent or a._jev_combat_watch then return end
+        a._jev_combat_watch=true
+        a:ListenForEvent("attacked",function(inst,hit)
+            if not inst._jev_companion_owner or not hit then return end
+            local c=inst.components
+            local head=c.inventory and c.inventory:GetEquippedItem(G.EQUIPSLOTS.HEAD)
+            local armor=head and head.components.armor
+            local x,z=E.position(inst)
+            local attacker=hit.attacker
+            local event={buddy_guid=inst.GUID,attacker=attacker and attacker.prefab,
+                attacker_guid=attacker and attacker.GUID,damage=hit.damageresolved or hit.damage,
+                raw_damage=hit.original_damage,hp=c.health and c.health.currenthealth,
+                helmet=head and head.prefab,armor_left=armor and armor:GetPercent(),
+                x=x,z=z,time=E.now()}
+            inst._jev_last_hit=event
+            trace("buddy_hit",event)
+        end)
+    end
     function E.activate(a)
+        E.watch_combat(a)
         E.watch_torch(a)
         if trace and a.ListenForEvent and not a._jev_companion_death_listener then
             a._jev_companion_death_listener=true
@@ -828,6 +853,26 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         local equipped_light,equipped_item=has_equipped_light(a)
         if equipped_light then
             keep_torch_light_awake(equipped_item)
+            -- Recreate the native child light once if an already equipped torch
+            -- stays dark across multiple server samples. Never consume a spare.
+            if r and not r.is_self and equipped_item.prefab=="torch" and lw_dark then
+                if r._dark_torch~=equipped_item then
+                    r._dark_torch=equipped_item
+                    r._torch_retry_at=now+0.6
+                elseif r._torch_retry_at and now>=r._torch_retry_at then
+                    r._torch_retry_at=nil
+                    local stowed=Storage.stow(a,equipped_item)
+                    if stowed then
+                        inv:Equip(equipped_item)
+                        keep_torch_light_awake(equipped_item)
+                    end
+                    if trace then trace("darkness_reflex_relight",{buddy_guid=a.GUID,
+                        stowed=stowed,equipped=inv:IsItemEquipped(equipped_item)}) end
+                end
+            elseif r then
+                r._dark_torch=nil
+                r._torch_retry_at=nil
+            end
             if r then r._dark_seek=nil end
             return false
         end
@@ -986,8 +1031,68 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         return (weapon(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)) or inv:FindItem(weapon))
             and (helmet(inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)) or inv:FindItem(helmet))
     end
+    local function wicker_guard(r,a,now)
+        if not r.host_return or r.lease_expired or a~=r.player or not E.is_host_manager(a)
+            or E.dead(a) or (r.active and (r.active.op=="kite_to_landmark" or r.active.op=="attack"
+            or r.active.op=="equip")) then return end
+        local c=a.components
+        local inv=c.inventory
+        if not inv or not c.combat or E.health_ratio(a)<.5 or (c.health.currenthealth or 0)<60
+            or (c.temperature and (c.temperature:GetCurrent()<=5 or c.temperature:GetCurrent()>=65)) then return end
+        if now>=(r.wicker_scan or 0) then
+            r.wicker_scan=now+.2
+            r.wicker_dog=nil
+            local threats=E.threats(a,r)
+            if #threats==0 or #threats>2 then return end
+            local best,dist
+            for _,t in ipairs(threats) do
+                if t.prefab~="hound" then return end
+                local e=t.targeting_buddy and G.Ents[t.guid]
+                if e and e:IsValid() and c.combat:CanTarget(e) and not c.combat:IsAlly(e) then
+                    local d=E.distance(a,e)
+                    if not dist or d<dist then best,dist=e,d end
+                end
+            end
+            if not best then return end
+            local x,z=E.position(a)
+            local entities=G.TheSim:FindEntities(x,0,z,20,nil,{"INLIMBO","FX","DECOR"})
+            if perception.herd_exit(a,threats,entities,r.escape) then return end
+            r.wicker_dog,r.wicker_pack=best,#threats
+        end
+        local dog=r.wicker_dog
+        if not dog or not dog:IsValid() or not dog.components.combat or dog.components.combat.target~=a
+            or not dog.components.health or dog.components.health:IsDead() then return end
+        local function helmet(i)
+            local armor=i and i.prefab=="footballhat" and i:IsValid() and i.components.armor
+            return armor and armor:GetPercent()>0
+        end
+        local head=inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)
+        local hat=helmet(head) and head or inv:FindItem(helmet)
+        local power=guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
+        for _,i in ipairs(inv:FindItems(function(v) return guard_score(v)>0 end)) do
+            power=math.max(power,guard_score(i))
+        end
+        -- A weapon alone is an option against one ordinary dog. Do not
+        -- exchange a light for a weapon out in the dark.
+        if power<27 or (not hat and (power<50 or E.health_ratio(a)<.75)) then return end
+        if r.wicker_pack>1 and (not hat or hat.components.armor:GetPercent()<.3 or power<50) then return end
+        local distance=E.distance(a,dog)
+        r.hold_dog=distance>4 and dog or nil
+        if G.TheWorld.state.isnight and not G.TheWorld.state.isfullmoon then
+            local fire=find_lit_fire(a,8)
+            if not fire or fire.dist>2.5 then return end
+            local x,z=E.position(dog)
+            if distance>2.5 or (x-fire.x)^2+(z-fire.z)^2>2.5^2 then r.hold_dog=dog end
+        end
+        if hat and hat~=head then
+            inv:Equip(hat)
+            if inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)~=hat then return end
+        end
+        return dog
+    end
     function E.guard_target(r,now)
         local a=r.buddy
+        if a and r.is_self and a.prefab=="wickerbottom" then return wicker_guard(r,a,now) end
         if a and r.is_self and managed_wendy(r,a) then return hound_defense(r,a,now,false) end
         if a and escorted_buddy(r,a) and a.prefab~="wathgrithr" then
             return hound_defense(r,a,now,true)
@@ -1084,7 +1189,11 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         if not item or not item:IsValid() or not item.components.equippable then return 0 end
         local uses=item.components.finiteuses
         if uses and uses.GetUses and uses:GetUses()<=0 then return 0 end
-        if Duel.fresh_bat(item) then return 60 end
+        if item.prefab=="hambat" then
+            local weapon=item.components.weapon
+            if weapon and type(weapon.damage)=="number" then return weapon.damage end
+            if Duel.fresh_bat(item) then return 60 end
+        end
         return guard_rank[item.prefab] or 0
     end
     local function arm_guard(a,r,now)
@@ -1125,6 +1234,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             if trace then trace("guard_intercept",{buddy_guid=a.GUID,target_guid=target.GUID,prefab=target.prefab}) end
         end
         if r.hold_dog==target then
+            if a.prefab=="wickerbottom" then arm_guard(a,r,now) end
             E.stop(a)
             return
         end
@@ -1140,7 +1250,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 local item=inv:FindItem(function(i) return i.prefab==name and i.components.equippable~=nil end)
                 if item then inv:Equip(item) end
             end
-            wear("wathgrithrhat",G.EQUIPSLOTS.HEAD)
+            if a.prefab~="wickerbottom" then wear("wathgrithrhat",G.EQUIPSLOTS.HEAD) end
             if not single then
                 if not arm_guard(a,r,now) then return end
             else
@@ -1200,7 +1310,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         local inv=a.components.inventory
         return inv and inv.GetEquippedItem and guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))>=27
     end
-    function E.threats(a,r)
+    function E.threats(a,r,for_evasion)
         local x,z=E.position(a)
         local threats={}
         local entities=G.TheSim:FindEntities(x,0,z,24,{"_combat"},{"INLIMBO","player","playerghost"})
@@ -1231,7 +1341,12 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                     r.active.web_probe=true
                     close_hostile=false
                 end
-                if targeting_me or close_hostile then
+                -- A slow personal nightmare can pursue across the full 24-unit scan.
+                -- Keep it visible to planning. Recheck proximity on every evade scan
+                -- so a distant lock alone cannot hold the actor in perpetual flight.
+                local distant_crawler=for_evasion and e.prefab=="crawlinghorror"
+                    and dist2>(8+retreat_margin)^2
+                if close_hostile or (targeting_me and not distant_crawler) then
                     threats[#threats+1]={guid=e.GUID,prefab=e.prefab,x=ex,z=ez,radius=bishop_radius or bee_radius or 8,kind="hostile",targeting_buddy=targeting_me}
                 end
             end
@@ -1474,8 +1589,16 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             if state.beefalo_hunt then state.capabilities[#state.capabilities+1]="beefalo_bell" end
         end
         state.enemies=native.enemies(a,player,entities)
+        local hit=a._jev_last_hit
+        if hit and E.now()-hit.time<30 then state.recent_hit=hit end
         state.guarding=r.guard_enemy~=nil
-        if a.prefab=="wendy" then E.sister_status(a,state) end
+        if a.prefab=="wendy" then
+            E.sister_status(a,state)
+            if not is_self and native.sister_scan then
+                state.sister_commands=native.sister_scan(a,state.enemies)
+                state.capabilities[#state.capabilities+1]="abigail_command"
+            end
+        end
         state.capabilities[#state.capabilities+1]="visit_building"
         state.capabilities[#state.capabilities+1]="home"
         state.capabilities[#state.capabilities+1]="refuel"

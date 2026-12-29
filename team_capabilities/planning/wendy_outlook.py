@@ -109,6 +109,7 @@ def outlook(obs, board):
         "各方案按随身单独试算": extra_costs(obs.get("recipes") or {}, stock),
         "姐姐": {k:obs[k] for k in ("sister_summoned", "sister_health", "sister_health_max",
                   "sister_distance", "sister_target", "sister_active", "sister_combat_hits") if k in obs},
+        "姐姐的花与当前指令": obs.get("sister_commands"),
         "牛铃和牛群": obs.get("beefalo_hunt"),
         "取丝复查": {
             "已入包": stock.get("silk", 0),

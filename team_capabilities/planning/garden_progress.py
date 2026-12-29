@@ -42,9 +42,11 @@ def garden_review(obs, peer=None):
     legal = "farm_plot" in (farmer.get("capabilities") or ())
     inv = Counter(actor.get("inventory") or {})
     carried, bank, chest = stock(farmer, sheet)
-    verified = sheet.get("verified") or {}
-    sown = verified.get("sown") or {}
-    harvest = verified.get("harvest") or {}
+    verified = sheet.get("verified") if isinstance(sheet.get("verified"), dict) else {}
+    sown = verified.get("sown") if isinstance(verified.get("sown"), dict) else {}
+    harvest = verified.get("harvest") if isinstance(verified.get("harvest"), dict) else {}
+    seed_loot = verified.get("seed_loot") if isinstance(verified.get("seed_loot"), dict) else {}
+    specialty_sown = verified.get("specialty_sown") if isinstance(verified.get("specialty_sown"), dict) else {}
     seeds = carried + bank
     crops = {name: seeds[name + "_seeds"] for name in BREEDS}
     at_hand = {name: inv[name] for name in BREEDS if inv[name]}
@@ -54,9 +56,11 @@ def garden_review(obs, peer=None):
                    "rope", "cutgrass", "flint", "goldnugget", "twigs", "poop", "spoiled_food")}
     field = sheet.get("fields", 0)
     standing = sheet.get("plants", 0) + sheet.get("ripe", 0)
-    first = sum(sown.values()) >= 4 or (visible and standing >= 4)
+    last_seen_plants = verified.get("last_seen_plants") or 0
+    last_seen_counts = verified.get("last_seen_counts") if isinstance(verified.get("last_seen_counts"), dict) else {}
+    first = sum(sown.values()) >= 4 or (visible and standing >= 4) or (not visible and last_seen_plants >= 4)
     cage = sheet.get("cage")
-    raised = verified.get("replanted") or {}
+    raised = verified.get("replanted") if isinstance(verified.get("replanted"), dict) else {}
     care = {k: sheet[k] for k in ("dry", "untended", "need_shovel", "need_hammer",
             "hazardous_weed", "empty_can", "water_trip", "site_blocked") if sheet.get(k)}
     tile = sheet.get("tile") or {}
@@ -89,9 +93,108 @@ def garden_review(obs, peer=None):
         (10, "番茄或芦笋复种", any(raised.get(k + "_seeds") for k in STINGER_CROPS)),
     ]
     missing = [f"D{due} {name}" for due, name, done in checks if not done and day >= due]
+    existing_saved_seeds = {
+        name: crops[name] or raised.get(name + "_seeds", 0) or seed_loot.get(name + "_seeds", 0)
+        for name in BREEDS
+        if crops[name] or raised.get(name + "_seeds") or seed_loot.get(name + "_seeds")
+    }
+    existing_replanted = {
+        name: raised.get(name + "_seeds", 0)
+        or specialty_sown.get(name + "_seeds", 0)
+        or sown.get(name + "_seeds", 0)
+        for name in BREEDS
+        if raised.get(name + "_seeds") or specialty_sown.get(name + "_seeds") or sown.get(name + "_seeds")
+    }
+    observed_counts = (tile.get("counts") if isinstance(tile.get("counts"), dict) and visible else last_seen_counts) or {}
+    observed_family = (tile.get("family") if isinstance(tile.get("family"), dict) and visible else {}) or {}
+    multi_crop = {}
+    family_crop = {}
+    for name in BREEDS:
+        standing_n = int(observed_counts.get(name) or 0)
+        next_pool = standing_n + int(crops[name] or 0)
+        if standing_n >= 2 or next_pool >= 2:
+            multi_crop[name] = {"在田或上次可见": standing_n, "可播专种": int(crops[name] or 0)}
+        if int(observed_family.get(name) or 0) >= 4 or standing_n >= 4:
+            family_crop[name] = max(int(observed_family.get(name) or 0), standing_n)
+    potato_n = int(observed_counts.get("potato") or 0) + int(crops["potato"] or 0)
+    garlic_n = int(observed_counts.get("garlic") or 0) + int(crops["garlic"] or 0)
+    if potato_n >= 2 and garlic_n >= 1:
+        mash_track = "已具备土豆(>=2)与大蒜(>=1)扩繁基础，可逐步衔接奶油土豆泥(+33理智)"
+    elif potato_n == 1:
+        mash_track = "目前仅1株/1粒土豆，收获后优先留种扩株，暂勿指望单茬凑齐2颗做土豆泥"
+    else:
+        mash_track = "待首收或扩种土豆与大蒜"
+    stinger_seeded = any(crops[k] or raised.get(k + "_seeds") for k in STINGER_CROPS)
+    stinger_replanted = any(raised.get(k + "_seeds") for k in STINGER_CROPS)
+    variety_tracks = {
+        "首收已核实": dict(harvest),
+        "已有品种留种": existing_saved_seeds,
+        "已有品种复种": existing_replanted,
+        "同种扩种": {
+            "多株扩繁(>=2)": multi_crop,
+            "成组家族(>=4)": family_crop,
+            "土豆泥路线": mash_track,
+        },
+        "番茄或芦笋专项": {
+            "定向留种": stinger_seeded,
+            "复种": stinger_replanted,
+            "说明": "蔬菜鸡尾酒专项路线，与土豆/南瓜/大蒜等已有品种扩繁分列核对",
+        },
+    }
+    if cage != "occupied":
+        variety_tracks["无鸟笼留种说明"] = "无鸟笼时照常靠作物留种与扩株，具备材料后再建鸟笼定向换种"
+
+    history_facts = []
+    if home.get("anchor_id"):
+        history_facts.append("已确认营地")
+    if field > 0:
+        history_facts.append(f"已开田({field}块)")
+    if first:
+        history_facts.append("已核实首播>=4株")
+    if cared:
+        history_facts.append("已有照料/浇水/补肥实绩")
+    if harvest:
+        history_facts.append(f"已首收({','.join(sorted(harvest))})")
+    if existing_saved_seeds:
+        history_facts.append(f"已有品种留种({','.join(sorted(existing_saved_seeds))})")
+    if existing_replanted:
+        history_facts.append(f"已有品种复种({','.join(sorted(existing_replanted))})")
+    if multi_crop:
+        history_facts.append(f"同种扩种({','.join(sorted(multi_crop))})")
+    if cage == "occupied" or verified.get("last_seen_cage") == "occupied":
+        history_facts.append("已核实捕鸟入笼")
+
+    pending_recheck = []
+    if not home.get("anchor_id") or not legal:
+        pending_recheck.append("重载或未锚定时需先重认营地与建筑(set_home)")
+    if not visible:
+        pending_recheck.append("当前离田，水肥/照料/熟果与在田株数待返营复查(不否定历史实绩)")
+    if not near:
+        pending_recheck.append("未近营地8格，鸟笼与种子箱状态待近营复查")
+    if visible and "养分" in care:
+        pending_recheck.append("当前田块养分数据待复查")
+
+    evidence_split = {
+        "当前可见性": (
+            "近营田边可见" if near
+            else ("田边可见(鸟笼待近营复查)" if visible
+                  else ("未核实营地或重载待重认" if not home.get("anchor_id") or not legal
+                        else "离田不可见(仅当前未见，不否定历史实绩)"))
+        ),
+        "同存档已核实实绩": history_facts,
+        "当前田边眼前缺口": care if visible else "离田未见，返营后复查",
+        "离田或重载待复查项": pending_recheck,
+        "存档边界": (
+            "已沿用同世界同营地存档实绩" if verified.get("restored_from_save")
+            else "本次载入同营地实绩(回档或新图不混用)"
+        ),
+    }
+
     result = {
         "耕作角色": actor.get("prefab"), "到期未核实": missing,
         "下个检查": next((f"D{d} {name}" for d, name, done in checks if not done), "核对下一茬和库存"),
+        "品种路线验收": variety_tracks,
+        "证据区分": evidence_split,
         "地块": field if "fields" in sheet else "待核实",
         "随身种子": dict(carried), "种子箱": dict(bank) if chest else "未核实",
         "可换种原料": at_hand, "队友另持未交接": team_items,

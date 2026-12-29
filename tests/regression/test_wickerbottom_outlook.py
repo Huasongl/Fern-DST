@@ -24,6 +24,33 @@ def recipe(known=False, can_prototype=True, **needs):
 
 
 class WickerbottomOutlookTests(unittest.TestCase):
+    def test_solo_host_and_woodland(self):
+        try:
+            from lupa.lua51 import LuaRuntime
+        except ImportError:
+            self.skipTest("requires Lua 5.1")
+        LuaRuntime(unpack_returned_tuples=True).execute("dofile('tests/regression/solo_host.lua')")
+
+    def test_solo_reading_budget_and_charcoal(self):
+        from team_capabilities.planning.solo_build import camp_facts
+        obs = dict(buddy=dict(prefab="wickerbottom", sanity=190, inventory=dict(charcoal=2, berries=3)),
+                   recipes=dict(bookstation=recipe(papyrus=4), birdtrap=recipe(twigs=3),
+                                cookpot=recipe(charcoal=6, cutstone=3, twigs=6)),
+                   camp_work=dict(available=True, trees=[dict(status="burnt"),dict(status="unsafe",unsafe_reason="near_fire")]),
+                   foods=[dict(prefab="vegstinger", sanity_delta=33, freshness="fresh", container_guid=4, count=1),
+                          dict(prefab="meatballs", sanity_delta=5, freshness="fresh", count=1)])
+        facts = camp_facts(dict(observation=obs))
+        self.assertEqual(facts["制炭复查"]["按随身首锅缺炭"], 4)
+        self.assertEqual(facts["制炭复查"]["眼前树况"], {"burnt":1, "near_fire":1})
+        self.assertEqual(facts["出门核对"]["分食与口粮"]["一份肉丸配菜还缺"], 0)
+        check = facts["出门核对"]["理智维护"]
+        self.assertEqual(check["二本原型回理智候选"], [])
+        self.assertEqual(check["园艺量产复查"]["抵消一次园艺书尚缺理智"], 28)
+        obs["foods"][0].pop("container_guid")
+        obs["structures"]=[dict(prefab="cookpot")]
+        self.assertNotIn("按随身首锅缺炭",camp_facts(dict(observation=obs))["制炭复查"])
+        self.assertEqual(sanity_check(obs)["园艺量产复查"]["抵消一次园艺书尚缺理智"], 0)
+
     def test_wickerbottom_guide_fits_window_and_covers_core_lessons(self):
         guide = solo_guide(Path(".agents/skills/play-dst"), "wickerbottom")
         self.assertLessEqual(len(guide), 6000)
@@ -421,6 +448,98 @@ class WickerbottomOutlookTests(unittest.TestCase):
         res_soon = farm_status(obs_soon)
         self.assertTrue(any("未近营地8格内" in b for b in res_soon["田间阻塞提示"]))
         self.assertTrue(any("临近换季" in b for b in res_soon["田间阻塞提示"]))
+
+    def test_early_sanity_opportunities_separate_actionable_from_unripe_and_reeds(self):
+        obs = dict(
+            world=dict(day=3, season="autumn", phase="dusk"),
+            buddy=dict(
+                prefab="wickerbottom",
+                sanity=195.0,
+                sanity_max=250.0,
+                inventory=dict(petals=12, pigskin=1, rope=1),
+            ),
+            nearby=[
+                dict(prefab="flower", product="petals", kind="pick", guid=501, can_take=True),
+                dict(prefab="flower", product="petals", kind="pick", guid=502, can_take=True),
+            ],
+            farm=dict(near_home=True, fields=1, plants=4, ripe=0),
+            recipes=dict(
+                footballhat=dict(
+                    supported=True,
+                    known=False,
+                    can_prototype=True,
+                    ready=True,
+                    ingredients=[dict(prefab="pigskin", count=1), dict(prefab="rope", count=1)],
+                ),
+                birdcage=dict(
+                    supported=True,
+                    known=False,
+                    can_prototype=True,
+                    ready=False,
+                    ingredients=[dict(prefab="papyrus", count=2), dict(prefab="goldnugget", count=6)],
+                ),
+            ),
+        )
+        peer = dict(buddy=dict(prefab="wendy", hunger=60.0, inventory=dict(green_cap=1)))
+        res = sanity_check(obs, {}, peer)
+        self.assertEqual(res["状态"], "正常")
+        self.assertIsNotNone(res["早期主动维护提示"])
+        opps = res["当下可用回理智机会"]
+        self.assertTrue(any("flowerhat" in s for s in opps))
+        self.assertTrue(any("green_capx1" in s for s in opps))
+        self.assertTrue(any("2朵花" in s for s in opps))
+        self.assertIn("footballhat", res["零缺料二本原型"])
+        self.assertNotIn("birdcage", res["零缺料二本原型"])
+        excluded = res["不可计入今晚回理智"]
+        self.assertTrue(any("在田未熟作物" in s for s in excluded))
+        self.assertTrue(any("鸟笼" in s for s in excluded))
+
+    def test_food_sharing_tracks_mashedpotatoes_seeds_and_two_person_meals(self):
+        obs = dict(
+            buddy=dict(
+                prefab="wickerbottom",
+                hunger=22.0,
+                health=110.0,
+                inventory=dict(potato=2, garlic=1, berries=1, potato_seeds=2, seeds=5),
+            ),
+            foods=[
+                dict(prefab="potato_seeds", count=2, freshness="fresh", hunger_delta=9.5),
+                dict(prefab="berries", count=1, freshness="fresh", hunger_delta=9.4),
+            ],
+            camp_work=dict(
+                fixtures=[dict(building_id="building:90", prefab="cookpot", phase="ready", product="meatballs")]
+            ),
+        )
+        peer = dict(buddy=dict(prefab="wendy", hunger=18.0, health=120.0, inventory={}))
+        res = food_and_sharing(obs, peer)
+        self.assertTrue(any("mashedpotatoes" in c for c in res["可做锅菜线索"]))
+        self.assertEqual(res["应急鲜粮份数"], 1)
+        self.assertEqual(res["留种专种(不计入应急粮)"], {"potato_seeds": 2})
+        self.assertEqual(res["普通种子(不计入应急粮)"], 5)
+        duo = res["双人分餐核对"]
+        self.assertEqual(duo["待取熟锅数"], 1)
+        self.assertIn("区分成菜/取出/递出/对方入包/吃下", duo["核对口径"])
+        self.assertTrue(any("开锅前先定这一锅给谁" in w for w in duo["预警"]))
+
+    def test_farm_status_away_visibility_and_existing_variety_expansion_notes(self):
+        obs = dict(
+            world=dict(season="autumn", remaining_days_in_season=12, phase="day"),
+            buddy=dict(prefab="wickerbottom", inventory=dict(garlic_seeds=2)),
+            farm=dict(
+                near_home=False,
+                fields=1,
+                plants=0,
+                options=[],
+                verified=dict(last_seen_day=8, last_seen_plants=4, last_seen_counts=dict(potato=1, garlic=2, pumpkin=1)),
+            ),
+        )
+        res = farm_status(obs)
+        self.assertIn("不否定历史实绩", res["离田可见性说明"]["说明"])
+        self.assertEqual(res["离田可见性说明"]["上次可见株数"], 4)
+        self.assertEqual(res["离田可见性说明"]["上次可见品种"]["potato"], 1)
+        notes = res["现有品种扩繁提示"]
+        self.assertTrue(any("仅1株土豆" in n for n in notes))
+        self.assertTrue(any("无鸟笼时照常留种复种与扩株" in n for n in notes))
 
 
 if __name__ == "__main__":

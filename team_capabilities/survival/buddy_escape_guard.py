@@ -29,13 +29,14 @@ _POND_FOOD = {"berrybush": "berries", "berrybush2": "berries",
 _NEUTRAL = ("crow", "robin", "robin_winter", "butterfly", "pigman", "rabbit")
 
 
-def _quiet_view(obs, *, pond=False):
+def _quiet_view(obs, *, pond=False, herd=False):
     enemies = obs.get("enemies")
     if not isinstance(enemies, list) or obs.get("escape") or obs.get("guarding"):
         return False
     return all(isinstance(e, dict) and e.get("hostile") is False
                and e.get("targeting_buddy") is False and e.get("targeting_owner") is False
-               and (e.get("prefab") in _NEUTRAL or (pond and e.get("prefab") == "catcoon"))
+               and (e.get("prefab") in _NEUTRAL or (pond and e.get("prefab") == "catcoon")
+                    or (herd and e.get("prefab") == "beefalo" and e.get("calm_herd") is True))
                for e in enemies)
 
 
@@ -67,6 +68,18 @@ def _cleared_drop(obs, item, zone, distance):
             and _free_source(obs, item) and _quiet_view(obs))
 
 
+def _cleared_hound_food(obs, item, zone, distance):
+    """One visible food pickup in a cleared hound cell, never a route through it."""
+    hunger = (obs.get("buddy") or {}).get("hunger")
+    return (zone.get("source") == "live_threat" and zone.get("persistent") is False
+            and zone.get("enemy_prefabs") == ["hound"] and distance <= 10
+            and _number(hunger) and hunger <= 12 and item.get("kind") == "pickup"
+            and type(item.get("guid")) is int and item["guid"] > 0
+            and item.get("product") in ("meat", "smallmeat", "monstermeat", "froglegs", "seeds")
+            and item.get("prefab") == item["product"] and _free_source(obs, item)
+            and _quiet_view(obs, herd=True))
+
+
 def unsafe_pick(obs, item, zones) -> bool:
     """Veto a crossing, but never forbid a step directly away from danger."""
     if not zones or not isinstance(item, dict):
@@ -86,8 +99,11 @@ def unsafe_pick(obs, item, zones) -> bool:
             continue
         # Recheck only close, visible sources in this same cell after combat.
         # Cooldowns still apply on approach, or for any overlapping dangerous zone.
+        distance = math.dist(a, b)
+        if target == tuple(area) and _cleared_hound_food(obs, item, zone, distance):
+            # A step across the cell boundary is still inside the live scan.
+            continue
         if origin == tuple(area) == target:
-            distance = math.dist(a, b)
             if _cleared_pond(obs, item, zone, distance) or _cleared_drop(obs, item, zone, distance):
                 continue
         cell = tuple(area)

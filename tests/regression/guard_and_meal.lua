@@ -38,6 +38,30 @@ function G.BufferedAction(actor,target,action,it)
     function act:finish() for _,cb in ipairs(self.success) do cb() end end
     return act
 end
+do
+    local storage=require("jev_companion_storage")
+    local saved=storage.stow
+    local attempts,awake=0,0
+    storage.stow=function(actor,t)
+        assert(t==torch and actor==a)
+        inv.hands=nil
+        attempts=attempts+1
+        return true
+    end
+    torch.fires={{IsValid=yes,entity={SetCanSleep=function(_,v) assert(not v) awake=awake+1 end}}}
+    E.watch_torch(a)
+    assert(awake==1,"restored torch light is kept awake")
+    local state={buddy=a}
+    a.LightWatcher={IsInLight=no}
+    for _,tick in ipairs({0,0.4,0.8,1.2,2}) do E.darkness_reflex(a,tick,state) end
+    assert(attempts==1 and inv.hands==torch,"one relight of the same torch")
+    a.LightWatcher.IsInLight=yes
+    E.darkness_reflex(a,3,state)
+    assert(not state._dark_torch)
+    storage.stow=saved
+    a.LightWatcher=nil
+    torch.fires=nil
+end
 local hound=item("hound",6)
 E.guard_fight(r,hound,1)
 assert(inv.hands==torch and #pushed==1,"keep only light")
@@ -131,6 +155,27 @@ do
     c.health.GetPercent=function() return .93 end
     nearby={enemy}
     assert(not E.guard_target(r,10) and #E.threats(a,r)==1,"knight remains visible to evade")
+    do
+        local shadow=item("crawlinghorror",26)
+        shadow.components.combat={target=a}
+        local distance=22
+        shadow.Transform={GetWorldPosition=function() return distance,0,0 end}
+        nearby={shadow}
+        assert(#E.threats(a,r)==1,"planning must still see the pursuer")
+        assert(#E.threats(a,r,true)==0,"a far crawler must not interrupt farming")
+        distance=7
+        assert(#E.threats(a,r,true)==1,"close crawler forces retreat")
+        distance=10
+        assert(#E.threats(a,r,true)==0 and #E.threats(a,{escape={}},true)==1,"escape hysteresis")
+        distance=13
+        assert(#E.threats(a,{escape={}},true)==0,"release after gaining space")
+        shadow.prefab="terrorbeak"
+        assert(#E.threats(a,r,true)==1,"faster shadows keep their original response")
+        shadow.prefab="crawlinghorror"
+        nearby={shadow,enemy}
+        assert(#E.threats(a,r,true)==1,"other enemies still force retreat")
+        nearby={enemy}
+    end
     local helmet=item("wathgrithrhat",26)
     helmet.components.armor={GetPercent=function() return .9 end}
     local meal=item("meatballs",27)
@@ -164,7 +209,15 @@ do
     end
     pot.components.stewer={IsDone=no,IsCooking=no}
     G.Ents[28]=pot
-    A.camp_work(a,{pot})
+    local choices=A.camp_work(a,{pot}).meals
+    local garlic_meatballs=false
+    for _,option in ipairs(choices) do
+        if table.concat(option.ingredients,",")=="garlic,garlic,green_cap,monstermeat" then
+            assert(option.product=="meatballs" and option.cook_seconds==15)
+            garlic_meatballs=true
+        end
+    end
+    assert(garlic_meatballs,"the planner can use harvested garlic to finish the pot")
     nearby={hound}
     hound.components.combat={}
     hound.components.health={IsDead=no}

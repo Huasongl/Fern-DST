@@ -103,6 +103,7 @@ local function install_server(world)
     local auto=(GetModConfigData("buddy_start") or "auto")=="auto"
     local opts={
         host_wicker=team=="host_wicker_squad" and auto,
+        solo_wicker=team=="host_wicker" and auto,
         host_wendy=(team=="host_wendy" or team=="host_duo" or team=="host_duo_wicker") and auto,
         scan_radius=mod_number("scan_radius",20,10,25),
         action_delay_ms=mod_number("action_delay_ms",0,0,1000),

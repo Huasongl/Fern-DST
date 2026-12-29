@@ -120,6 +120,12 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"carrot","green_cap","green_cap","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"carrot","carrot","green_cap","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"green_cap","green_cap","green_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"garlic","garlic","green_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"garlic","green_cap","green_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","garlic","green_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","garlic","green_cap","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","garlic","garlic","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","garlic","garlic","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","green_cap","drumstick"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","carrot","green_cap","drumstick"},cook_seconds=15},
     {product="meatballs",ingredients={"green_cap","green_cap","green_cap","drumstick"},cook_seconds=15},
@@ -397,7 +403,9 @@ function M.new(G,E)
                     health_max=math.floor((c.health.maxhealth or 0)+0.5),
                     distance=math.floor(E.distance(a,e)*100+0.5)/100,
                     x=math.floor(ex*100+0.5)/100,z=math.floor(ez*100+0.5)/100,
-                    hostile=hostile,targeting_buddy=tb,targeting_owner=to}
+                    hostile=hostile,targeting_buddy=tb,targeting_owner=to,
+                    calm_herd=e.prefab=="beefalo" and not c.combat.target and not e:HasTag("scarytoprey")
+                        and not e:HasTag("aggro") or nil}
             end
         end
         table.sort(rows,function(l,r)
@@ -618,6 +626,8 @@ function M.new(G,E)
     end
     local bell=require("jev_beefalo_bell").new(G,E,push)
     A.bell_scan=bell.scan
+    local sister=require("jev_sister_commands").new(G,E,push,combat_target_valid)
+    A.sister_scan=sister.scan
     local function strike(a,e)
         local act=G.BufferedAction(a,e,G.ACTIONS.ATTACK)
         if e.prefab=="beefalo" then
@@ -832,7 +842,8 @@ function M.new(G,E)
         end
         return state and state.season=="autumn" and not state.israining and not state.issnowing
             and slot and ((slot.id=="buddy3" and a.prefab=="winona" and a._jev_companion_owner~=nil)
-            or (slot.id=="buddy1" and slot.host_manager==true and a.prefab=="wendy"
+            or (slot.host_manager==true and ((slot.id=="buddy1" and a.prefab=="wendy")
+                or (slot.id=="buddy2" and a.prefab=="wickerbottom"))
             and a.userid and a.userid~="" and a._jev_companion_owner==a.userid
             and E.is_host_manager and E.is_host_manager(a)))
     end
@@ -1004,6 +1015,7 @@ function M.new(G,E)
         end
         q.deferred=nil
         if op=="farm_plot" then return farm.run(a,q) end
+        if op=="abigail_command" then return sister.start(a,q) end
         if op=="beefalo_bell" then return bell.start(a,q) end
         if op=="pond_fish" then return fishing.start(a,q,r) end
         if op=="eat" then
@@ -1228,7 +1240,9 @@ function M.new(G,E)
                 local function attacked(_,hit)
                     if not hit or (hit.damageresolved or hit.damage or 0)<=0 then return end
                     local bond=a.components.ghostlybond
-                    if hit.attacker==a then q.actor_hits=q.actor_hits+1
+                    if hit.attacker==a then
+                        q.actor_hits=q.actor_hits+1
+                        if target.prefab=="beefalo" then q.swings_since_dodge=(q.swings_since_dodge or 0)+1 end
                     elseif bond and bond.summoned and bond.ghost and hit.attacker==bond.ghost then
                         q.sister_hits=q.sister_hits+1
                     end
@@ -1399,6 +1413,7 @@ function M.new(G,E)
             return
         end
         if q.op=="farm_plot" and q.job then return farm.progress(a,q.job) end
+        if q.op=="abigail_command" then return sister.progress(q) end
         if q.op=="beefalo_bell" then return bell.progress(q) end
         if q.op=="pond_fish" then return fishing.progress(a,q) end
         if q.op=="eat" and q.roasting and q.cooked then
@@ -1487,14 +1502,29 @@ function M.new(G,E)
             local should_kite=q.kite_hits~=nil and (enemy_target==nil or enemy_target==a)
             local dist=E.distance(a,target)
             local enemy_attacking=target.sg and target.sg.HasStateTag and target.sg:HasStateTag("attack")
+            local bull=target.prefab=="beefalo"
+            local combat=target.components.combat
+            local cooldown=bull and combat and combat.GetCooldown and combat:GetCooldown()
+            -- Dodge an incoming swing first. During the bull's recovery do
+            -- not spend the whole opening running from a queued (missed) hit.
+            local ready_to_dodge=(q.swings_since_dodge or 0)>=(q.kite_hits or math.huge)
+            if bull and cooldown then
+                ready_to_dodge=(q.swings_since_dodge or 0)>0 and cooldown<=.55
+            end
             if q.kite_state=="dodge" then
-                if now>=(q.dodge_until or 0) or (not enemy_attacking and dist>=4.5) or not should_kite then
+                if (now>=(q.dodge_until or 0) and not (bull and enemy_attacking))
+                    or (not enemy_attacking and dist>=4.5) or not should_kite then
+                    if E.trace and q.dodge_started then
+                        local hit=a._jev_last_hit
+                        E.trace("buddy_dodge_end",{buddy_guid=a.GUID,target_guid=target.GUID,
+                            distance=dist,hit_during_step=hit and hit.time>=q.dodge_started and hit.attacker_guid==target.GUID or false})
+                    end
                     q.kite_state="engage"
                     q.swings_since_dodge=0
                 else
                     return
                 end
-            elseif should_kite and not busy and dist<=4.2 and (enemy_attacking or (q.swings_since_dodge or 0)>=q.kite_hits) then
+            elseif should_kite and not busy and dist<=4.2 and (enemy_attacking or ready_to_dodge) then
                 local ax,az=position(a);local tx,tz=position(target)
                 local dx,dz=ax-tx,az-tz;local norm=math.sqrt(dx*dx+dz*dz)
                 if norm<0.01 then dx,dz,norm=1,0,1 end
@@ -1508,6 +1538,7 @@ function M.new(G,E)
                 end
                 if dodge_x then
                     q.kite_state="dodge"
+                    q.dodge_started=now
                     q.dodge_until=now+0.75
                     q.swings_since_dodge=0
                     a:ClearBufferedAction()
@@ -1517,7 +1548,7 @@ function M.new(G,E)
             end
             if not busy and (not a.components.combat:InCooldown()) and now-(q.last_swing or 0)>=0.35 then
                 q.last_swing=now
-                q.swings_since_dodge=(q.swings_since_dodge or 0)+1
+                if not bull then q.swings_since_dodge=(q.swings_since_dodge or 0)+1 end
                 a.components.combat:SetTarget(target)
                 a.components.locomotor:PushAction(strike(a,target),true)
             end
@@ -1737,6 +1768,7 @@ function M.new(G,E)
                 equipped=equipped,can_unequip=can_unequip,unequip_reason=unequip_reason,usable=healthy(item),
                 fuel_percent=item.prefab=="torch" and item.components.fueled and item.components.fueled:GetPercent() or nil,
                 tools=tools,damage=dmg>0 and dmg or nil,armor=arm>0 and arm or nil,
+                armor_percent=arm>0 and item.components.armor.GetPercent and item.components.armor:GetPercent() or nil,
                 insulation=ins>0 and ins or nil,insulation_type=ins_type,waterproof=wp>0 and wp or nil}
             end
         end

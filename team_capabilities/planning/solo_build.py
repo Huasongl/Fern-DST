@@ -123,14 +123,6 @@ def _wendy_facts(facts, obs, tasks, stock, board):
     actor = obs["buddy"]
     farm = obs.get("farm") or {}
     work = obs.get("camp_work") or {}
-    if obs.get("charcoal_progress"):
-        trail = obs["charcoal_progress"]
-        facts["制炭复查"] = {
-            "在包": stock.get("charcoal", 0),
-            "落地": (trail.get("ground") or [])[:8],
-            "树况（visible=false仅供回访）": [
-                {k:t[k] for k in ("guid","x","z","status","visible") if k in t}
-                for t in (trail.get("sites") or ())[:12]]}
     held = pending_food(obs,tasks)
     if held:
         facts["已计划入锅（扣除已装）"] = dict(held)
@@ -198,7 +190,43 @@ def winter_facts(obs):
     return result
 
 
-def serving_facts(obs):
+def _free_rations(obs, tasks):
+    """Carried portions only. A pending handoff is not a second person's meal."""
+    from common.camp_work import pending_food
+    stock = Counter(obs["buddy"].get("inventory") or {})
+    held = pending_food(obs, tasks)
+    for task in tasks:
+        if task.get("status") in {"done", "failed", "expired", "cancelled", "canceled"}:
+            continue
+        target = task.get("target") or {}
+        if target.get("type") in {"give_owner", "give_buddy", "deposit", "drop_item", "drop_item_stack"}:
+            key = target.get("prefab")
+            held[key] += target.get("count") or (stock[key] if target["type"] == "drop_item_stack" else 1)
+    left = stock - held
+    portions = Counter()
+    hunger = 0
+    seen = set()
+    for food in obs.get("foods") or ():
+        key, guid = food.get("prefab"), food.get("guid")
+        if (not key or not left[key] or food.get("container_guid") or food.get("freshness") == "spoiled"
+                or key == "seeds" or key.endswith("_seeds") or guid is not None and guid in seen):
+            continue
+        if not all(isinstance(food.get(k), (float, int)) and food[k] >= 0
+                   for k in ("health_delta", "sanity_delta", "hunger_delta")) or not food["hunger_delta"]:
+            continue
+        count = min(left[key], food.get("count", 1))
+        if count <= 0:
+            continue
+        if guid is not None:
+            seen.add(guid)
+        left[key] -= count
+        portions[key] += count
+        hunger += count * food["hunger_delta"]
+    return {"未分配即食": dict(portions), "可补饱食": round(hunger, 1),
+            "另留种子": {k: n for k, n in (stock - held).items() if k == "seeds" or k.endswith("_seeds")}}
+
+
+def serving_facts(obs, tasks=()):
     """Separate carried food effects from potential cooked yields."""
     stock = obs["buddy"].get("inventory") or {}
     def edible(item):
@@ -206,6 +234,7 @@ def serving_facts(obs):
                 and item.get("freshness") != "spoiled" and (item.get("hunger_delta") or 0) > 0)
     from team_capabilities.planning.wendy_outlook import fields
     return {
+        **_free_rations(obs, tasks),
         "现状无负收益": [fields(f, "prefab count freshness hunger_delta health_delta sanity_delta")
                      for f in obs.get("foods") or () if edible(f)
                      and all(isinstance(f.get(k), (float, int)) and f[k] >= 0
@@ -267,7 +296,7 @@ def camp_facts(row, *, peer=None):
     tasks = (row.get("current_task_board") or {}).get("tasks") or []
     if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
         facts["备冬复查"] = winter_facts(obs)
-        facts["随身分餐"] = serving_facts(obs)
+        facts["随身分餐"] = serving_facts(obs, tasks)
         notes = ((row.get("current_task_board") or {}).get("world_map") or {}).get("field_notes") or ()
         moon = obs.get("world") or {}
         loc = [p for p in notes if p.get("prefab") in ("statueglommer", "pigking", "pighouse")]
@@ -308,6 +337,25 @@ def camp_facts(row, *, peer=None):
         _wendy_facts(facts, obs, tasks, stock, row.get("current_task_board") or {})
     if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
         from team_capabilities.planning.garden_progress import garden_review
+        work = obs.get("camp_work") or {}
+        if work.get("available") or obs.get("charcoal_progress"):
+            trail = obs.get("charcoal_progress") or {}
+            needed = projects.get("cookpot", {}).get("折算后还缺", {}).get("charcoal")
+            facts["制炭复查"] = {
+                "在包": stock.get("charcoal", 0),
+                "落地": (trail.get("ground") or [])[:8],
+                "树况（visible=false仅供回访）": [
+                    {k:t[k] for k in ("guid","x","z","status","visible") if k in t}
+                    for t in (trail.get("sites") or ())[:12]],
+                "眼前树况": dict(Counter(
+                    (t.get("unsafe_reason") or "unsafe") if t.get("status") == "unsafe" else t["status"]
+                    for t in work.get("trees") or () if t.get("status"))),
+            }
+            if needed is not None and not any(
+                b.get("prefab") == "cookpot" and b.get("status") not in ("missing", "unavailable", "burnt")
+                for b in [*(obs.get("structures") or ()), *((obs.get("places") or {}).get("buildings") or ()),
+                          *(work.get("fixtures") or ())]):
+                facts["制炭复查"]["按随身首锅缺炭"] = needed
         review = garden_review(obs, peer)
         if review:
             facts["农耕验收"] = review

@@ -400,7 +400,7 @@ def backend_class(api):
                     + "\nSTRICT target.type allowlist (NEVER invent target types like use_existing_torch; use equip {prefab:'torch'} instead): "
                     + "inventory, eat, hunger_ratio, heal, health_ratio, structure, equip, unequip, move_to, explore, "
                     + "visit_building, set_home, return_home, stay_home, refuel, thermal_comfort, cook_meal, harvest_meal, ignite_tree, "
-                    + "attack, defend_owner, farm_plot, pond_fish, beefalo_bell, deploy, fertilize, dry_meat, give_owner, give_buddy, "
+                    + "attack, defend_owner, farm_plot, pond_fish, abigail_command, beefalo_bell, deploy, fertilize, dry_meat, give_owner, give_buddy, "
                     + "drop_item, drop_item_stack, deposit, withdraw, inspect_storage, receive_item, follow, stay, return_owner, "
                     + "use_inventory_item, ignite_ground_item, deploy_structure_item, give_entity, kite_to_landmark, sleep_in_tent."
                     + "\nPlace target fields (prefab, count, building_id, x, z, radius, etc.) directly beside 'type' on each task; NEVER nest a 'target' object."
@@ -461,6 +461,7 @@ def backend_class(api):
                 )
             prefs = clean(PROFILE.read_text(encoding="utf-8-sig"), 500) if PROFILE.exists() else DEFAULT
             from team_capabilities.voice.buddy_exchange import table
+            from team_capabilities.voice import team_feed
             from team_capabilities.camp.buddy_camp import notes
             facts = notes(context)
             try:
@@ -491,7 +492,7 @@ def backend_class(api):
                 "分工原则": "你决定目标和时机，本地继续执行。建议仅供参考，紧急先自救。按实际持料者安排施工，肉食紧张时考虑角色饮食限制。黄昏不会刷查理，通常可继续干活，临夜(约20秒)再添柴过夜。",
                 "队伍现场": team_facts(context.get("members") or {}),
                 "本轮生存建议": advice,
-                "队友交流": table.read(context["request_ids"]),
+                "队友交流": {**table.read(context["request_ids"]), **team_feed.context()},
                 "本轮分配": context["request_ids"],
                 "名单": names,
                 "台词要求": SPEECH_RULE,
@@ -560,6 +561,9 @@ def backend_class(api):
                 row = context["members"].get(slot) or {}
                 obs = row.get("observation") or {}
                 world = obs.get("world") or {}
+                if obs.get("sister_commands"):
+                    data.setdefault("姐姐指挥", {})[slot] = dict(obs["sister_commands"],
+                        用法="abigail_command 的 sister_action 选 escape 脱战或 dash 冲击，仅 dash 需当前 dash_targets 内的 target_guid。缺花先找花。")
                 tree = obs.get("character_skills") or {}
                 if tree.get("offer") and tree.get("options"):
                     data.setdefault("自主加点", {})[slot] = tree

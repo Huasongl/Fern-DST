@@ -43,6 +43,13 @@ FREE_SCIENCE1_RECIPES: frozenset[str] = frozenset(
         "winterhat",
         "earmuffshat",
         "researchlab",
+        "healingsalve",
+        "birdtrap",
+        "bookstation",
+        "winterometer",
+        "rainometer",
+        "meatrack",
+        "umbrella",
         "researchlab2",
     }
 )
@@ -53,19 +60,12 @@ SCIENCE2_PROTOTYPE_SANITY: frozenset[str] = frozenset(
         "hambat",
         "sewing_kit",
         "bandage",
-        "healingsalve",
         "birdcage",
-        "birdtrap",
         "heatrock",
         "icebox",
-        "bookstation",
-        "winterometer",
-        "rainometer",
-        "meatrack",
         "lantern",
         "minerhat",
         "boomerang",
-        "umbrella",
     }
 )
 
@@ -114,6 +114,7 @@ SIDE_DISH_FILLERS: frozenset[str] = frozenset(
         "potato",
         "tomato",
         "asparagus",
+        "garlic",
         "red_cap",
         "green_cap",
         "blue_cap",
@@ -126,7 +127,19 @@ POT_MEATS: frozenset[str] = frozenset(
 )
 
 VEGGIE_PREFABS: frozenset[str] = frozenset(
-    {"carrot", "potato", "tomato", "asparagus", "red_cap", "green_cap", "blue_cap", "eggplant", "pumpkin", "corn"}
+    {
+        "carrot",
+        "potato",
+        "tomato",
+        "asparagus",
+        "garlic",
+        "red_cap",
+        "green_cap",
+        "blue_cap",
+        "eggplant",
+        "pumpkin",
+        "corn",
+    }
 )
 
 HALF_VEGGIE_PREFABS: frozenset[str] = frozenset({"red_cap", "green_cap", "blue_cap"})
@@ -206,7 +219,11 @@ def _find_glommer_clue(obs: dict[str, Any], board: dict[str, Any]) -> dict[str, 
     return None
 
 
-def sanity_check(obs: dict[str, Any], board: dict[str, Any] | None = None) -> dict[str, Any]:
+def sanity_check(
+    obs: dict[str, Any],
+    board: dict[str, Any] | None = None,
+    peer: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Summarize Wickerbottom's non-sleep sanity economy, Bookcase, and Glommer readiness."""
     board = board or {}
     actor = obs.get("buddy") or {}
@@ -214,6 +231,7 @@ def sanity_check(obs: dict[str, Any], board: dict[str, Any] | None = None) -> di
     world = obs.get("world") or {}
     library = obs.get("library") or {}
     recipes = obs.get("recipes") or {}
+    equip = [e for e in obs.get("equipment") or () if isinstance(e, dict)]
 
     sanity = float(actor["sanity"]) if _num(actor.get("sanity")) else None
     sanity_max = (
@@ -234,25 +252,42 @@ def sanity_check(obs: dict[str, Any], board: dict[str, Any] | None = None) -> di
 
     # Only Science-2 prototypes (can_prototype and not known) award +15 sanity.
     proto_candidates: list[str] = []
+    ready_protos: list[str] = []
+    blocked_protos: list[str] = []
     for name in sorted(SCIENCE2_PROTOTYPE_SANITY):
         rec = recipes.get(name)
         if not isinstance(rec, dict) or rec.get("supported") is not True:
+            continue
+        tech = rec.get("technology")
+        if isinstance(tech, dict) and tech.get("SCIENCE") != 2:
             continue
         if rec.get("known") is True or rec.get("can_prototype") is not True:
             continue
         if name in FREE_SCIENCE1_RECIPES:
             continue
         proto_candidates.append(name)
+        if rec.get("ready") is True or (
+            rec.get("ingredients") and not materials(rec, recipes, stock)
+        ):
+            ready_protos.append(name)
+        else:
+            blocked_protos.append(name)
 
     sanity_foods = [
         _fields(f, "prefab count freshness sanity_delta health_delta")
         for f in obs.get("foods") or ()
         if isinstance(f, dict)
         and f.get("freshness") == "fresh"
+        and not f.get("container_guid")
+        and f.get("can_eat") is not False
         and _num(f.get("sanity_delta"))
         and float(f["sanity_delta"]) > 0
     ]
 
+    portable_sanity = sum(
+        f["sanity_delta"] * f.get("count", 1) for f in sanity_foods
+        if _num(f.get("count", 1)) and f.get("count", 1) > 0
+    )
     books_summary = []
     low_books = []
     for b in library.get("books") or ():
@@ -318,17 +353,96 @@ def sanity_check(obs: dict[str, Any], board: dict[str, Any] | None = None) -> di
     else:
         blue_cap_tip = None
 
+    near_lit_fire = any(
+        isinstance(t, dict) and t.get("lit") and _num(t.get("distance")) and float(t["distance"]) <= 8.0
+        for t in (obs.get("refueling") or {}).get("targets") or ()
+    )
+    flowerhat_equipped = any(e.get("prefab") == "flowerhat" and e.get("equipped") is True for e in equip)
+    flowerhat_held = (type(stock.get("flowerhat")) is int and stock["flowerhat"] > 0) or any(
+        e.get("prefab") == "flowerhat" for e in equip
+    )
+    petals_qty = int(stock["petals"]) if type(stock.get("petals")) is int and stock["petals"] > 0 else 0
+    nearby_flowers = sum(
+        1
+        for t in obs.get("nearby") or ()
+        if isinstance(t, dict)
+        and (t.get("prefab") == "flower" or t.get("product") == "petals")
+        and t.get("can_take") is not False
+    )
+    carried_caps = {
+        k: int(fresh_caps.get(k) or stock.get(k) or 0)
+        for k in ("green_cap", "blue_cap")
+        if int(fresh_caps.get(k) or stock.get(k) or 0) > 0
+    }
+    peer_caps: dict[str, int] = {}
+    if isinstance(peer, dict):
+        p_buddy = peer.get("buddy") if isinstance(peer.get("buddy"), dict) else peer
+        p_stock = p_buddy.get("inventory") or {}
+        peer_caps = {
+            k: int(p_stock[k])
+            for k in ("green_cap", "blue_cap")
+            if type(p_stock.get(k)) is int and p_stock[k] > 0
+        }
+
+    tonight_opportunities: list[str] = []
+    if flowerhat_equipped:
+        tonight_opportunities.append("已佩戴花环(持续缓回理智)")
+    elif flowerhat_held:
+        tonight_opportunities.append("包内已有花环(flowerhat)可直接equip")
+    elif petals_qty >= 12:
+        tonight_opportunities.append(f"花瓣充足({petals_qty}片)，可立即合戴花环(flowerhat)")
+    if carried_caps:
+        cap_desc = "/".join(f"{k}x{v}" for k, v in carried_caps.items())
+        if near_lit_fire:
+            tonight_opportunities.append(f"近亮火可立即烤吃蘑菇({cap_desc})实得回理智")
+        else:
+            tonight_opportunities.append(f"包内有待烤蘑菇({cap_desc})，需先到亮火旁烤吃")
+    if peer_caps:
+        p_desc = "/".join(f"{k}x{v}" for k, v in peer_caps.items())
+        tonight_opportunities.append(f"队友持蘑菇({p_desc})，可提前商议交接回火坑烤吃")
+    if nearby_flowers > 0:
+        tonight_opportunities.append(f"附近可见{nearby_flowers}朵花，顺手采摘每朵+5理智")
+    if sanity_foods:
+        tonight_opportunities.append(f"随身有{len(sanity_foods)}类新鲜正向理智料理可直接食用")
+    if ready_protos:
+        tonight_opportunities.append(f"零缺料可做二本原型(+15理智): {','.join(ready_protos[:4])}")
+
+    not_tonight: list[str] = []
+    farm_obs = obs.get("farm") if isinstance(obs.get("farm"), dict) else {}
+    if int(farm_obs.get("plants") or 0) > 0 and not int(farm_obs.get("ripe") or 0):
+        not_tonight.append("在田未熟作物不可计入今晚回理智来源")
+    if not _has_structure(obs, "birdcage") and not farm_obs.get("cage"):
+        bc_rec = recipes.get("birdcage") or {}
+        if bc_rec.get("ingredients") and materials(bc_rec, recipes, stock):
+            not_tonight.append("缺芦苇/纸或未建成的鸟笼不可计入今晚回理智来源")
+    if blocked_protos:
+        not_tonight.append(f"尚缺料的二本原型暂不可计入今晚回理智: {','.join(blocked_protos[:4])}")
+
+    early_tip = None
+    day_num = world.get("day")
+    if (
+        sanity is not None
+        and sanity >= SANITY_WARN
+        and (sanity < sanity_max - 20.0 or (_num(day_num) and float(day_num) <= 6.0 and sanity < sanity_max - 10.0))
+        and tonight_opportunities
+    ):
+        early_tip = "理智已开始下滑且手边有可用机会，建议开局阶段即顺手落实回理智，不等跌破120再补救。"
+
     return {
         "当前理智": round(sanity, 1) if sanity is not None else None,
         "理智上限": round(sanity_max, 1),
         "状态": level,
         "需优先恢复": level in ("注意", "告急", "影怪风险"),
+        "当下可用回理智机会": tonight_opportunities,
+        "不可计入今晚回理智": not_tonight,
+        "早期主动维护提示": early_tip,
         "新鲜待烤蘑菇": fresh_caps,
         "蓝蘑菇生熟提示": blue_cap_tip,
         "现场菇点": live_mushrooms[:6],
         "菇点回访（上次目击，采前复查）": revisit_mushrooms[:6],
         "新鲜正向理智食物": sanity_foods[:6],
         "二本原型回理智候选": proto_candidates[:8],
+        "零缺料二本原型": ready_protos[:6],
         "书架已建": _has_structure(obs, "bookstation"),
         "低耐久需书架修补": low_books,
         "格罗姆": {
@@ -347,9 +461,10 @@ def sanity_check(obs: dict[str, Any], board: dict[str, Any] | None = None) -> di
         "园艺量产复查": {
             "单读基础理智成本": BOOK_COST_DEFAULT,
             "单读后预计理智": round(sanity - BOOK_COST_DEFAULT, 1) if sanity is not None else None,
-            "随身新鲜正向料理理智合计": sum(
-                v["sanity_delta"] * v.get("count", 1) for v in sanity_foods if _num(v.get("count", 1))
-            ),
+            "随身新鲜正向料理理智合计": portable_sanity,
+            "抵消一次园艺书尚缺理智": max(0, BOOK_COST_DEFAULT - portable_sanity),
+            "回补口径": "只算随身新鲜可吃的正收益。野花、未烤蘑菇、田里作物和队友库存另查。",
+            "书架提示": "放回有余次的书才可修复，薇克巴顿在12单位内时修复加倍，不恢复人物理智。",
             "核实": "量产田可主动读书，复查催熟结果、收获留种、复播、取餐进食后的理智及书耐久再决定下一读。",
         },
     }
@@ -365,6 +480,7 @@ def food_and_sharing(obs: dict[str, Any], peer: dict[str, Any] | None = None) ->
     fresh_ready = []
     stale_items = []
     ready_count = 0
+    ready_full_meals = 0
     fresh_side_dishes: dict[str, int] = {}
     fresh_food_prefabs: dict[str, int] = {}
 
@@ -375,8 +491,10 @@ def food_and_sharing(obs: dict[str, Any], peer: dict[str, Any] | None = None) ->
         freshness = f.get("freshness")
         if freshness == "fresh":
             fresh_food_prefabs[prefab] = fresh_food_prefabs.get(prefab, 0) + cnt
-            if h_delta >= 9.0:
+            if h_delta >= 9.0 and prefab != "seeds" and not prefab.endswith("_seeds"):
                 ready_count += cnt
+                if h_delta >= 25.0:
+                    ready_full_meals += cnt
                 fresh_ready.append(_fields(f, "prefab count hunger_delta health_delta sanity_delta"))
             if prefab in SIDE_DISH_FILLERS and cnt > 0:
                 fresh_side_dishes[prefab] = fresh_side_dishes.get(prefab, 0) + cnt
@@ -405,10 +523,14 @@ def food_and_sharing(obs: dict[str, Any], peer: dict[str, Any] | None = None) ->
     )
     ice_total = fresh_side_dishes.get("ice", 0)
     stinger_base = fresh_side_dishes.get("tomato", 0) + fresh_side_dishes.get("asparagus", 0)
+    potato_qty = fresh_side_dishes.get("potato", 0)
+    garlic_qty = fresh_side_dishes.get("garlic", 0)
     twigs_qty = int(stock["twigs"]) if type(stock.get("twigs")) is int and stock["twigs"] > 0 else 0
     frog_qty = int(stock["froglegs"]) if type(stock.get("froglegs")) is int and stock["froglegs"] > 0 else 0
 
     pot_cues: list[str] = []
+    if potato_qty >= 2 and garlic_qty >= 1 and side_dish_total >= 4:
+        pot_cues.append("mashedpotatoes(2土豆+1大蒜+1配菜,+33理智+37.5饱食+20血)")
     if stinger_base >= 1 and ice_total >= 1 and veggie_value > 2.0:
         pot_cues.append("vegstinger(番茄/芦笋+冰+菜,+33理智+25饱食+3血)")
     if meat_total >= 1 and side_dish_total >= 3:
@@ -417,6 +539,13 @@ def food_and_sharing(obs: dict[str, Any], peer: dict[str, Any] | None = None) ->
         pot_cues.append("trailmix(烤桦栗+2浆果+枝,+30血+5理智)")
     if frog_qty >= 1 and veggie_total >= 1 and twigs_qty >= 2:
         pot_cues.append("frogglebunwich(蛙腿+蔬菜+2枝,+20血+37.5饱食+5理智)")
+
+    specialty_seeds = {
+        k: int(v)
+        for k, v in sorted(stock.items())
+        if k.endswith("_seeds") and type(v) is int and v > 0
+    }
+    generic_seeds = int(stock["seeds"]) if type(stock.get("seeds")) is int and stock["seeds"] > 0 else 0
 
     raw_roastable = {
         k: int(stock[k])
@@ -446,6 +575,8 @@ def food_and_sharing(obs: dict[str, Any], peer: dict[str, Any] | None = None) ->
         "立即可食鲜粮": fresh_ready[:8],
         "应急鲜粮份数": ready_count,
         "缺随身应急粮": ready_count < EMERGENCY_RATION_MIN,
+        "留种专种(不计入应急粮)": specialty_seeds,
+        "普通种子(不计入应急粮)": generic_seeds,
         "双人配菜库存": fresh_side_dishes,
         "配菜总数": side_dish_total,
         "缺双人配菜": side_dish_total < DUO_SIDE_DISH_TARGET,
@@ -466,10 +597,42 @@ def food_and_sharing(obs: dict[str, Any], peer: dict[str, Any] | None = None) ->
             for k in ("froglegs", "meat", "smallmeat", "monstermeat", "meatballs", "bonestew")
             if type(p_stock.get(k)) is int and p_stock[k] > 0
         }
+        p_hunger = float(p_buddy["hunger"]) if _num(p_buddy.get("hunger")) else None
+        p_ready_meals = sum(
+            int(p_stock[k])
+            for k in (
+                "meatballs",
+                "bonestew",
+                "frogglebunwich",
+                "mashedpotatoes",
+                "vegstinger",
+                "trailmix",
+                "cookedmeat",
+                "cookedsmallmeat",
+                "froglegs_cooked",
+            )
+            if type(p_stock.get(k)) is int and p_stock[k] > 0
+        )
         result["队友分食参考"] = {
-            "队友饱食": round(float(p_buddy["hunger"]), 1) if _num(p_buddy.get("hunger")) else None,
+            "队友饱食": round(p_hunger, 1) if p_hunger is not None else None,
             "队友生命": round(float(p_buddy["health"]), 1) if _num(p_buddy.get("health")) else None,
             "队友随身肉与熟菜": p_meats,
+        }
+        meal_warnings: list[str] = []
+        total_full_meals_for_two = ready_full_meals + p_ready_meals + len(ready_pots)
+        if hunger is not None and p_hunger is not None and hunger < 55.0 and p_hunger < 55.0 and total_full_meals_for_two < 2:
+            meal_warnings.append("双方均偏饿且正餐不足2份，开锅前先定这一锅给谁，另一人另备垫吃或第二锅")
+        if len(ready_pots) == 1 and ready_full_meals == 0 and p_hunger is not None and p_hunger < 45.0:
+            meal_warnings.append("仅有1锅待取且队友偏饿，避免两人都指望同一锅")
+        result["双人分餐核对"] = {
+            "小克饱食": round(hunger, 1) if hunger is not None else None,
+            "小克立即可食鲜粮份数": ready_count,
+            "小克随身正餐份数": ready_full_meals,
+            "队友饱食": round(p_hunger, 1) if p_hunger is not None else None,
+            "队友随身熟菜份数": p_ready_meals,
+            "待取熟锅数": len(ready_pots),
+            "核对口径": "区分成菜/取出/递出/对方入包/吃下，同一食材只计一次",
+            "预警": meal_warnings,
         }
     return result
 
@@ -642,7 +805,9 @@ def farm_status(obs: dict[str, Any]) -> dict[str, Any]:
     fields = int(farm.get("fields") or 0)
     empty_mounds = int(farm.get("empty_mounds") or 0)
     if farm.get("near_home") is False:
-        blockers.append("未近营地8格内(不刷新farm.options)")
+        blockers.append("未近营地8格内，仍可按现场 farm_fill 在淡水塘补水，返田再查作物")
+    elif fields and not farm.get("options") and not farm.get("plowing"):
+        blockers.append("到营地不等于到田边，靠近已开地块复查作物、土壤和锄头")
     if soon_change:
         blockers.append("临近换季(<=3天)，暂缓新开田或播下季失效种子")
     if fields == 0 and not farm.get("plowing") and not held_tools.get("farm_plow_item") and not soon_change and season in ("autumn", "spring"):
@@ -666,6 +831,38 @@ def farm_status(obs: dict[str, Any]) -> dict[str, Any]:
         out["生长选择"] = "自然长冲巨大，或主动选择催熟量产。受影响作物本茬失去巨大资格。"
     if blockers:
         out["田间阻塞提示"] = blockers
+
+    verified = farm.get("verified") if isinstance(farm.get("verified"), dict) else {}
+    if farm.get("near_home") is False:
+        away_info: dict[str, Any] = {"说明": "离田仅当前不可见，不否定历史实绩，返营8格内复查"}
+        if verified.get("last_seen_day"):
+            away_info["上次田边核实天"] = verified["last_seen_day"]
+        if verified.get("last_seen_plants") is not None:
+            away_info["上次可见株数"] = verified["last_seen_plants"]
+        if isinstance(verified.get("last_seen_counts"), dict) and verified["last_seen_counts"]:
+            away_info["上次可见品种"] = dict(verified["last_seen_counts"])
+        out["离田可见性说明"] = away_info
+
+    live_counts = tile.get("counts") if isinstance(tile.get("counts"), dict) else {}
+    known_counts = live_counts or (
+        verified.get("last_seen_counts") if isinstance(verified.get("last_seen_counts"), dict) else {}
+    )
+    breed_notes: list[str] = []
+    potato_standing = int(known_counts.get("potato") or 0)
+    potato_seeds = int(carried_seeds.get("potato_seeds") or 0)
+    if potato_standing == 1 and potato_seeds == 0:
+        breed_notes.append("当前仅1株土豆，单茬难凑2颗做土豆泥，收获后优先留种扩株再稳做菜")
+    non_stinger_active = [
+        c
+        for c in ("potato", "pumpkin", "garlic", "onion")
+        if int(known_counts.get(c) or 0) > 0 or int(carried_seeds.get(c + "_seeds") or 0) > 0
+    ]
+    if non_stinger_active and farm.get("cage") != "occupied":
+        breed_notes.append(
+            f"已有品种({','.join(non_stinger_active)})无鸟笼时照常留种复种与扩株，不必干等番茄或鸟笼"
+        )
+    if breed_notes:
+        out["现有品种扩繁提示"] = breed_notes
 
     out["可执行田间选项"] = [
         _fields(opt, "id action seed material product x z")
@@ -798,6 +995,39 @@ def return_safety(obs: dict[str, Any], board: dict[str, Any] | None = None) -> d
     }
 
 
+def combat_review(obs: dict[str, Any]) -> dict[str, Any]:
+    """Expose actual costs and options. No task order or forced hunt."""
+    gear = [i for i in obs.get("equipment") or [] if isinstance(i, dict) and i.get("usable") is not False]
+    hats = [i for i in gear if i.get("prefab") == "footballhat"]
+    weapons = [i for i in gear if _num(i.get("damage")) and i["damage"] > 0 and i.get("prefab") != "torch"]
+    weapon = max(weapons, key=lambda i: i["damage"], default={})
+    enemies = [e for e in obs.get("enemies") or [] if isinstance(e, dict)]
+    dogs = []
+    for e in enemies:
+        if e.get("prefab") not in ("hound", "firehound", "icehound", "mutatedhound"):
+            continue
+        row = _fields(e, "prefab guid distance health targeting_buddy")
+        if weapon and _num(e.get("health")) and e["health"] > 0:
+            row["按面板估计命中次数"] = math.ceil(e["health"] / weapon["damage"])
+        dogs.append(row)
+    buddy = obs.get("buddy") or {}
+    health, maximum = buddy.get("health"), buddy.get("health_max")
+    armor = [i["armor_percent"] for i in hats if _num(i.get("armor_percent"))]
+    return {
+        "猪皮帽": [_fields(i, "equipped armor armor_percent") for i in hats],
+        "备帽提示": "检查备用头盔和材料" if armor and max(armor) < .3 else None,
+        "可用武器": _fields(weapon, "prefab equipped damage"),
+        "猎犬": dogs,
+        "附近平静牛候选（移动前复核路线）": [_fields(e, "guid x z distance") for e in enemies
+                                  if e.get("prefab") == "beefalo" and e.get("calm_herd")][:5],
+        "最近受击": _fields(obs.get("recent_hit") or {}, "attacker damage raw_damage hp helmet armor_left"),
+        "缺失生命": max(0, maximum - health) if _num(health) and _num(maximum) else None,
+        "回血食物": [_fields(i, "prefab health_delta count freshness") for i in obs.get("foods") or []
+                     if isinstance(i, dict) and _num(i.get("health_delta")) and i["health_delta"] > 0][:5],
+        "治疗物品": (obs.get("healers") or [])[:4] if isinstance(obs.get("healers"), list) else [],
+    }
+
+
 def outlook(
     obs: dict[str, Any],
     board: dict[str, Any] | None = None,
@@ -805,11 +1035,17 @@ def outlook(
 ) -> dict[str, Any]:
     """Assemble Wickerbottom's complete read-only decision snapshot."""
     board = board or {}
+    food = food_and_sharing(obs, peer)
+    if peer is None:
+        food["单人配菜库存"] = food.pop("双人配菜库存")
+        food.pop("缺双人配菜")
+        food["一份肉丸配菜还缺"] = max(0, 3 - food["配菜总数"])
     return {
         "季节": _fields(obs.get("world") or {}, "season remaining_days_in_season phase moonphase isfullmoon"),
-        "理智维护": sanity_check(obs, board),
-        "分食与口粮": food_and_sharing(obs, peer),
+        "理智维护": sanity_check(obs, board, peer),
+        "分食与口粮": food,
         "保暖与过冬": warmth_and_winter(obs),
+        "战斗与恢复": combat_review(obs),
         "农田与园艺": farm_status(obs),
         "返营与风控": return_safety(obs, board),
     }

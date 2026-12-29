@@ -188,6 +188,45 @@ nutrients={99,99,99}
 assert(farm.scan(a).verified.care_day==6)
 nutrients={0,0,0}
 assert(not farm.scan(a).verified.care_day)
+-- Same-world reload keeps same-camp garden history; moving camp or foreign owner starts clean.
+a._jev_companion_id="buddy2"
+a._jev_companion_created_for="KU_HOST"
+a._jev_companion_owner="KU_HOST"
+local sowed={native_succeeded=true,op="farm_sow",args={seed="potato_seeds"},before=1,fx=0,fz=0,plant="farm_plant_potato"}
+own("potato_seeds",1,{farmplantable={}})
+objects=plants
+plants[1].prefab="farm_plant_potato"
+bag.potato_seeds=nil
+assert(farm.progress(a,sowed)=="completed")
+assert(farm.scan(a).verified.specialty_sown.potato_seeds==1)
+assert(farm.scan(a).verified.last_seen_plants==2)
+assert(farm.scan(a).verified.last_seen_counts.potato==1)
+local saved_bins,saved_refs=farm.save_bins(a,"KU_HOST")
+assert(type(saved_bins)=="table" and type(saved_refs)=="table" and saved_bins.garden.harvest.tomato==1)
+local reloaded=entity(2,"wickerbottom")
+reloaded._jev_companion_id="buddy2"
+reloaded._jev_companion_created_for="KU_HOST"
+reloaded._jev_companion_owner="KU_HOST"
+reloaded._jev_companion_slot={id="buddy2"}
+reloaded._jev_companion_places={home={anchor_id="lab_reloaded",x=1,z=1},rows={lab_reloaded={guid=100}}}
+reloaded.components.inventory=inv
+farm.load_bins(reloaded,"KU_HOST",saved_bins,{})
+local after_reload=farm.scan(reloaded)
+assert(after_reload.verified.restored_from_save==true)
+assert(after_reload.verified.harvest.tomato==1)
+assert(after_reload.verified.specialty_sown.potato_seeds==1)
+-- Relocated camp far from saved home must not inherit old camp history.
+local moved=entity(3,"wickerbottom")
+moved._jev_companion_id="buddy2"
+moved._jev_companion_created_for="KU_HOST"
+moved._jev_companion_owner="KU_HOST"
+moved._jev_companion_slot={id="buddy2"}
+moved._jev_companion_places={home={anchor_id="lab_far",x=40,z=40},rows={lab_far={guid=100}}}
+moved.components.inventory=inv
+farm.load_bins(moved,"KU_HOST",saved_bins,{})
+local moved_view=farm.scan(moved)
+assert(not moved_view.verified.harvest.tomato and not moved_view.verified.restored_from_save)
+assert(moved_view.away_unobserved==true)
 local w=G.TheWorld
 w.ListenForEvent=noop
 w.RemoveEventCallback=noop

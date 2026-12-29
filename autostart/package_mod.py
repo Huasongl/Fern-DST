@@ -19,7 +19,7 @@ if errorlevel 1 pause
 
 
 def skills(root):
-    for name in ("SKILL.md", "agents/openai.yaml", "references/wendy-camp.md", *(f"references/{r}.md" for r in ROLES)):
+    for name in ("SKILL.md", "agents/openai.yaml", "references/wendy-camp.md", "references/party.md", *(f"references/{r}.md" for r in ROLES)):
         yield SKILL / name, (root / ".agents" / SKILL / name).read_bytes()
 
 

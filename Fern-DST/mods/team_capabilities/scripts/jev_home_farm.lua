@@ -152,11 +152,118 @@ function M.new(G,E,push)
             if a._jev_companion_created_for then item._jev_bin_owner=a._jev_companion_created_for end
         end
     end
+    local GARDEN_COUNTERS={
+        "farm_tend","farm_water","farm_feed","care_day",
+        "farm_birdstore","farm_birdcheck","farm_birdset","farm_birdbait",
+        "farm_birdtomato","farm_birdasparagus","farm_birdpumpkin",
+        "farm_birdpotato","farm_birdgarlic","farm_birdonion",
+    }
+    local function copy_counts(src)
+        local out={}
+        if type(src)~="table" then return out end
+        for k,v in pairs(src) do
+            if type(k)=="string" and number(v) and v>0 and v%1==0 then out[k]=v end
+        end
+        return out
+    end
+    local function garden_keeper_ok(a,owner_userid)
+        return type(owner_userid)=="string" and owner_userid~=""
+            and type(a)=="table" and a.IsValid and a:IsValid()
+            and (a.prefab=="wickerbottom" or a.prefab=="wilson")
+            and (not a.userid or a.userid=="")
+            and a._jev_companion_id=="buddy2"
+            and a._jev_companion_created_for==owner_userid
+            and (not a._jev_companion_owner or a._jev_companion_owner==owner_userid)
+    end
+    local function pack_garden(a,owner_userid)
+        if not garden_keeper_ok(a,owner_userid) then return nil end
+        local r=a._jev_garden_record
+        local home=a._jev_companion_places and a._jev_companion_places.home
+        local hx=(home and number(home.x)) and home.x or a._jev_garden_home_x
+        local hz=(home and number(home.z)) and home.z or a._jev_garden_home_z
+        if type(r)~="table" or not (number(hx) and number(hz)) then
+            local saved=a._jev_garden_saved
+            if type(saved)=="table" and saved.owner==owner_userid
+                and number(saved.home_x) and number(saved.home_z) and type(saved.record)=="table" then
+                r,hx,hz=saved.record,saved.home_x,saved.home_z
+            else
+                return nil
+            end
+        end
+        local counters={}
+        for _,k in ipairs(GARDEN_COUNTERS) do
+            local v=r[k]
+            if number(v) and v>0 and v%1==0 then counters[k]=v end
+        end
+        local last_seen={}
+        for _,k in ipairs({"last_seen_day","last_seen_fields","last_seen_plants","last_seen_ripe"}) do
+            local v=r[k]
+            if number(v) and v>=0 and v%1==0 then last_seen[k]=v end
+        end
+        if type(r.last_seen_counts)=="table" then last_seen.last_seen_counts=copy_counts(r.last_seen_counts) end
+        if r.last_seen_cage=="empty" or r.last_seen_cage=="occupied" or r.last_seen_cage=="mutant" then
+            last_seen.last_seen_cage=r.last_seen_cage
+        end
+        return {
+            version=1,
+            home_x=hx,
+            home_z=hz,
+            sown=copy_counts(r.sown),
+            harvest=copy_counts(r.harvest),
+            seed_loot=copy_counts(r.seed_loot),
+            replanted=copy_counts(r.replanted),
+            specialty_sown=copy_counts(r.specialty_sown),
+            counters=counters,
+            last_seen=last_seen,
+        }
+    end
+    local function restore_garden(a,owner_userid,saved)
+        if not garden_keeper_ok(a,owner_userid) or type(saved)~="table"
+            or saved.version~=1 or not (number(saved.home_x) and number(saved.home_z)) then
+            return
+        end
+        local rec={
+            sown=copy_counts(saved.sown),
+            harvest=copy_counts(saved.harvest),
+            seed_loot=copy_counts(saved.seed_loot),
+            replanted=copy_counts(saved.replanted),
+            specialty_sown=copy_counts(saved.specialty_sown),
+            restored_from_save=true,
+        }
+        if type(saved.counters)=="table" then
+            for _,k in ipairs(GARDEN_COUNTERS) do
+                local v=saved.counters[k]
+                if number(v) and v>0 and v%1==0 then rec[k]=v end
+            end
+        end
+        if type(saved.last_seen)=="table" then
+            for _,k in ipairs({"last_seen_day","last_seen_fields","last_seen_plants","last_seen_ripe"}) do
+                local v=saved.last_seen[k]
+                if number(v) and v>=0 and v%1==0 then rec[k]=v end
+            end
+            if type(saved.last_seen.last_seen_counts)=="table" then
+                rec.last_seen_counts=copy_counts(saved.last_seen.last_seen_counts)
+            end
+            local cage=saved.last_seen.last_seen_cage
+            if cage=="empty" or cage=="occupied" or cage=="mutant" then rec.last_seen_cage=cage end
+        end
+        a._jev_garden_saved={owner=owner_userid,home_x=saved.home_x,home_z=saved.home_z,record=rec}
+    end
     function F.save_bins(a,owner_userid)
-        return BinSave.save(a,owner_userid)
+        local data,refs=BinSave.save(a,owner_userid)
+        local garden=pack_garden(a,owner_userid)
+        if garden then
+            if not data then data,refs={version=1,owner=owner_userid},{} end
+            data.garden=garden
+        end
+        return data,refs
     end
     function F.load_bins(a,owner_userid,data,newents)
-        return BinSave.load(G,E,a,owner_userid,data,newents)
+        local restored=BinSave.load(G,E,a,owner_userid,data,newents)
+        if type(data)=="table" and data.version==1 and data.owner==owner_userid and type(data.garden)=="table" then
+            restore_garden(a,owner_userid,data.garden)
+        end
+        return restored
     end
     if type(E)=="table" then E._home_farm=F end
     -- Only publish the manager's actual tagged supplies bin, never a nearby lookalike.
@@ -359,13 +466,27 @@ function M.new(G,E,push)
         -- A failed verification requires a fresh observation, never blind replay.
         return "failed","reobserve_plot_and_inventory"
     end
-    -- Load-local evidence. Never carry a previous world's or anchor's harvest into a new site.
+    -- Same-world, same-camp evidence. Survives reload of the surviving save branch,
+    -- never carries into a new world, rolled-back future, or relocated camp.
     local function record(a)
         local home=a._jev_companion_places and a._jev_companion_places.home
         if not home or not home.anchor_id then return end
         if a._jev_garden_anchor~=home.anchor_id then
             a._jev_garden_anchor=home.anchor_id
-            a._jev_garden_record={sown={},harvest={},seed_loot={},replanted={}}
+            local saved=a._jev_garden_saved
+            local owner=a._jev_companion_created_for or a._jev_companion_owner
+            if type(saved)=="table" and number(home.x) and number(home.z)
+                and (not owner or saved.owner==owner)
+                and (home.x-saved.home_x)^2+(home.z-saved.home_z)^2<=16 then
+                a._jev_garden_record=saved.record
+                a._jev_garden_saved=nil
+            else
+                a._jev_garden_record={sown={},harvest={},seed_loot={},replanted={},specialty_sown={}}
+                a._jev_garden_saved=nil
+            end
+        end
+        if number(home.x) and number(home.z) then
+            a._jev_garden_home_x,a._jev_garden_home_z=home.x,home.z
         end
         return a._jev_garden_record
     end
@@ -380,6 +501,10 @@ function M.new(G,E,push)
                     local seed=q.args.seed
                     add(r.sown,seed)
                     local crop=seed and seed:match("^([a-z]+)_seeds$")
+                    if crop and crops[crop] then
+                        r.specialty_sown=r.specialty_sown or {}
+                        add(r.specialty_sown,seed)
+                    end
                     if crop and (r.seed_loot[seed] or r.harvest[crop]) then add(r.replanted,seed) end
                 elseif (q.op=="farm_pick" and reason=="produce_in_inventory") or q.op=="farm_gather" then
                     if crops[q.product] then add(r.harvest,q.product) end
@@ -697,7 +822,17 @@ function M.new(G,E,push)
         local cycles=G.TheWorld.state.cycles
         -- A remote refill offer says nothing about the state of the crops.
         local refill_only=#opts==1 and opts[1].action=="farm_fill"
-        if r and number(cycles) and (near or (#opts>0 and not refill_only)) then
+        local observed_field=near or (#opts>0 and not refill_only)
+        if r and observed_field then
+            r.last_seen_fields=fields
+            r.last_seen_plants=total
+            r.last_seen_ripe=#picks
+            if number(cycles) then r.last_seen_day=cycles+1 end
+            r.last_seen_counts=(tile and type(tile.counts)=="table") and copy_counts(tile.counts) or {}
+        elseif not observed_field then
+            report.away_unobserved=true
+        end
+        if r and number(cycles) and observed_field then
             r.care_day=nil
             if fields==1 and total>0 and dry==0 and tending==0 and tile and tile.wet
                 and tile.weeds_or_rot==0 and tile.nutrients and #tile.nutrients==3
@@ -712,6 +847,7 @@ function M.new(G,E,push)
             end
         end
         Breed.scan(G,E,a,home,report,safe)
+        if r and near and report.cage then r.last_seen_cage=report.cage end
         return report
     end
     F.scan=scan
