@@ -124,7 +124,7 @@ class SquadKitchen(unittest.TestCase):
                 self.plan()
                 self.assert_dish(dst, "meatballs")
 
-    def test_pickable_caps_are_ingredients_only_and_guard_skips_plants(self):
+    def test_pickable_caps_single_blue_rescue_and_guard_skips_plants(self):
         lua = ROOT / "Fern-DST/mods/team_capabilities/scripts/jev_companion_world.lua"
         picks = re.search(r"local SAFE_PICK=\{([^}]+)\}", lua.read_text(encoding="utf-8"))[1]
         for color in ("red","green","blue"):
@@ -135,11 +135,23 @@ class SquadKitchen(unittest.TestCase):
             self.assertIn(cap, INGREDIENTS)
             self.assertNotIn(cap, set(PLANTS) | set(SAFE_FOOD_PREFABS) | CARRIED_SAFE_FOODS)
             with self.assertRaises(ValueError):
-                validate_target(dict(type="eat", prefab=cap, count=1))
+                validate_target(dict(type="eat", prefab=cap, count=2 if color == "blue" else 1))
         crops = {p+s for p in ("potato","tomato","corn","pumpkin") for s in ("","_cooked")}
         self.assertTrue(crops <= set(PLANTS))
         self.assertFalse(crops.intersection(_diet(self.rows["buddy4"])))
         self.assertTrue(crops <= CARNIVORE_PLANTS & CARNIVORE_INEDIBLE_PLANTS)
+
+    def test_blue_rescue_requires_live_food_entry(self):
+        o = self.obs["buddy2"]
+        o["buddy"].update(hunger=4, inventory={"blue_cap":1})
+        task = dict(id="rescue", priority=1, title="急救", target=dict(type="eat", prefab="blue_cap", count=1))
+        for visible in (True, False):
+            o["foods"] = [dict(food("blue_cap"), health_delta=20, sanity_delta=-15)] if visible else []
+            actor = CompanionTasks()
+            actor.adopt(validate_plan(dict(goal="补餐",tasks=[task]), self.rows["buddy2"]), o)
+            _, action, args = actor.next_action(o)
+            self.assertEqual(action, "eat" if visible else "needs_replan")
+            self.assertFalse(args.get("roast_nearby"))
 
     def test_steward_can_pick_nearby_mushroom(self):
         o = self.obs["buddy2"]

@@ -25,7 +25,7 @@ def meal_rank(product, items, diner, need=None, missing=0):
     health, hurt = _gap(diner, "health")
     sanity, stressed = _gap(diner, "sanity")
     # Don't send players out for speculative ingredients or spend rare seed stock casually.
-    if product in ("vegstinger", "salsa", "mashedpotatoes"):
+    if product in ("vegstinger", "salsa", "mashedpotatoes", "potatotornado"):
         restorative = product == "mashedpotatoes" and (hurt or need == "health")
         if missing or not (restorative or stressed or need == "sanity"):
             return None

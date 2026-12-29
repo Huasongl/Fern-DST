@@ -32,7 +32,7 @@ CAMP_WORK_SAFE_MEALS: frozenset[str] = frozenset(
         "honeynuggets",
         "taffy",
         "trailmix",
-        "dragonpie", "talleggs", "frogglebunwich", "vegstinger", "salsa", "mashedpotatoes",
+        "dragonpie", "talleggs", "frogglebunwich", "vegstinger", "salsa", "mashedpotatoes", "potatotornado",
     }
 )
 
@@ -277,6 +277,10 @@ RECIPES: dict[str, dict[str, Any]] = {
     "talleggs": {
         "hunger": 150.0, "health": 60.0, "sanity": 5.0, "temp_delta": 0.0,
         "priority": 10, "safe": True, "food_type": "meat", "label_zh": "苏格兰高鸟蛋",
+    },
+    "potatotornado": {
+        "hunger": 37.5, "health": 3.0, "sanity": 15.0, "temp_delta": 0.0,
+        "priority": 10, "safe": True, "food_type": "veggie", "label_zh": "花式回旋块茎",
     },
     "mashedpotatoes": {
         "hunger": 37.5, "health": 20.0, "sanity": 33.0, "temp_delta": 0.0,
@@ -655,6 +659,8 @@ def _matching_dishes(tags: dict[str, float], counts: dict[str, int]) -> list[str
 
     matches: list[str] = []
 
+    if counts["potato"] and counts["twigs"] and not meat and monster <= 1 and inedible <= 2:
+        matches.append("potatotornado")
     if counts["potato"] >= 2 and counts["garlic"] and not (meat or inedible):
         matches.append("mashedpotatoes")
     if counts["tomato"] and counts["onion"] and not (meat or inedible or egg):

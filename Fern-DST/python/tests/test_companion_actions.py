@@ -213,7 +213,7 @@ class NativeTaskTests(unittest.TestCase):
         self.assertEqual(runtime.view(o)["status"], "completed")
 
 
-    def test_wicker_caps_are_roast_only_and_require_live_stock(self):
+    def test_wicker_sanity_roasts_require_live_stock(self):
         for cap in ("green_cap", "blue_cap"):
             for role, fresh, health, allowed in (("wendy",1,100,False),("wickerbottom",0,100,False),
                                                   ("wickerbottom",1,30,False),("wickerbottom",1,31,True)):
@@ -222,8 +222,13 @@ class NativeTaskTests(unittest.TestCase):
                 o.update(is_self=False, foods=[], library={"fresh_caps": {cap:fresh}})
                 o["buddy"].update(prefab=role, health=health, inventory={cap:1})
                 runtime = CompanionTasks()
-                with self.assertRaises(ValueError):
-                    board(dict(type="eat",prefab=cap,count=1))
+                if cap == "green_cap":
+                    with self.assertRaises(ValueError):
+                        board(dict(type="eat",prefab=cap,count=1))
+                else:
+                    rescue = CompanionTasks()
+                    rescue.adopt(board(dict(type="eat",prefab=cap,count=1)),o)
+                    self.assertEqual(rescue.next_action(o)[1], "needs_replan")
                 runtime.adopt(board(dict(type="eat",prefab=cap+"_cooked",count=1)),o)
                 _, op, args = runtime.next_action(o)
                 self.assertEqual(op, "eat" if allowed else "needs_replan")

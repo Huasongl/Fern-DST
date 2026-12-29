@@ -127,8 +127,16 @@ class MealValue(unittest.TestCase):
             self.assertIsNone(meal_plan(a.f.row, (), {missing: 1}))
         self.assertIsNone(self.kitchen(carrot=2, ice=1, tomato=1).plan())
 
+    def test_spiralled_potato_preserves_torch_reserve(self):
+        self.assertIsNone(self.kitchen(sanity=90, potato=1, twigs=2, berries=1).plan())
+        for filler in ("berries", "carrot", "ice"):
+            dish = self.kitchen(sanity=90, potato=1, twigs=4, **{filler: 1}).plan()
+            self.assertEqual(dish["product"], "potatotornado")
+            self.assertEqual(dish["ingredients"].count("twigs"), 2)
+
     def test_garden_sanity_without_ice(self):
         for product, ingredients in [
+                ("potatotornado", dict(potato=1, twigs=4, berries=1)),
                 ("mashedpotatoes", dict(garlic=1, potato=2, pumpkin=1)),
                 ("salsa", dict(tomato=1, onion=1, berries=2))]:
             a = self.kitchen(sanity=90, **ingredients)

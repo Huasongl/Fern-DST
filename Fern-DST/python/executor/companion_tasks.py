@@ -722,8 +722,10 @@ def validate_target(target, *, supported=CAPABILITIES):
         if required not in supported:
             raise ValueError("Unsupported companion capability: " + required)
         clean = validate_transfer(target)
-        if kind == "eat" and clean["prefab"] in RAW_CAPS:
-            raise ValueError("Raw mushrooms are cooking ingredients only")
+        # Only the live food list can authorize a single emergency blue cap.
+        if (kind == "eat" and clean["prefab"] in RAW_CAPS
+                and (clean["prefab"] != "blue_cap" or clean["count"] != 1)):
+            raise ValueError("Raw mushrooms require a single eligible blue cap")
         return clean
     if kind == "refuel":
         if "refuel" not in supported:
