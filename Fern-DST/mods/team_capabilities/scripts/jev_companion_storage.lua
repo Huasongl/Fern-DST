@@ -190,7 +190,12 @@ function M.new(G,E)
                     or not transferable(item) or inventory_count(inv,q.args.prefab)<1
                     or E.distance(a,target)>3 then return false end
                 if q.op=="give_buddy" and (not r.resolve_buddy or r.resolve_buddy(q.args.target_buddy_id)~=target) then return false end
-                return receiver:CanAcceptCount(item,1)>=1
+                if receiver:CanAcceptCount(item,1)<1 then return false end
+                -- BufferedAction:Do validates immediately before the native transfer.
+                -- The recipient may already have eaten the previous portion in transit.
+                before=inventory_count(inv,q.args.prefab)
+                owner_before=inventory_count(receiver,q.args.prefab)
+                return true
             end
             act:AddFailAction(function() q.give_failed="native_give_interrupted" end)
             act:AddSuccessAction(function()
