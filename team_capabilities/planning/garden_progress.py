@@ -4,11 +4,12 @@ from collections import Counter
 from team_capabilities.food.buddy_fields import SEEDS, field_plan, stock
 
 STINGER_CROPS = ("tomato", "asparagus")
-BREEDS = (*STINGER_CROPS, "potato", "garlic", "onion")
+BREEDS = (*STINGER_CROPS, "potato", "garlic", "pumpkin", "onion")
 TOOLS = ("farm_plow_item", "farm_hoe", "wateringcan", "birdtrap", "birdcage", "papyrus")
 BIRD = {
     "farm_birdloot": "捡回种子或鸟粪", "farm_birdstore": "将活鸟放入笼中",
     "farm_birdcheck": "查捕鸟器并核实活鸟", "farm_birdset": "安放捕鸟器",
+    "farm_birdpumpkin": "用南瓜换种",
     "farm_birdgarlic": "用大蒜换种", "farm_birdonion": "用洋葱换种",
     "farm_birdbait": "留足播种用种后放饵", "farm_birdtomato": "用番茄换种",
     "farm_birdasparagus": "用芦笋换种", "farm_birdpotato": "用土豆换种",
@@ -100,7 +101,29 @@ def garden_review(obs, peer=None):
         "笼旁掉落待拾": sheet.get("bird_drops") or {},
     }
     if visible:
+        checks = sheet.get("giant_checks") or []
+        if checks:
+            result["巨大化逐株"] = checks[:20]
+        # A harvested vegetable, a seed on the ground and a sown plant are
+        # distinct. Count only proven portable seeds towards the next sowing.
+        breeding = {}
+        for name, target in (("potato", 8), ("pumpkin", 8), ("garlic", 4)):
+            group = [v for v in checks if v.get("crop") == name]
+            seed = name + "_seeds"
+            available = seeds[seed]
+            breeding[name] = {"可播": available, "同伴另持": peer_bag.get(seed, 0),
+                              "已见生长": len(group), "可独立播四缺": max(0, 4-available),
+                              "已见家族达标": sum(v.get("family", 0) >= 4 for v in group),
+                              "整批双田缺种": max(0, target-available)}
+        result["育种"] = breeding
+        result["育种阶段"] = ("同种成组复播，逐株照料" if any(
+            v["可播"] >= 4 or v["已见家族达标"] for v in breeding.values())
+            else "先照料首茬收专种，成熟即收，有笼鸟用富余菜换种")
+        result["催熟"] = ("仅试种田，可评估园艺书和理智成本" if sheet.get("trial_only")
+                         else "可选自然长冲巨大，或整批催熟换产量。书会取消作用范围内受影响作物的巨大资格")
         result.update(在田=standing, 成熟待收=sheet.get("ripe", 0), 照料缺口=care)
+    if sheet.get("visitors"):
+        result["耕作者附近生物与果实"] = sheet["visitors"]
     if checked_away:
         result["当天田检"] = "今日已在田边核实水肥与照料，离营后未复查。"
     if not legal:
@@ -115,7 +138,7 @@ def garden_review(obs, peer=None):
     recipes = farmer.get("recipes") or {}
     needed = {}
     for name in TOOLS:
-        if (name == "farm_plow_item" and (field or sheet.get("plowing"))
+        if (name == "farm_plow_item" and (field >= 2 or sheet.get("plowing"))
                 or name in ("birdcage", "papyrus") and cage in ("empty","occupied","mutant")
                 or name == "birdtrap" and (sheet.get("bird_trap") or sheet.get("bird_held") or cage == "occupied")):
             continue

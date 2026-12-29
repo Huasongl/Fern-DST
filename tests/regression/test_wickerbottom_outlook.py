@@ -409,7 +409,8 @@ class WickerbottomOutlookTests(unittest.TestCase):
         self.assertTrue(any("farm_hoe" in b for b in blockers))
         self.assertTrue(any("farm_split" in b for b in blockers))
         self.assertTrue(any("farm_fill" in b for b in blockers))
-        self.assertTrue(any("禁用园艺书" in b for b in blockers))
+        self.assertFalse(any("禁用园艺书" in b for b in blockers))
+        self.assertIn("催熟量产", res["生长选择"])
 
         # Soon season change (<= 3 days) warns against opening new fields
         obs_soon = dict(

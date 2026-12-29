@@ -344,6 +344,14 @@ def sanity_check(obs: dict[str, Any], board: dict[str, Any] | None = None) -> di
         },
         "随身园艺书": books_summary,
         "附近催长候选": dict(library.get("garden") or {}),
+        "园艺量产复查": {
+            "单读基础理智成本": BOOK_COST_DEFAULT,
+            "单读后预计理智": round(sanity - BOOK_COST_DEFAULT, 1) if sanity is not None else None,
+            "随身新鲜正向料理理智合计": sum(
+                v["sanity_delta"] * v.get("count", 1) for v in sanity_foods if _num(v.get("count", 1))
+            ),
+            "核实": "量产田可主动读书，复查催熟结果、收获留种、复播、取餐进食后的理智及书耐久再决定下一读。",
+        },
     }
 
 
@@ -655,7 +663,7 @@ def farm_status(obs: dict[str, Any]) -> dict[str, Any]:
     if farm.get("empty_can") or farm.get("need_water_refill"):
         blockers.append("水壶已空，白天安全时去淡水池塘执行farm_fill补水")
     if tile.get("counts") and farm.get("trial_only") is not True:
-        blockers.append("已有具名作物生长中，禁用园艺书以免失去巨型资格")
+        out["生长选择"] = "自然长冲巨大，或主动选择催熟量产。受影响作物本茬失去巨大资格。"
     if blockers:
         out["田间阻塞提示"] = blockers
 

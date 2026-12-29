@@ -63,7 +63,7 @@ def recipe_option(state, target):
                  if row["product"] == target["product"] and sorted(row["ingredients"]) == target["ingredients"]), None)
 
 
-STORAGE_PREFABS = {"treasurechest", "dragonflychest", "icebox"}
+STORAGE_PREFABS = {"treasurechest", "dragonflychest", "icebox", "zx_granary_veggie", "zx_granary_meat"}
 
 
 def harvest_error(row, product):

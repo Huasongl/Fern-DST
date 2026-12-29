@@ -65,7 +65,7 @@ def lease(folder, slot="buddy1", *, cfg=None):
 
 
 def mailbox_plan(answer):
-    """Normalize the two legacy mailbox spellings before normal board validation."""
+    """Normalize supported mailbox spellings before normal board validation."""
     raw = answer.get("plan")
     if not isinstance(raw, dict) or not raw.get("tasks"):
         raise ValueError("expected one task board")
@@ -80,6 +80,17 @@ def mailbox_plan(answer):
         raise ValueError("unknown plan field")
     if "reply" not in plan and "reply" in answer:
         plan["reply"] = answer["reply"]
+    tasks = plan["tasks"]
+    if not isinstance(tasks, list) or not all(isinstance(t, dict) for t in tasks):
+        raise ValueError("expected a list of tasks")
+    plan["tasks"] = [dict(t) for t in tasks]
+    for task in plan["tasks"]:
+        for kind, alias, field in (("inventory", "item", "prefab"), ("farm_plot", "option_id", "plot_id")):
+            if task.get("type") == kind and alias in task:
+                value = task.pop(alias)
+                if field in task or not isinstance(value, str) or not value.strip():
+                    raise ValueError("expected a single task target")
+                task[field] = value
     return plan
 
 
@@ -333,8 +344,8 @@ class Router:
             if patch.get("reply"):
                 await client.rpc("send_planning_reply", text=patch["reply"], version=ack["versions"][slot], buddy_id=slot)
             return True
-        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal beefalo_hunt library escape guarding")
-        obs["world"] = subset(o.get("world", {}), "day phase season remaining_days_in_season seconds_until_next_phase")
+        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal beefalo_hunt library character_skills escape guarding")
+        obs["world"] = subset(o.get("world", {}), "day phase season remaining_days_in_season seconds_until_next_phase moonphase isfullmoon")
         obs["recipes"] = {
             k: subset(r, "product ingredients ready placement reason")
             for k, r in (o.get("recipes") or {}).items()

@@ -89,7 +89,7 @@ own("tomato_seeds",1)
 assert(B.progress(E,a,pickup)=="completed")
 bag.tomato_seeds=nil
 bag.tomato=nil
-for _,crop in ipairs({"asparagus","garlic","onion"}) do
+for _,crop in ipairs({"asparagus","garlic","pumpkin","onion"}) do
     own(crop,1)
     local view={options={},near_home=true,plants=0}
     objects={cage}

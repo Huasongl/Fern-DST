@@ -84,6 +84,11 @@ end)
 AddPrefabPostInit("treasurechest",function(inst)
     if G.TheWorld.ismastersim then require("jev_home_farm").attach_storage(inst) end
 end)
+for _,id in ipairs({"zx_granary_veggie","zx_granary_meat"}) do
+    AddPrefabPostInit(id,function(inst)
+        if G.TheWorld.ismastersim then require("jev_companion_storage").attach_granary(inst) end
+    end)
+end
 local next_frame_log=0
 local function frame_log(reason,size)
     if clock()<next_frame_log then return end
@@ -209,6 +214,11 @@ AddClassPostConstruct("screens/chatinputscreen",function(screen)
             return
         end
         local command=text:match("^/buddy%s+(.+)$")
+        if command and (command=="skill" or command:match("^skill%s+")) then
+            local ok=G.pcall(function() require("jev_skill_command")(G,command,notice,clock()) end)
+            if not ok then notice("技能状态未确认，请先查看原版技能树。") end
+            return
+        end
         if command and (command=="cam" or command:match("^cam%s+")) then
             local mode=command:match("^cam%s+(.+)$") or "next"
             if not Camera.watch(G,mode) then notice("/buddy cam 1|2|3|4|next|auto|off") end

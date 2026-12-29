@@ -89,7 +89,7 @@ local SENSITIVE_CAMP_STRUCTURES = {
     coldfirepit = true,
     cookpot = true,
     portablecookpot = true,
-    icebox = true,
+    icebox = true, zx_granary_veggie = true, zx_granary_meat = true,
     saltbox = true,
     treasurechest = true,
     dragonflychest = true,

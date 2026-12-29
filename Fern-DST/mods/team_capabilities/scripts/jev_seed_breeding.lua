@@ -68,7 +68,7 @@ function M.scan(G,E,a,h,f,safe)
             elseif e.prefab=="birdtrap" and e.components.trap then
                 if not trap or e.components.trap:IsSprung() then trap=e end
             elseif (e.prefab=="tomato_seeds" or e.prefab=="potato_seeds" or e.prefab=="asparagus_seeds"
-                    or e.prefab=="garlic_seeds" or e.prefab=="onion_seeds" or e.prefab=="guano")
+                    or e.prefab=="pumpkin_seeds" or e.prefab=="garlic_seeds" or e.prefab=="onion_seeds" or e.prefab=="guano")
                  and e.components.inventoryitem and not e.components.inventoryitem.owner then
                 table.insert(drops,e)
             end
@@ -99,7 +99,7 @@ function M.scan(G,E,a,h,f,safe)
     if bird then
         local tr=cage.components.trader
         if not tr or bird:HasTag("bird_mutant") or E.distance(a,cage)>8 then return end
-        for _,name in ipairs({"tomato","potato","asparagus","garlic","onion","seeds"}) do
+        for _,name in ipairs({"tomato","potato","asparagus","garlic","pumpkin","onion","seeds"}) do
             local v=item(a,name)
             if v and not pending[name.."_seeds"] and (name~="seeds" or E.count(a,name)>8) and tr:WantsToAccept(v,a,1) then
                 offer("bird"..name,cage,name)

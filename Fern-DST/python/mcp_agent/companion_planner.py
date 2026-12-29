@@ -158,7 +158,7 @@ def companion_profile(*, compact=False):
         "Explicit unequip {prefab} stows the item in real inventory; can_unequip/unequip_reason report capacity or restrictions. "
         "Unequipping never intentionally drops overflow; free a slot if inventory is full. Backpacks requiring ground drops are not stowed. "
         "Transfers use unequipped main/backpack items; full/restricted destinations report failure and never deliberately drop overflow. "
-        "query_storage reads local ordinary/dragonfly chest and icebox slots. Busy or absent container contents are unknown, never empty. "
+        "query_storage reads local ordinary/dragonfly chest, icebox and observed team zx_granary_veggie / zx_granary_meat slots. Busy or absent container contents are unknown, never empty. "
         "A busy container pauses its task locally up to 60 seconds and automatically resumes on closing; do not replan merely for short occupancy. "
         "Use observed building_id (or legacy container_guid) values; after building a new container, observe/review before planning its interactions. "
         "Inventory count is TOTAL current stock, not additional items. For another 3 add current inventory. "

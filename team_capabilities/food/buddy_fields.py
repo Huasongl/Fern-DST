@@ -94,10 +94,24 @@ def field_plan(o,peer):
     breeding = o['buddy'].get('prefab') == 'wickerbottom'
     paired = (n and season in ('a','s') and not soon and on_tile == sum(count[c] for c in pair)
               and all(count[c] <= 4 and count[c]+bag[c+'_seeds']+bank[c+'_seeds'] >= 4 for c in pair))
-    if paired:
+    trio = {"potato": 4, "pumpkin": 4, "garlic": 2}
+    mixed = (n == 2 and season in ('a','w') and not (soon and season == 'w')
+             and all(v <= trio.get(k, 0) for k,v in count.items())
+             and all(count[k]+bag[k+'_seeds']+bank[k+'_seeds'] >= v for k,v in trio.items()))
+    band = f.get('suggested_crop')
+    if mixed or band in trio:
+        paired = False
+        plan['策略']='相邻两田各四土豆四南瓜两蒜，蒜靠交界，同类成组，逐株复查'
+    elif paired:
         plan['策略']='同块田番茄和土豆各四株，留一空位，靠水肥照料，禁用园艺书催熟'
     elif breeding:
         plan['策略']='优先适季番茄和土豆，缺种先播普通种子筛选。冬留番茄种，夏留土豆种。'
+    focus = None
+    if breeding and not paired and not mixed and band not in trio:
+        candidates = [k for k in trio if usable(k+'_seeds') and bag[k+'_seeds'] and family[k]<4]
+        if candidates:
+            focus = min(candidates, key=lambda k: (max(0, 4-family[k]-bag[k+'_seeds']), -family[k]))
+            plan['策略']='专种集中复播，优先凑齐半径四内同种四株；普通种另做试种'
     def rank(seed):
         crop=SEEDS[seed]
         if seed=='seeds':return (1,0,0,0,0,0,0,seed)
@@ -128,6 +142,10 @@ def field_plan(o,peer):
     sow=[v for v in opts if v.get('action')=='farm_sow' and v.get('seed') in SEEDS and bag[v['seed']]>0 and usable(v['seed'])]
     def priority(seed):
         crop=SEEDS[seed]
+        if mixed or band in trio:
+            return (crop!=band, count[crop]>=trio.get(crop,0), rank(seed))
+        if focus:
+            return (crop!=focus,rank(seed))
         return (0 if crop in pair else 1 if seed=='seeds' else 2,
                 count[crop],rank(seed)) if breeding or paired else rank(seed)
     if paired:
@@ -140,12 +158,14 @@ def field_plan(o,peer):
         spare_to_sow=on_tile<8
     elif breeding and (bag['seeds'] or bank['seeds']) and on_tile < 8:
         spare_to_sow=True
+    if mixed or band in trio or focus:
+        spare_to_sow = on_tile < 10
     if not spare_to_sow:plan['留种']='保留下茬，不为填满最后几个位置用光种子'
-    if not pick and sow and spare_to_sow and tile.get('plants',0)<9:
+    if not pick and sow and spare_to_sow and tile.get('plants',0)<10:
         pick=min(sow,key=lambda row:priority(row['seed']))
         plan['优先播种']=pick['seed']
     if not pick and n<target and not f.get('plowing'):pick=get('farm_plow')
-    if not pick and viable and spare_to_sow and on_tile<9:pick=get('farm_till')
+    if not pick and viable and spare_to_sow and on_tile<10:pick=get('farm_till')
     if breeding and not pick and n and spare_to_sow and viable and not f.get('empty_mounds') and not f.get('hoe_equipped') and not f.get('plowing'):
         if any(t.get('prefab')=='farm_hoe' and t.get('usable',True) for t in o.get('equipment') or ()):
             plan.setdefault('下一步',dict(type='equip',prefab='farm_hoe'))

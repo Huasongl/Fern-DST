@@ -3,6 +3,35 @@ local CampMemory=require("jev_camp_memory")
 local M={}
 M.ops={give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true}
 local CHESTS={treasurechest=true,dragonflychest=true,icebox=true}
+local granaries={zx_granary_veggie=true,zx_granary_meat=true}
+for id in pairs(granaries) do CHESTS[id]=true end
+function M.is_granary(id) return granaries[id]==true end
+local function owner(a)
+    local id=a._jev_companion_owner or a._jev_companion_created_for
+    if type(id)=="string" and id~="" then return id end
+end
+function M.mark_granary(a,item)
+    if M.is_granary(item.prefab) and not item._jev_granary_owner then
+        item._jev_granary_owner=owner(a)
+    end
+end
+function M.attach_granary(inst)
+    local save,load=inst.OnSave,inst.OnLoad
+    inst.OnSave=function(e,data,...)
+        if e._jev_granary_owner then data.jev_granary_owner=e._jev_granary_owner end
+        if save then return save(e,data,...) end
+    end
+    inst.OnLoad=function(e,data,...)
+        if data and type(data.jev_granary_owner)=="string" and data.jev_granary_owner~="" then
+            e._jev_granary_owner=data.jev_granary_owner
+        end
+        if load then return load(e,data,...) end
+    end
+end
+local function accessible(a,e)
+    return CHESTS[e.prefab] and (not granaries[e.prefab] or
+        (e._jev_granary_owner~=nil and e._jev_granary_owner==owner(a)))
+end
 local function guid(v) return type(v)=="number" and v>=1 and v<=9007199254740991 and v%1==0 end
 local function size(item) return item.components.stackable and item.components.stackable:StackSize() or 1 end
 local function transferable(item)
@@ -109,7 +138,7 @@ function M.new(G,E)
     local S={}
     local function chest(a,id)
         local e=guid(id) and G.Ents[id]
-        if not e or not e:IsValid() or not CHESTS[e.prefab] or e:HasTag("INLIMBO")
+        if not e or not e:IsValid() or not accessible(a,e) or e:HasTag("INLIMBO")
             or e:HasTag("burnt") or E.distance(a,e)>20 then return nil,"chest_unavailable" end
         local c=e.components.container
         if not c or c.readonlycontainer or c.canbeopened==false or c.CanBeOpened and not c:CanBeOpened()
@@ -256,12 +285,13 @@ function M.new(G,E)
         local containers={}
         local candidates={}
         for _,e in ipairs(entities) do
-            if e:IsValid() and CHESTS[e.prefab] and not e:HasTag("INLIMBO") then candidates[#candidates+1]=e end
+            if e:IsValid() and accessible(a,e) and not e:HasTag("INLIMBO") then candidates[#candidates+1]=e end
         end
         table.sort(candidates,function(l,b) return E.distance(a,l)<E.distance(a,b) end)
         for i=1,math.min(8,#candidates) do
             local e=candidates[i];local live,reason=chest(a,e.GUID);local x,z=E.position(e)
             local row={guid=e.GUID,prefab=e.prefab,x=x,z=z,distance=E.distance(a,e),contents_known=live~=nil,reason=reason,items={}}
+            row.team_granary=granaries[e.prefab]
             if reason=="chest_busy" then
                 row.busy_openers={}
                 local c=e.components.container
@@ -274,15 +304,16 @@ function M.new(G,E)
             end
             if live then
                 local c=e.components.container;row.slot_count=c.numslots;row.free_slots=c.numslots
+                local limit=row.team_granary and 50 or 40
                 for slot=1,c.numslots do
                     local item=c.slots[slot]
                     if item and item:IsValid() then
                         row.free_slots=row.free_slots-1
-                        if #row.items<40 then row.items[#row.items+1]={slot=slot,guid=item.GUID,prefab=item.prefab,count=size(item),
+                        if #row.items<limit then row.items[#row.items+1]={slot=slot,guid=item.GUID,prefab=item.prefab,count=size(item),
                             room=item.components.stackable and item.components.stackable:RoomLeft() or 0} end
                     end
                 end
-                row.items_complete=c.numslots<=40
+                row.items_complete=c.numslots<=limit
             end
             containers[#containers+1]=row
         end

@@ -45,6 +45,23 @@ local function mature(e)
        and c.pickable and c.pickable:CanBePicked() and not c.pickable:IsStuck()
        and c.pickable.caninteractwith~=false then return e.is_oversized and e.plant_def.product_oversized or product end
 end
+-- Rotate two 4+4+2 bands to face the shared edge. Distances >= 1.26,
+-- including across that edge. The native till and site checks still apply.
+function M.paired_points(c,other)
+    local dx,dz=other.x-c.x,other.z-c.z
+    if dx*dx+dz*dz~=16 or dx*dz~=0 then return end
+    local points={}
+    for _,depth in ipairs({-1.3,0,1.3}) do
+        local edge=depth>0
+        for _,along in ipairs(edge and {-.63,.63} or {-1.89,-.63,.63,1.89}) do
+            points[#points+1]={x=c.x+(dx*depth+math.abs(dz)*along)/4,
+                              z=c.z+(dz*depth+math.abs(dx)*along)/4,
+                              crop=edge and "garlic" or (along<0 and "potato" or "pumpkin")}
+        end
+    end
+    return points
+end
+
 function M.new(G,E,push)
     local F={ops=M.ops}
     local radius=math.min(8,E.scan_radius or 8)
@@ -368,7 +385,7 @@ function M.new(G,E,push)
                     if crops[q.product] then add(r.harvest,q.product) end
                 elseif q.op=="farm_birdstore" or q.op=="farm_birdcheck" or q.op=="farm_birdset"
                     or q.op=="farm_birdbait" or q.op=="farm_birdtomato" or q.op=="farm_birdasparagus"
-                    or q.op=="farm_birdpotato" or q.op=="farm_birdgarlic" or q.op=="farm_birdonion" then
+                    or q.op=="farm_birdpumpkin" or q.op=="farm_birdpotato" or q.op=="farm_birdgarlic" or q.op=="farm_birdonion" then
                     add(r,q.op)
                 elseif q.op=="farm_birdloot" and q.args.material:match("_seeds$") then
                     add(r.seed_loot,q.args.material)
@@ -409,12 +426,14 @@ function M.new(G,E,push)
             if item.prefab=="seeds" or crops[item.prefab:match("^([a-z]+)_seeds$")] then seeds[item.prefab]=true end
         end
         local picks,soil,opts,plants={},{},{},{}
+        local visitors={}
         local m=G.TheWorld.Map
         local has_field,plowing=false,false
         local fields=0
         local tx,_,tz=m:GetTileCenterPoint(home.x,0,home.z)
         local field_centres={}
         local candidate,best
+        local sites={}
         local plow=inv:FindItems(function(i) return i:IsValid() and i.prefab=="farm_plow_item" and i.components.deployable end)[1]
         local near=(home.x-ax)^2+(home.z-az)^2<=64
         local layout=near and plow and Space.read(G,E,home,entities)
@@ -430,10 +449,8 @@ function M.new(G,E,push)
                        and (tile==G.WORLD_TILES.GRASS or tile==G.WORLD_TILES.SAVANNA or tile==G.WORLD_TILES.FOREST or tile==G.WORLD_TILES.DECIDUOUS)
                        and E.valid_point(a,x,z,radius) then
                         local score=Plots.score(layout,x,z,m)
-                        if score and (not best or score>best)
-                            and plow.components.deployable:CanDeploy(G.Vector3(x,0,z),nil,a) then
-                            candidate={id="plow_"..math.floor(x).."_"..math.floor(z),action="farm_plow",x=x,z=z}
-                            best=score
+                        if score and plow.components.deployable:CanDeploy(G.Vector3(x,0,z),nil,a) then
+                            sites[#sites+1]={x=x,z=z,score=score}
                         end
                     end
                 end
@@ -442,8 +459,22 @@ function M.new(G,E,push)
         for _,e in ipairs(G.TheSim:FindEntities(home.x,0,home.z,11,nil,{"INLIMBO","FX","DECOR"})) do
             if e.prefab=="farm_plow" then plowing=true;break end
         end
+        for _,site in ipairs(sites) do
+            local score=site.score
+            if fields==1 and M.paired_points(field_centres[1],site) then score=score+10000 end
+            if not best or score>best then
+                best=score
+                candidate={id="plow_"..math.floor(site.x).."_"..math.floor(site.z),action="farm_plow",x=site.x,z=site.z}
+            end
+        end
         if plowing or not G.TheWorld.state.isday then candidate=nil end
         for _,e in ipairs(entities or G.TheSim:FindEntities(ax,0,az,radius,nil,{"INLIMBO","FX","DECOR"})) do
+            -- Mobile helpers are current sightings only, never fixed map POIs.
+            if (e.prefab=="friendlyfruitfly" or e.prefab=="lordfruitfly" or e.prefab=="fruitfly"
+                or e.prefab=="glommer" or e.prefab=="fruitflyfruit") and safe(e) and #visitors<8 then
+                local vx,vz=E.position(e)
+                visitors[#visitors+1]={prefab=e.prefab,x=vx,z=vz,guid=e.GUID}
+            end
             if safe(e) and (e.prefab=="farm_soil" or e:HasTag("farm_plant")) then
                 local x,z=E.position(e)
                 if inside(x,z) then
@@ -471,6 +502,11 @@ function M.new(G,E,push)
             local k=i.."_"..j
             if not bins[k] then bins[k]={id=k,count=0,dirty=0} end
             return bins[k]
+        end
+        -- Harvestable plants still occupy their tile until actually picked.
+        for _,p in ipairs(picks) do
+            local e=G.Ents[p.target_guid]
+            if e then local b=bucket(e);b.count=b.count+1 end
         end
         local tending,dry,total=0,0,0
         local dry_plant
@@ -511,6 +547,26 @@ function M.new(G,E,push)
             report.has_supplies_bin=true
             report.shared_supplies=true
         end
+        local checks={}
+        for _,e in ipairs(plants) do
+            local crop=e.plant_def and e.plant_def.product
+            if crops[crop] and not e.is_oversized and #checks<20 then
+                local family=0
+                for _,other in ipairs(plants) do
+                    if other.plant_def and other.plant_def.product==crop and not other:HasTag("farm_plant_killjoy")
+                            and E.distance(e,other)<=4 then family=family+1 end
+                end
+                for _,p in ipairs(picks) do
+                    local other=G.Ents[p.target_guid]
+                    if other and p.product==crop and E.distance(e,other)<=4 then family=family+1 end
+                end
+                local stress=e.components.farmplantstress
+                checks[#checks+1]={guid=e.GUID,crop=crop,family=family,plants=bucket(e).count,
+                    excluded=e.no_oversized==true,stress=stress and stress.stress_points,stage=e.components.growable and e.components.growable.stage}
+            end
+        end
+        if #checks>0 then report.giant_checks=checks end
+        if #visitors>0 then report.visitors=visitors end
         care.scan(a,home,plants,report,entities,dry_plant)
         local ref=nil
         -- Prefer tile needing care. Otherwise fill one block before expanding.
@@ -529,7 +585,7 @@ function M.new(G,E,push)
         for _,guid in ipairs(soil) do
             local e=G.Ents[guid]
             local b=bucket(e)
-            if b.count<9 and (not chosen or b.count>bucket(chosen).count) then chosen=e end
+            if b.count<10 and (not chosen or b.count>bucket(chosen).count) then chosen=e end
         end
         if chosen and best_score<1 then ref=chosen end
         if candidate and fields<2 and (fields==0 or (total>=6 and stock>=4 and tending==0 and dry==0 and not chosen)) then
@@ -589,22 +645,37 @@ function M.new(G,E,push)
         report.seed_types=choices
         report.empty_mounds=#soil
         if chosen and bucket(chosen)==bucket(ref) then
+            if fields==2 then
+                local x,z=E.position(chosen)
+                for i,c in ipairs(field_centres) do
+                    for _,pt in ipairs(M.paired_points(c,field_centres[3-i]) or {}) do
+                        if seeds[pt.crop.."_seeds"] and (x-pt.x)^2+(z-pt.z)^2<.04 then report.suggested_crop=pt.crop end
+                    end
+                end
+            end
             for _,seed in ipairs(choices) do
                 opts[#opts+1]={id="sow_"..chosen.GUID.."_"..seed,action="farm_sow",seed=seed,target_guid=chosen.GUID}
             end
         elseif not chosen and can_till and #choices>0 and not plowing then
-            -- Native spacing is 1.25. Prefer the outer eight positions
-            -- on a single tile, then fill gaps around pre-existing mounds.
+            -- Offer compatible seed bands on paired tiles, with a fallback
+            -- for existing irregular rows and single plots.
             local best,score
-            local function candidate_at(x,z,penalty)
+            local function candidate_at(x,z,penalty,crop)
                 local ix,iz=m:GetTileCoordsAtPoint(x,0,z)
                 local b=bins[ix.."_"..iz]
-                if b and b.count>=9 then return end
+                if b and b.count>=10 then return end
                 local cost=penalty+(x-ax)^2+(z-az)^2-(b and b.count or 0)*200
                 if (not score or cost<score) and inside(x,z) and m:CanTillSoilAtPoint(x,0,z,false)
                         and not find(x,z,"farm_soil") then
                     local id="till_"..math.floor(10*x+.5).."_"..math.floor(10*z+.5)
-                    best,score={id=id,action="farm_till",x=x,z=z},cost
+                    best,score={id=id,action="farm_till",x=x,z=z,suggested_crop=crop},cost
+                end
+            end
+            if fields==2 then
+                for i,c in ipairs(field_centres) do
+                    for _,pt in ipairs(M.paired_points(c,field_centres[3-i]) or {}) do
+                        if seeds[pt.crop.."_seeds"] then candidate_at(pt.x,pt.z,-3000,pt.crop) end
+                    end
                 end
             end
             for _,c in ipairs(field_centres) do

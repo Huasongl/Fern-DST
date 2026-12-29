@@ -1405,7 +1405,21 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             return state
         end
         state.foods=native.foods(a)
-        if a.prefab=="wickerbottom" and not is_self then state.library=nextgen.library(a) end
+        if a.prefab=="wickerbottom" then state.library=nextgen.library(a) end
+        -- Read-only: never modify the account or use a different character's tree.
+        local tree=a.components.skilltreeupdater
+        if tree and tree.GetActivatedSkills and tree.GetAvailableSkillPoints then
+            local ok,skills=pcall(tree.GetActivatedSkills,tree)
+            local known,points=pcall(tree.GetAvailableSkillPoints,tree)
+            if ok and known and (skills==nil or type(skills)=="table") and type(points)=="number" then
+                local active={}
+                for id,on in pairs(skills or {}) do
+                    if type(id)=="string" and on then active[#active+1]=id end
+                end
+                table.sort(active)
+                state.character_skills={prefab=a.prefab,available=points,active=active}
+            end
+        end
         if native.can_roast_acorn then state.can_roast_acorn=native.can_roast_acorn(a) end
         if state.foods then
             state.capabilities[#state.capabilities+1]="eat"

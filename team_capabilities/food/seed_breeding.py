@@ -124,7 +124,7 @@ def prepare(row, fixtures, home):
             if t:
                 return t
     if cage=="occupied":
-        for crop in ("potato","tomato","asparagus","garlic","onion"):
+        for crop in ("potato","tomato","asparagus","garlic","pumpkin","onion"):
             action = "farm_bird"+crop
             if (action in opts and free[crop] and counts[crop]+inv[crop+"_seeds"]<4
                     and (free[crop]>1 or member.get("hunger_points",0)>=25)
@@ -136,8 +136,8 @@ def prepare(row, fixtures, home):
                 and need[2]>have[2] and not (inv["guano"] or inv["poop"])):
             return plot("farm_birdseeds")
 
-    # Magic growth sets no_oversized. Native scan excludes every named crop
-    # within book range, including crops on other tiles, even at execution.
+    # Autonomous fallback only for trials. Deliberate AI production runs
+    # may use a book on named crops after accepting loss of giant eligibility.
     if f.get("trial_only") and not f.get("hazardous_weed") and not f.get("dry") and not f.get("untended"):
         if "use_inventory_item" in caps and b.get("sanity",0)>max(100,.6*b.get("sanity_max",250)):
             for book in ("book_horticulture","book_horticulture_upgraded"):

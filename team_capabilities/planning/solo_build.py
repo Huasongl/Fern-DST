@@ -233,7 +233,8 @@ def camp_facts(row, *, peer=None):
         extras = ("beef_bell", "footballhat", "hambat", "hammer", "sewing_kit", "spear", "treasurechest")
     for key in ("researchlab", "cookpot", "cutstone", "firepit", "researchlab2",
                 "boards", "transistor", "rope", "heatrock", "winterhat", "beefalohat",
-                "earmuffshat", "tent", "icebox", "meatrack", "trap", "farm_plow_item") + extras:
+                "earmuffshat", "tent", "icebox", "meatrack", "trap", "farm_plow_item",
+                "zx_granary_veggie", "zx_granary_meat") + extras:
         if wicker and key == "tent":
             continue
         recipe = recipes.get(key) or {}
@@ -246,11 +247,39 @@ def camp_facts(row, *, peer=None):
             entry["折算后还缺"] = dict(materials(recipe, recipes, stock))
         projects[key] = entry
     facts = {"单件配方": projects}
+    tree = obs.get("character_skills") or {}
+    if tree.get("prefab") and tree["prefab"] == (obs.get("buddy") or {}).get("prefab"):
+        facts["技能树只读"] = tree
+    stores = []
+    for box in obs.get("containers") or ():
+        if not box.get("team_granary") or box.get("prefab") not in ("zx_granary_veggie", "zx_granary_meat"):
+            continue
+        entry = {"container_guid": box["guid"], "prefab": box["prefab"], "库存": "未知"}
+        if box.get("contents_known") and box.get("items_complete"):
+            counts = {}
+            for item in box.get("items") or ():
+                key = item["prefab"]
+                counts[key] = counts.get(key, 0) + item["count"]
+            entry.update({"库存": counts, "空格": box.get("free_slots")})
+        stores.append(entry)
+    if stores:
+        facts["粮仓"] = stores
     tasks = (row.get("current_task_board") or {}).get("tasks") or []
     if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
         facts["备冬复查"] = winter_facts(obs)
         facts["随身分餐"] = serving_facts(obs)
         notes = ((row.get("current_task_board") or {}).get("world_map") or {}).get("field_notes") or ()
+        moon = obs.get("world") or {}
+        loc = [p for p in notes if p.get("prefab") in ("statueglommer", "pigking", "pighouse")]
+        if loc or moon.get("isfullmoon") or stock.get("glommerflower"):
+            facts["满月访村"] = {
+                "当前满月": moon.get("isfullmoon"), "月相": moon.get("moonphase"),
+                "雕像": [p for p in loc if p["prefab"]=="statueglommer"],
+                "村落线索": [p for p in loc if p["prefab"]!="statueglommer"][:5],
+                "已携带": {k: stock[k] for k in ("glommerflower", "glommerfuel", "fruitflyfruit") if stock.get(k)},
+                "可采": [p for p in obs.get("nearby") or () if p.get("can_take")
+                         and p.get("product") in ("glommerflower", "glommerfuel", "fruitflyfruit")][:5],
+            }
         caps = [p for p in notes if p.get("prefab") in {"blue_mushroom", "green_mushroom"}]
         if caps:
             facts["菇点回访（上次目击，采前复查）"] = caps
@@ -286,7 +315,7 @@ def camp_facts(row, *, peer=None):
         if "farm_plot" in (obs.get("capabilities") or ()):
             field = {k: farm[k] for k in ("near_home","plowing","fields","plants","dry","untended",
                                          "hoe_equipped","hazardous_weed") if k in farm}
-            field["options"] = [{k: item[k] for k in ("id","action","material","seed","product") if k in item}
+            field["options"] = [{k: item[k] for k in ("id","action","material","seed","product","suggested_crop") if k in item}
                                 for item in farm.get("options") or () if item.get("id")]
             facts["田间操作"] = field
     if (option := menu(obs, tasks)):

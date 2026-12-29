@@ -29,7 +29,7 @@ local kinds={
     multiplayer_portal="gate",multiplayer_portal_moonrock="gate",
     firepit="hearth",coldfirepit="hearth",campfire="hearth",coldfire="hearth",
     researchlab="science",researchlab2="science",researchlab3="science",researchlab4="science",
-    cookpot="kitchen",icebox="kitchen",saltbox="kitchen",meatrack="kitchen",
+    cookpot="kitchen",icebox="kitchen",zx_granary_veggie="kitchen",zx_granary_meat="kitchen",saltbox="kitchen",meatrack="kitchen",
     treasurechest="storage",tent="rest",siestahut="rest",firesuppressor="sprinkler",
     berrybush="berries",berrybush2="berries",berrybush_juicy="berries",
     grass="grass",sapling="twigs",pond="water",pond_mos="water",pond_cave="water",

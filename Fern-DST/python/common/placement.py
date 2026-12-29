@@ -3,7 +3,7 @@ import math
 import re
 from common.task_timing import number
 
-CAMP_STRUCTURES = {"firepit", "cookpot", "treasurechest", "researchlab2", "lightning_rod", "icebox"}
+CAMP_STRUCTURES = {"firepit", "cookpot", "treasurechest", "researchlab2", "lightning_rod", "icebox", "zx_granary_veggie", "zx_granary_meat"}
 BUILD_ACTIONS = {"place", "build_campfire", "build_sciencemachine"}
 
 

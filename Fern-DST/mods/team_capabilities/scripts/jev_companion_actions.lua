@@ -1357,17 +1357,18 @@ function M.new(G,E)
             -- Only the builder's event identifies its own chest. The nearby
             -- placement scan in progress() is never evidence of ownership.
             local slot=a._jev_companion_slot
-            if point and row.product=="treasurechest" and farm.can_mark_bin(a) then
+            if point and ((row.product=="treasurechest" and farm.can_mark_bin(a)) or Storage.is_granary(row.product)) then
                 if not a._jev_bin_listener then
                     a._jev_bin_listener=true
                     a:ListenForEvent("buildstructure",function(actor,data)
                         local pending=actor._jev_pending_bin
                         local item=data and data.item
-                        if actor==a and pending and item and item.prefab=="treasurechest"
+                        if actor==a and pending and item and item.prefab==pending.request.product
                             and (pending.starting or pending.record.active==pending.request)
                             and pending.slot==actor._jev_companion_slot and not pending.request.preexisting[item.GUID] then
                             actor._jev_pending_bin=nil
-                            farm.mark_bin(actor,item,true)
+                            if Storage.is_granary(item.prefab) then Storage.mark_granary(actor,item)
+                            else farm.mark_bin(actor,item,true) end
                         end
                     end)
                 end
@@ -1659,6 +1660,9 @@ function M.new(G,E)
             -- The snapshot is byte-limited and newest recipes are read first.
             -- Keep the real bed recipe visible, and request a garland only when affordable.
             -- Keep preservation options in the live budget, even before finding gears.
+            for _,id in ipairs({"zx_granary_veggie","zx_granary_meat"}) do
+                if G.GetValidRecipe(id) then watch(a,id) end
+            end
             watch(a,"icebox")
             watch(a,"meatrack")
             watch(a,"tent")
