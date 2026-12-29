@@ -901,26 +901,50 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             local temp=c.temperature:GetCurrent()
             if temp<=5 or temp>=65 then return end
         end
+        local inv=c.inventory
+        local head=inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)
+        local armor=head and head.prefab=="footballhat" and head:IsValid() and head.components.armor
+        local protected=armor and armor:GetPercent()>0
+        local min_damage=protected and 27 or 34
+        if guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))<min_damage
+            and not inv:FindItem(function(i) return guard_score(i)>=min_damage end) then return end
         if now>=(r.solo_guard_scan or 0) then
             r.solo_guard_scan=now+.25
             r.solo_dog=nil
             local threats=E.threats(a,r)
-            if #threats~=1 or threats[1].prefab~="hound" or not threats[1].targeting_buddy then return end
-            local dog=G.Ents[threats[1].guid]
-            if not dog or not dog:IsValid() or not dog.components.health or E.distance(a,dog)>7
-                or not c.combat:CanTarget(dog) or c.combat:IsAlly(dog) then return end
-            r.solo_dog=dog
+            local best,candidate
+            for _,t in ipairs(threats) do
+                -- Mixed waves (especially fire hounds) keep the normal escape path.
+                if t.prefab~="hound" then return end
+                local e=t.targeting_buddy and G.Ents[t.guid]
+                if e and e:IsValid() and c.combat:CanTarget(e) and not c.combat:IsAlly(e) then
+                    local dist=E.distance(a,e)
+                    if not best or dist<best then best=dist;candidate=e end
+                end
+            end
+            r.solo_dog=candidate
+            r.solo_pack=#threats
         end
         local dog=r.solo_dog
         if not dog or not dog:IsValid() or not dog.components.combat or dog.components.combat.target~=a
-            or not dog.components.health or dog.components.health:IsDead() or E.distance(a,dog)>7 then return end
+            or not dog.components.health or dog.components.health:IsDead() then return end
+        if r.solo_pack>1 then
+            local bond=c.ghostlybond
+            if not protected or r.solo_pack>4 or not cover_ready(r,a,bond and bond.ghost) then return end
+        end
+        local distance=E.distance(a,dog)
+        if distance>7 and not protected then return end
+        local hold=distance>7
         if G.TheWorld.state.isnight and not G.TheWorld.state.isfullmoon then
             local fire=find_lit_fire(a,8)
-            if not fire or fire.dist>2.5 or E.distance(a,dog)>2.5 then return end
+            if not fire or fire.dist>2.5 then return end
+            local x,z=E.position(dog)
+            hold=distance>2.5 or (x-fire.x)^2+(z-fire.z)^2>2.5^2
+            if hold and not protected then return end
         end
-        local inv=c.inventory
-        if guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))>=34
-            or inv:FindItem(function(i) return guard_score(i)>=34 end) then return dog end
+        -- Stay beside the light while an incoming attacker closes the gap.
+        r.hold_dog=hold and dog or nil
+        return dog
     end
     -- Optional guard interrupts unlock from actual progress, never from world age.
     -- A planned hunt stays on the task board and uses its own combat checks.
@@ -1077,6 +1101,10 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             r.guard_enemy=target
             r.guard_swing=nil
             if trace then trace("guard_intercept",{buddy_guid=a.GUID,target_guid=target.GUID,prefab=target.prefab}) end
+        end
+        if r.is_self and a.prefab=="wendy" and r.hold_dog==target then
+            E.stop(a)
+            return
         end
         local single=target.prefab=="tallbird"
         if not single and ((a.sg and (a.sg:HasStateTag("attack") or a.sg:HasStateTag("busy")))

@@ -303,7 +303,7 @@ end
 meat.prefab="froglegs"
 a._jev_cooking_fire=7
 
--- The autonomous Wendy host only fights one ordinary hound in reach.
+-- Wendy guards against attackers, with extra options for a helmet and sister.
 local w=item("wendy",50)
 w._jev_companion_slot={id="buddy1",host_manager=true}
 w.Transform=a.Transform
@@ -349,6 +349,60 @@ assert(not E.guard_target(wr,24),"passing hound")
 d.components.combat.target=w
 inv.items={pick}
 assert(not E.guard_target(wr,25),"no spear")
+do
+    local hat=item("footballhat",71)
+    local durability=.7
+    hat.components.armor={GetPercent=function() return durability end}
+    inv.head=hat
+    local axe=item("axe",72)
+    inv.items={axe,torch}
+    assert(E.guard_target(wr,27)==d,"helmet and axe")
+    E.guard_fight(wr,d,27)
+    assert(inv.hands==axe and pushed[#pushed].action=="ATTACK")
+    durability=0
+    assert(not E.guard_target(wr,27.1),"broken helmet")
+    durability=.7
+    nearby[2]=dog(62)
+    assert(not E.guard_target(wr,28),"group needs sister")
+    local sis=item("abigail",73)
+    sis._playerlink=w
+    sis.components.combat={}
+    sis.components.health={GetPercent=function()return .9 end}
+    wc.ghostlybond={summoned=true,ghost=sis}
+    nearby[3]=dog(63)
+    nearby[4]=dog(64)
+    assert(E.guard_target(wr,29)==d,"four ordinary attackers with sister")
+    wc.ghostlybond.summoned=false
+    assert(not E.guard_target(wr,29.1),"sister disappeared")
+    wc.ghostlybond.summoned=true
+    nearby[5]=dog(65)
+    assert(not E.guard_target(wr,30),"outnumbered")
+    nearby[5]=nil
+    nearby[3].prefab="firehound"
+    assert(not E.guard_target(wr,31),"mixed wave")
+    assert(not E.guard_target(wr,31.1),"mixed wave cached result")
+    nearby={d}
+    G.TheWorld.state.isnight=true
+    assert(not E.guard_target(wr,32),"no light")
+    nearby[2]=pit
+    assert(E.guard_target(wr,33)==d,"attack at fire")
+    d.Transform={GetWorldPosition=function()return 6,0,0 end}
+    local stopped=false
+    local stop=E.stop
+    E.stop=function() stopped=true end
+    assert(E.guard_target(wr,34)==d)
+    local n=#pushed
+    E.guard_fight(wr,d,34)
+    assert(stopped and #pushed==n,"do not chase away from light")
+    E.stop=stop
+    d.components.combat.target=nil
+    assert(not E.guard_target(wr,35),"do not pursue")
+    d.components.combat.target=w
+    G.TheWorld.state.isnight=false
+    nearby={d}
+    inv.head=nil
+    wc.ghostlybond=nil
+end
 inv.items={regular}
 wr.host_return=false
 assert(not E.guard_target(wr,26),"manual host")
