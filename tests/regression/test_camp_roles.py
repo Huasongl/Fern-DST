@@ -88,6 +88,18 @@ class Check(unittest.TestCase):
         self.validate(action)
         pot['phase']='unavailable'
         self.assertFalse(menu(self.o,[]))
+    def test_mailbox_legacy_fields(self):
+        from team_capabilities.runtime.buddy_roles import mailbox_plan
+        plan = dict(tasks=[dict(type="move_to", x=128, z=370)], cancel=["old"])
+        msg = dict(plan=plan, reply="我去池塘", chat="ignored")
+        clean = mailbox_plan(msg)
+        self.assertEqual(clean, dict(tasks=plan["tasks"], reply=msg["reply"], cancel_task_ids=["old"]))
+        self.assertIn("cancel", plan)
+        for bad in (dict(cancel=True), dict(cancel=[""]), dict(cancel=[{}]),
+                    dict(cancel_task_ids=[]), dict(other=True)):
+            with self.assertRaises(ValueError):
+                mailbox_plan(dict(plan={**plan, **bad}))
+
     def test_handoff(self):
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)
@@ -116,6 +128,18 @@ class Check(unittest.TestCase):
             self.assertEqual(list(client.rpc.call_args_list[0].kwargs['board']['assignments']),['buddy1'])
             step()
             self.assertEqual(client.rpc.call_count,2)
+            # The same mailbox shape that previously stalled the pond approach.
+            def legacy(task):
+                put(path/'answer.json',dict(request=read(path/'request.json')['request'],
+                    reply='我去池塘',chat='',plan=dict(cancel=[],tasks=[task])))
+                step()
+            legacy(dict(type='give_buddy',target_buddy_id='self',prefab='carrot',count=1))
+            self.assertFalse(read(path/'receipt.json')['accepted'])
+            self.assertEqual(client.rpc.call_count,2)
+            step()
+            legacy(dict(id='pond1',type='move_to',x=128,z=370,arrival_radius=3))
+            self.assertTrue(read(path/'receipt.json')['accepted'])
+            self.assertEqual(client.rpc.call_count,4)
             put(path/'lease.json',dict(provider='antigravity',until=time.time()-1,id='a'))
             self.assertFalse(step())
             self.assertFalse(read(path/'request.json')['active'])

@@ -64,6 +64,25 @@ def lease(folder, slot="buddy1", *, cfg=None):
     return None
 
 
+def mailbox_plan(answer):
+    """Normalize the two legacy mailbox spellings before normal board validation."""
+    raw = answer.get("plan")
+    if not isinstance(raw, dict) or not raw.get("tasks"):
+        raise ValueError("expected one task board")
+    plan = dict(raw)
+    if "cancel" in plan:
+        ids = plan.pop("cancel")
+        if ("cancel_task_ids" in plan or not isinstance(ids, list)
+                or any(not isinstance(i, str) or not i.strip() for i in ids)):
+            raise ValueError("expected a single list of task IDs")
+        plan["cancel_task_ids"] = ids
+    if set(plan) - {"tasks", "reply", "goal", "cancel_task_ids"}:
+        raise ValueError("unknown plan field")
+    if "reply" not in plan and "reply" in answer:
+        plan["reply"] = answer["reply"]
+    return plan
+
+
 def subset(obj, fields):
     return {k: obj[k] for k in fields.split() if k in obj}
 
@@ -280,9 +299,7 @@ class Router:
             ch.version = None
             stage = "plan_format"
             try:
-                plan = answer["plan"]
-                if not isinstance(plan, dict) or not plan.get("tasks") or set(plan) - {"tasks", "reply", "goal", "cancel_task_ids"}:
-                    raise ValueError("expected one task board")
+                plan = mailbox_plan(answer)
                 from team_capabilities.survival.buddy_evening import check_plan
                 stage = "evening_check"
                 roster = for_roster(cfg, rows)
