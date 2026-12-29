@@ -69,6 +69,25 @@ def extra_costs(recipes, stock):
     return result
 
 
+def combat_helmet(recipes, stock, equipment):
+    """Price protection on its own, regardless of fresh meat for a ham bat."""
+    hats = [h for h in equipment if h.get("prefab") == "footballhat"]
+    wearable = [h for h in hats if h.get("usable")]
+    state = ("已装备" if any(h.get("equipped") for h in wearable) else
+             "可换上" if wearable else "不可用" if hats else
+             "在包待核对" if stock.get("footballhat") else "未备")
+    report = {"状态": state}
+    if wearable or (not hats and stock.get("footballhat")):
+        return report
+    recipe = recipes.get("footballhat") or {}
+    if recipe.get("supported") and recipe.get("ingredients"):
+        report["还缺"] = {} if recipe.get("buffered") else dict(materials(recipe, recipes, stock))
+        report.update(fields(recipe, "ready reason"))
+    else:
+        report["配方未确认"] = True
+    return report
+
+
 def outlook(obs, board):
     actor = obs["buddy"]
     stock = actor.get("inventory") or {}
@@ -83,6 +102,7 @@ def outlook(obs, board):
         "容器另计": storage(obs),
         "热源": [fields(t, "building_id prefab lit fuel_percent distance")
                for t in (obs.get("refueling") or {}).get("targets") or ()][:4],
+        "猪皮头盔": combat_helmet(obs.get("recipes") or {}, stock, equip),
         "保暖": fields(thermal, "stones winter_insulation"),
         "照明和战备": [fields(t, "prefab equipped usable fuel_percent armor damage")
                     for t in equip if t.get("armor") or t.get("damage") or t.get("prefab") == "torch"][:10],

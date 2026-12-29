@@ -20,6 +20,39 @@ def recipe(**needs):
 
 
 class WendyOutlook(unittest.TestCase):
+    def test_helmet_separate_from_weapon_and_touch_stone_memory(self):
+        from team_capabilities.planning.wendy_outlook import combat_helmet
+        recipes = dict(footballhat=recipe(pigskin=1, rope=1), rope=recipe(cutgrass=3))
+        stock = dict(pigskin=1, cutgrass=2)
+        self.assertEqual(combat_helmet(recipes, stock, [])["还缺"], {"cutgrass": 1})
+        hat = dict(prefab="footballhat", usable=True)
+        self.assertEqual(combat_helmet(recipes, stock, [hat])["状态"], "可换上")
+        hat.update(equipped=True)
+        self.assertEqual(combat_helmet(recipes, stock, [hat])["状态"], "已装备")
+        hat.update(usable=False)
+        self.assertEqual(combat_helmet(recipes, stock, [hat])["状态"], "不可用")
+        with tempfile.TemporaryDirectory() as folder:
+            graph = WorldGraph(persist_root=folder)
+            pois = [dict(prefab=p, guid=k, x=k, z=4) for k,p in
+                    enumerate(("pighead", "resurrectionstone", "pighouse"), start=1)]
+            graph.observe(dict(world=dict(world_id="duo", day=7),
+                               perception=dict(cell_size=4, cells=[], pois=pois)))
+            self.assertEqual({p["prefab"] for p in graph.summary(None)["field_notes"]},
+                             {p["prefab"] for p in pois})
+
+    def test_visible_frog_loot_after_encounter(self):
+        from team_capabilities.survival.buddy_escape_guard import blocked_products
+        drop = dict(product="froglegs", kind="pickup", can_take=True, x=3, z=3)
+        obs = dict(buddy=dict(position=dict(x=6,z=6)), nearby=[drop], enemies=[])
+        zone = dict(source="live_threat", persistent=False, area=[0,0],
+                    enemy_prefabs=["frog"], expires_in_s=60)
+        self.assertFalse(blocked_products(obs, [zone]))
+        self.assertTrue(blocked_products(dict(obs, enemies=[dict(prefab="frog")]), [zone]))
+        self.assertTrue(blocked_products(dict(obs, enemies=None), [zone]))
+        self.assertTrue(blocked_products(obs, [zone, dict(zone, enemy_prefabs=["hound"])]))
+        self.assertTrue(blocked_products(obs, [dict(zone, persistent=True)]))
+        self.assertTrue(blocked_products(dict(obs, nearby=[dict(drop, x=-5)]), [zone]))
+
     def test_winter_baskets_and_unseen_chest(self):
         obs = dict(buddy=dict(prefab="wendy", inventory=dict(silk=4, houndstooth=1, pigskin=1)),
                    farm=dict(solo_storage=True, supplies_bins=[1,2,3]),

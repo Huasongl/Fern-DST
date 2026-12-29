@@ -41,6 +41,13 @@ def unsafe_pick(obs, item, zones) -> bool:
         if not (_number(ttl) and ttl > 0 and isinstance(area, list)
                 and len(area) == 2 and all(type(i) is int for i in area)):
             continue
+        # A cleared frog encounter can otherwise deny nearby loot for the
+        # entire cell cooldown. Keep the veto on approach and for unseen loot.
+        if (zone.get("source") == "live_threat" and zone.get("persistent") is False
+                and zone.get("enemy_prefabs") == ["frog"] and obs.get("enemies") == []
+                and item.get("kind") == "pickup" and item.get("can_take") is True
+                and origin == tuple(area) == target and math.dist(a, b) <= 8):
+            continue
         cell = tuple(area)
         center = area_center(cell)
         if origin == cell:

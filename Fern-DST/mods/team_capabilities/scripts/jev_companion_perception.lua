@@ -12,7 +12,7 @@ local POI_PREFABS={
     beefalo="herd",pond="resource",pond_mos="resource",pond_cave="resource",
     walrus_camp="camp",beehive="nest",wasphive="nest",spiderden="nest",
     catcoonden="nest",tallbirdnest="nest",statueglommer="landmark",
-    resurrectionstone="landmark",moonbase="landmark",oasis_lake="landmark",
+    pighead="resource",resurrectionstone="landmark",moonbase="landmark",oasis_lake="landmark",
 }
 local function key(gx,gz) return tostring(gx)..":"..tostring(gz) end
 local function grid(value) return math.floor(value/CELL+.5) end

@@ -18,7 +18,7 @@ MAX_CELLS = 16384
 MAX_SOURCES = 1024
 MAX_POIS = 128
 CLOCKWORK_SIGHTINGS = {"knight", "bishop", "rook"}
-FIELD_SITES = {"pigking", "pighouse", "spiderden"}
+FIELD_SITES = {"pigking", "pighouse", "spiderden", "pighead", "resurrectionstone"}
 FIELD_CLUES = FIELD_SITES | {"beefalo"}
 SAVE_INTERVAL_SECONDS = 15.0
 
