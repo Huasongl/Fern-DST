@@ -313,6 +313,8 @@ COMPACT_FORMAT = (
     'To revise an existing task, reuse its ID. Assign IDs to prerequisites referenced by depends_on; '
     'include those prerequisites in the same assignment. Counted transfers and eat tasks require stable IDs across replans. '
     'Omitted tasks remain on the board; use cancel_task_ids for obsolete work. '
+    'Only with a current character_skills offer, optionally add skill_choice {offer,id,reason} beside tasks for that actor. '
+    'Choose one offered skill by play style and observed needs or save the point. Verify activation next turn. '
 )
 
 

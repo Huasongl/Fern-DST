@@ -808,6 +808,50 @@ class TaskServiceDirectBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(manual.is_error)
             self.assertIn("Scheduler owns this actor", str(manual.content))
 
+    async def test_host_skill_is_optional_and_one_shot(self):
+        from mcp_server.task_service import TaskService
+        from transport.http_bridge import BridgeError
+        raw = team_state()
+        raw["control"].update(mode="autonomous", goal="备冬", target_ids=["buddy1"], request_kind="autonomy")
+        entry = raw["members"]["buddy1"]
+        entry["control"].update(mode="autonomous", goal="备冬", instruction=None, messages=[])
+        entry["companion"]["buddy"]["prefab"] = "wendy"
+        entry["companion"].update(host_manager=True, character_skills=dict(
+            offer="21-1", prefab="wendy", available=3, options=[dict(id="sister")]))
+        bridge = CompanionTeamBridge(TOKEN, clock=lambda: 0)
+        def tick(n):
+            return bridge.exchange({"token": TOKEN, "session_id": "test", "sequence": n, "state": raw})
+        tick(1)
+        svc = TaskService(bridge)
+        svc.host = svc.make_host()
+        try:
+            await svc.host.cycle()
+            members = svc.planning_state()["members"]
+            ctx = dict(members=members, request_ids=["buddy1"])
+            choice = dict(id="sister", offer="21-1", reason="让姐姐协助清蜘蛛")
+            def plan(value):
+                item = dict(reply="我去采草", skill_choice=value,
+                            tasks=[dict(type="inventory", id="grass", prefab="cutgrass", count=1)])
+                return validate_team_plan({"assignments": {"buddy1": item}}, ctx)["assignments"][0]["plan"]
+            for bad in (dict(choice, id="other"), dict(choice, offer="old"), dict(choice, reason="")):
+                self.assertNotIn("skill_choice", plan(bad))
+            good = plan(choice)
+            self.assertEqual(good["skill_choice"], choice)
+            with self.assertRaises(BridgeError):
+                svc.submit(good, buddy_id="buddy1", versions={"buddy1":"stale"})
+            self.assertNotIn("skill_choices", tick(2))
+            ack = svc.submit(good, buddy_id="buddy1", versions={"buddy1":members["buddy1"]["version"]})
+            self.assertNotIn("skill_choice", ack["boards"]["buddy1"])
+            self.assertEqual(tick(3)["skill_choices"], {"buddy1":choice})
+            self.assertNotIn("skill_choices", tick(4))
+            svc.submit(good, buddy_id="buddy1", versions=ack["versions"])
+            raw["paused"] = True
+            self.assertNotIn("skill_choices", tick(5))
+            raw["paused"] = False
+            self.assertNotIn("skill_choices", tick(6))
+        finally:
+            await svc.close_host()
+
     async def test_external_board_surfaces_thermal_emergency_freezing_through_planning_state(self):
         from mcp_server.task_service import TaskService
 

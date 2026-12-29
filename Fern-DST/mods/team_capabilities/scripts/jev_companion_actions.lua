@@ -1668,7 +1668,7 @@ function M.new(G,E)
             watch(a,"tent")
             watch(a,"sewing_kit")
             if E.is_host_manager and E.is_host_manager(a) then
-                watch(a,"beef_bell");watch(a,"beefalohat")
+                watch(a,"beef_bell");watch(a,"beefalohat");watch(a,"hambat")
             end
             local inv=a.components.inventory
             if inv and inv.Has and inv:Has("petals",12) then watch(a,"flowerhat") end

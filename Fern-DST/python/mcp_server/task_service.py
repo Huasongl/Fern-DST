@@ -9,7 +9,7 @@ import uuid
 
 from common import timing_log
 from common.paths import PROJECT_ROOT
-from executor.board_contract import expand_assignment, validate_plan as validate_companion
+from executor.board_contract import expand_assignment, skill_selection, validate_plan as validate_companion
 from executor.compact_tasks import TASK_OPTIONS
 from executor.companion_tasks import capabilities, CompanionTasks
 from executor.pond_sites import gold_regions, hunting_regions, hunting_sites, pond_sites
@@ -317,6 +317,7 @@ class TaskService:
             if observation_id is not None:
                 raise BridgeError("Companion boards use buddy_id or assignments")
             staged = []
+            choices = {}
             for identity, plan in assignments:
                 actor, packet = self.actor(identity)
                 if not isinstance(plan, dict) or "tasks" not in plan or plan.get("kind", "task_board") != "task_board":
@@ -324,6 +325,12 @@ class TaskService:
                 previous = self.current(actor, packet)
                 if not plan.get("goal"):
                     plan = {**plan, "goal": (previous or {}).get("goal") or "MCP tasks"}
+                # Do not persist a profile change in replayable tasks, history or retries.
+                plan = dict(plan)
+                state = packet["state"]
+                choice = skill_selection(plan.pop("skill_choice", None), state["companion"], state["control"])
+                if choice and versions and not state.get("paused"):
+                    choices[actor.buddy_id] = choice
                 board, runtime = self.prepare(actor, packet, plan, previous)
                 staged.append((actor, packet, board, runtime))
             self.check_versions(versions, [actor.buddy_id for actor, _, _, _ in staged])
@@ -333,6 +340,9 @@ class TaskService:
             for actor, packet, board, runtime in staged:
                 board["board_id"] = uuid.uuid4().hex
                 self.commit(actor, packet, board, runtime)
+            if hasattr(self.bridge, "queue_skill"):
+                for actor, _, _, _ in staged:
+                    self.bridge.queue_skill(actor.buddy_id, choices.get(actor.buddy_id))
             boards = {actor.buddy_id: board for actor, _, board, _ in staged}
             state = self.planning_state()["members"]
             return {"accepted": True, "boards": boards,

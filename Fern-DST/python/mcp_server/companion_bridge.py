@@ -515,6 +515,7 @@ class CompanionTeamBridge:
         self.token, self.clock = token, clock
         self.lock = threading.RLock()
         self.members = {}
+        self.skill_queue = {}
         self.state = None
         self.session = None
         self.sequence = 0
@@ -607,6 +608,14 @@ class CompanionTeamBridge:
                 if response["command"]:
                     commands.append({**response["command"], "buddy_id": identity})
                 feedback.extend({**r, "buddy_id": identity} for r in response["feedback"])
+            choices = {}
+            for identity, (basis, expiry, choice) in self.skill_queue.items():
+                member = staged.get(identity)
+                if (member and not paused and member._basis() == basis and self.clock() < expiry
+                        and member.state.get("ready") and member.state["control"].get("mode") == "autonomous"
+                        and ((member.state.get("companion") or {}).get("character_skills") or {}).get("offer") == choice["offer"]):
+                    choices[identity] = choice
+            self.skill_queue.clear()
             self.members = staged
             self.session = session
             self.sequence = sequence
@@ -616,7 +625,14 @@ class CompanionTeamBridge:
                           "members": {key: copy.deepcopy(value.state) for key, value in staged.items()}}
             if copy_started is not None:
                 measurements["state_copy_ms"] = (time.perf_counter() - copy_started) * 1000
-            return {"server_id": self.server_id, "session_id": session, "sequence": sequence, "commands": commands, "feedback": feedback}
+            return {"server_id": self.server_id, "session_id": session, "sequence": sequence, "commands": commands,
+                    "feedback": feedback, **({"skill_choices": choices} if choices else {})}
+
+    def queue_skill(self, identity, choice):
+        """Called under the team lock after a versioned task batch is accepted."""
+        self.skill_queue.pop(identity, None)
+        if choice:
+            self.skill_queue[identity] = (self.members[identity]._basis(), self.clock() + 2, choice)
 
     def observe(self):
         with self.lock:

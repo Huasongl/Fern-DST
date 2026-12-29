@@ -1,4 +1,5 @@
-local cmd=require("jev_skill_command")
+local skills=require("jev_skill_command")
+local cmd=skills.command
 local unlock=false
 local defs={
     root={title="初始",root=true,connects={"next"}},
@@ -53,3 +54,29 @@ u.fail=true;run("skill next");assert(run("skill learn next"):find("未确认"))
 u.fail=false;run("skill learn next");assert(calls==2)
 run("skill next");run("skill learn next")
 assert(points==0 and run("skill"):find("没有可用"))
+-- Explicit delegation applies only to the host's own live autonomous session.
+points,active,calls=2,{},0
+player.GUID=3021;player.userid="local"
+local obs={host_manager=true,owner={guid=21,userid="local"},buddy={guid=21,prefab="wendy"},character_skills={prefab="wendy",available=2},token="a"}
+local ctl={mode="autonomous",enabled=true,revision=1}
+local function offer() return skills.offer(g,obs,ctl,20) end
+local function apply(k,at)
+    return skills.apply(g,obs,ctl,{offer=k,id="root",reason="测试"},function() end,at or 21)
+end
+assert(not offer())
+run("skill auto on")
+obs.buddy.guid=22;assert(not offer());obs.buddy.guid=21
+obs.owner.userid="another";assert(not offer());obs.owner.userid="local"
+ctl.mode="instruction";assert(not offer());ctl.mode="autonomous"
+local token=offer().offer
+assert(token==offer().offer and offer().options[1].id=="root")
+assert(not apply(token,112) and not apply("other"))
+ctl.revision=2;assert(not apply(token))
+local second=offer().offer
+run("skill auto off");assert(not apply(second))
+run("skill auto on");token=offer().offer
+assert(calls==0 and apply(token) and calls==1 and not apply(token))
+assert(not offer())
+obs.character_skills.available=1
+assert(offer().options[1].id=="next")
+run("skill next");assert(not offer())

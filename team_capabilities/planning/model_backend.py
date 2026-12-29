@@ -560,6 +560,9 @@ def backend_class(api):
                 row = context["members"].get(slot) or {}
                 obs = row.get("observation") or {}
                 world = obs.get("world") or {}
+                tree = obs.get("character_skills") or {}
+                if tree.get("offer") and tree.get("options"):
+                    data.setdefault("自主加点", {})[slot] = tree
                 if pots := pot_observations(row, slot, restricted_actions_for(slot, cfg)):
                     data.setdefault("锅况", {})[slot] = pots
                 if "ignite_tree" in (obs.get("capabilities") or ()):

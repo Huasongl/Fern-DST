@@ -249,7 +249,7 @@ def camp_facts(row, *, peer=None):
     facts = {"单件配方": projects}
     tree = obs.get("character_skills") or {}
     if tree.get("prefab") and tree["prefab"] == (obs.get("buddy") or {}).get("prefab"):
-        facts["技能树只读"] = tree
+        facts["技能树"] = {k: tree[k] for k in ("prefab", "available", "active") if k in tree}
     stores = []
     for box in obs.get("containers") or ():
         if not box.get("team_granary") or box.get("prefab") not in ("zx_granary_veggie", "zx_granary_meat"):

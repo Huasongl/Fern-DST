@@ -76,7 +76,7 @@ def mailbox_plan(answer):
                 or any(not isinstance(i, str) or not i.strip() for i in ids)):
             raise ValueError("expected a single list of task IDs")
         plan["cancel_task_ids"] = ids
-    if set(plan) - {"tasks", "reply", "goal", "cancel_task_ids"}:
+    if set(plan) - {"tasks", "reply", "goal", "cancel_task_ids", "skill_choice"}:
         raise ValueError("unknown plan field")
     if "reply" not in plan and "reply" in answer:
         plan["reply"] = answer["reply"]

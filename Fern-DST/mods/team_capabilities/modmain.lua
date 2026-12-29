@@ -8,6 +8,7 @@ local World=require("jev_companion_world")
 local Presentation=require("jev_companion_presentation")
 local UI=require("jev_companion_ui")
 local Camera=require("jev_buddy_camera")
+local Skills=require("jev_skill_command")
 local Pairing=require("jev_bridge_pairing")
 local MOD_DIR=type(MODROOT)=="string" and MODROOT or ""
 local NS="jev_ai_companion"
@@ -130,6 +131,8 @@ local function ensure_client()
     local enabled=Pairing.validate_config(config)~=nil
     bridge_ok_at=nil
     client=Client.new_team({nonce=tostring(player.GUID)..":"..string.format("%.0f",clock()*1000),now=clock,sim_now=G.GetTime,paused=game_paused,http_enabled=enabled,
+        skill_offer=function(obs,control) return Skills.offer(G,obs,control,clock()) end,
+        skill_apply=function(obs,control,choice) return Skills.apply(G,obs,control,choice,notice,clock()) end,
         notice=notice,send=function(q) G.SendModRPCToServer(GetModRPC(NS,"request"),json.encode(q)) end,
         http=function(payload,callback)
             local active=Pairing.validate_config(config)
@@ -215,7 +218,7 @@ AddClassPostConstruct("screens/chatinputscreen",function(screen)
         end
         local command=text:match("^/buddy%s+(.+)$")
         if command and (command=="skill" or command:match("^skill%s+")) then
-            local ok=G.pcall(function() require("jev_skill_command")(G,command,notice,clock()) end)
+            local ok=G.pcall(function() Skills.command(G,command,notice,clock()) end)
             if not ok then notice("技能状态未确认，请先查看原版技能树。") end
             return
         end

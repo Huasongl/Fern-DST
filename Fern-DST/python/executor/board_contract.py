@@ -61,6 +61,24 @@ def recent_exchanges(exchanges, *, turns=PLAN_HISTORY_TURNS, max_chars=PLAN_HIST
     return list(reversed(retained))
 
 
+def skill_selection(value, observed, control):
+    """Discard stale/invalid optional choices without losing survival actions."""
+    if not isinstance(value, dict) or set(value) != {"id", "offer", "reason"}:
+        return None
+    if not observed or not observed.get("host_manager") or (control or {}).get("mode") != "autonomous":
+        return None
+    tree = observed.get("character_skills") or {}
+    actor = observed.get("buddy") or {}
+    if (actor.get("dead") or not actor.get("prefab") or actor["prefab"] != tree.get("prefab")
+            or not tree.get("offer") or tree["offer"] != value["offer"]
+            or not isinstance(value["id"], str) or not isinstance(value["reason"], str)
+            or not value["reason"].strip() or not value["reason"].isprintable()
+            or len(value["reason"]) > 90 or not any(isinstance(opt, dict) and opt.get("id") == value["id"]
+                                                     for opt in tree.get("options") or [])):
+        return None
+    return dict(value)
+
+
 def validate_plan(raw, context=None):
     """Accept the common board/reply contract; translate first-prototype plans at the boundary."""
     if not isinstance(raw, dict):
@@ -107,6 +125,7 @@ def validate_plan(raw, context=None):
         target = task.get("target") or {}
         if isinstance(target, dict) and target.get("type") in {"inventory"} | (TRANSFER_TARGETS - {"inspect_storage"}) and observed is not None:
             task["target"] = {**target, "prefab": collection_prefab(target.get("prefab"), observed)}
+    choice = skill_selection(raw.pop("skill_choice", None), observed, context.get("interaction"))
     plan = validate_board(raw, day, observed=observed)
     if observed is not None:
         catalog = context.get("_recipe_catalog") or observed.get("recipes") or {}
@@ -151,6 +170,8 @@ def validate_plan(raw, context=None):
         signatures = {task["id"]: task_signature(task) for task in merged["tasks"]}
         if any(signatures.get(key) != signature for key, signature in protected.items()):
             raise ValueError("Preserve the pending arrival time unless the player explicitly changes the return")
+    if choice:
+        plan["skill_choice"] = choice
     return plan
 
 
@@ -371,6 +392,9 @@ def team_plan_json_schema(request_ids: list[str] | None = None) -> dict:
             "evidence": {"type": "string"},
             "tasks": {"type": "array", "minItems": 1, "maxItems": 6, "items": task_item},
             "cancel_task_ids": {"type": "array", "items": {"type": "string"}},
+            "skill_choice": {"type": "object", "additionalProperties": False,
+                             "required": ["offer", "id", "reason"],
+                             "properties": {k: {"type": "string"} for k in ("offer", "id", "reason")}},
         },
     }
     ids = [i for i in (request_ids or []) if isinstance(i, str) and i]

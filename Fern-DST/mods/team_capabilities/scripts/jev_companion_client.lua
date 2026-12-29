@@ -786,6 +786,15 @@ function M.new_team(env)
             if c.token then
                 members[id]={companion=c.snapshot,control=c.control,ready=c:ready()==true,
                     snapshot_age_ms=c.snapshot and math.max(0,sim_now-c.last_snapshot)*1000 or nil}
+                if env.skill_offer and not suspended and members[id].ready then
+                    local ok,skills=pcall(env.skill_offer,c.snapshot,c.control)
+                    if ok and skills then
+                        local view={}
+                        for k,v in pairs(c.snapshot) do view[k]=v end
+                        view.character_skills=skills
+                        members[id].companion=view
+                    end
+                end
                 for _,key in ipairs(c.result_order) do
                     local row={buddy_id=id};for k,v in pairs(c.results[key]) do row[k]=v end;results[#results+1]=row
                 end
@@ -821,6 +830,14 @@ function M.new_team(env)
             end
             for _,message in ipairs(response.feedback or {}) do
                 if not message.team and not self.deleting[message.buddy_id] and self.children[message.buddy_id] then self.children[message.buddy_id]:feedback(message) end
+            end
+            if env.skill_apply and type(response.skill_choices)=="table" then
+                for id,choice in pairs(response.skill_choices) do
+                    local c=self.children[id]
+                    if c and not self.deleting[id] and c:ready() then
+                        pcall(env.skill_apply,c.snapshot,c.control,choice)
+                    end
+                end
             end
             for _,command in ipairs(response.commands or {}) do
                 local c=self.children[command.buddy_id];if c and not self.deleting[command.buddy_id] then c:apply_command(command) end
