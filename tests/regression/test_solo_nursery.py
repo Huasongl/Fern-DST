@@ -83,6 +83,34 @@ class SoloNursery(unittest.TestCase):
         self.o["escape"]={"status":"active"}
         self.assertIsNone(nearby_loot(self.o,sweep))
 
+    def test_charcoal_workers_can_replace_a_measured_low_torch_before_dusk(self):
+        from team_capabilities.survival.buddy_sanitation import should_craft_item
+        for name in ("wendy", "wickerbottom", "winona"):
+            torch = dict(prefab="torch", guid=11, usable=True, fuel_percent=.059)
+            obs = dict(buddy=dict(prefab=name, inventory=dict(torch=1)),
+                       equipment=[torch], capabilities=["ignite_tree"],
+                       world=dict(phase="day", season="autumn"))
+            with self.subTest(name=name):
+                self.assertTrue(should_craft_item(obs, "torch")["allow"])
+                torch["fuel_percent"] = .82
+                self.assertFalse(should_craft_item(obs, "torch")["allow"])
+                del torch["fuel_percent"]
+                self.assertFalse(should_craft_item(obs, "torch")["allow"])
+
+    def test_duo_wicker_uses_actual_character_and_owner(self):
+        from copy import deepcopy
+        from team_capabilities.runtime.buddy_config import DEFAULT_CONFIG, for_roster
+        peer = deepcopy(self.f.f.row)
+        obs = peer["observation"]
+        obs.update(buddy_id="buddy2", host_manager=False)
+        obs["buddy"].update(prefab="wickerbottom", guid=999)
+        rows = {**self.f.f.rows, "buddy2":peer}
+        cfg = for_roster(DEFAULT_CONFIG, rows)
+        self.assertTrue(cfg["duo_wendy"])
+        self.assertEqual(cfg["buddies"]["buddy2"]["character"], "wickerbottom")
+        obs["owner"] = {"guid": 9999}
+        self.assertFalse(for_roster(DEFAULT_CONFIG, rows).get("duo_wendy"))
+
     def test_duo_host_plants_after_pot_and_yields_to_peer(self):
         from copy import deepcopy
         from team_capabilities.runtime.buddy_config import DEFAULT_CONFIG, for_roster

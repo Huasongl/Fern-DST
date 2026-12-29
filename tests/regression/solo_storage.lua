@@ -88,6 +88,12 @@ local third=chest(9,4)
 f.mark_bin(peer,third,true)
 assert(third._jev_solo_owner=="solo" and f.shared_storage(host,{third,second}).solo_bin_count==2)
 assert(f.shared_storage(peer,{foreign,third,second}).supplies_bin==8)
+peer.prefab="wickerbottom"
+local fourth=chest(11,4)
+f.mark_bin(peer,fourth,true)
+assert(fourth._jev_solo_owner=="solo")
+assert(f.shared_storage(peer,{foreign,fourth}).supplies_bin==11)
+assert(f.shared_storage(host,{foreign,fourth}).supplies_bins[3]==11)
 peer.x=18
 assert(not f.shared_storage(peer,{third}))
 peer.x=0

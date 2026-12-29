@@ -438,8 +438,36 @@ function M.new(G,E)
         end
         if detour and side~=0 then escape.side=side end
         if detour or best then return detour or best end
+        -- A stationary tentacle has a smaller strike radius than the ordinary
+        -- eight-unit planning buffer. Only after all standard exits fail, try
+        -- gaps between the outer buffers. Keep a full unit beyond attack range,
+        -- never close on a tentacle already inside that margin, and never relax
+        -- terrain, path, fire or other monster constraints.
+        for _,h in ipairs(threats) do
+            if h.prefab=="tentacle" then
+                local inner=((G.TUNING or {}).TENTACLE_ATTACK_DIST or 4)+1
+                local guards={}
+                for _,v in ipairs(data.hazards) do
+                    if v.prefab=="tentacle" and v.kind~="fire" then
+                        guards[#guards+1]={x=v.x,z=v.z,radius=inner}
+                    else guards[#guards+1]=v end
+                end
+                for i=0,31 do
+                    local angle=i*math.pi/16
+                    for _,step in ipairs({12,8,5,3.25}) do
+                        local px,pz=x+step*math.cos(angle),z+step*math.sin(angle)
+                        local d=clearance(px,pz)
+                        if d>score and segment(a,px,pz,guards,true) then
+                            best,score={x=px,z=pz,id="marsh:"..i..":"..step},d
+                        end
+                    end
+                end
+                if best then return best end
+                break
+            end
+        end
         -- At shore the grid can miss a narrow strip of walkable ground.
-        -- Try off-grid bearings only for a pursuing treeguard. Reuse *all*
+        -- Try off-grid bearings for a pursuing treeguard. Reuse *all*
         -- terrain, path and segment clearance tests, including other threats.
         for _,h in ipairs(threats) do
             if (h.prefab=="leif" or h.prefab=="leif_sparse") and h.targeting_buddy then

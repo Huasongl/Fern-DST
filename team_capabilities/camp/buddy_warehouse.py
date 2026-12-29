@@ -316,6 +316,39 @@ def _camp_deliveries(rows):
     return result
 
 
+def _duo_transfer(g, row):
+    """Independent players may transfer materials to one verified home bin."""
+    from team_capabilities.camp.buddy_stockpile import SOLO_STORES, supplies_chest
+    o = row["observation"]
+    peer = row.get("_duo_storage_peer")
+    kind, name = g.get("type"), g.get("prefab")
+    uid, n = g.get("container_guid"), g.get("count", 1)
+    if (not peer or "storage" not in (o.get("capabilities") or ())
+            or name not in SOLO_STORES or kind not in ("deposit", "withdraw")
+            or type(n) is not int or n <= 0 or type(uid) is not int
+            or not (o.get("owner") or {}).get("guid")
+            or (peer.get("owner") or {}).get("guid") != (o.get("owner") or {}).get("guid")):
+        return False
+    field = o.get("farm") or {}
+    other = peer.get("farm") or {}
+    if field.get("near_home") is not True or field.get("team_storage") is not True:
+        return False
+    # Earlier saves register the supplies bin with its builder only.
+    # Require a live build tag from this owner and the actor's own view of the same chest.
+    if not any(f.get("has_supplies_bin") is True and f.get("supplies_bin") == uid
+               for f in (field, other)) or uid in (field.get("seed_bin"), other.get("seed_bin")):
+        return False
+    home = (o.get("places") or {}).get("home")
+    local = dict(field, shared_supplies=True, has_supplies_bin=True, supplies_bin=uid)
+    chest = supplies_chest(dict(o, farm=local), duo=True)
+    if (not chest or not home or _distance(home, chest) > 10
+            or _distance(home, o["buddy"].get("position")) > 8):
+        return False
+    if kind == "deposit":
+        return bool(_qty(chest.get("free_slots")) and _counts(o["buddy"].get("inventory"))[name] >= n)
+    return sum(item["count"] for item in chest["items"] if item["prefab"] == name) >= n
+
+
 def check_storage(plan,row):
     """Model-produced storage actions must target the same verified bin as local actions."""
     if (row.get("interaction") or {}).get("mode")!="autonomous":
@@ -328,6 +361,8 @@ def check_storage(plan,row):
     from common.companion_transfer import container_guid_for
     from team_capabilities.food.buddy_fields import field_plan
     g=moves[0]
+    if len(moves)==1 and _duo_transfer(g, row):
+        return
     if len(moves)==1 and (o.get("farm") or {}).get("team_storage"):
         from team_capabilities.camp.buddy_camp_pantry import allowed_transfer
         if allowed_transfer(g,row,o.get("buddy_id")):

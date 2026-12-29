@@ -124,7 +124,7 @@ def validate_plan(raw, context=None):
             if target["type"] == "visit_building" and not any(r["id"] == target["building_id"] and r.get("status") not in {"missing", "unavailable"}
                     for r in (observed.get("places") or {}).get("buildings", [])):
                 raise ValueError("Visit task requires a remembered available building ID")
-            if target.get("recipe_id"):
+            if target.get("recipe_id") and target["type"] != "query_recipe":
                 rid = target["recipe_id"]
                 row = catalog.get(rid, {})
                 if not row.get("supported"):
@@ -298,7 +298,7 @@ COMPACT_TASK_TYPES = [
     "set_home", "return_home", "stay_home",
     "refuel", "hunger_ratio", "health_ratio", "thermal_comfort",
     "cook_meal", "harvest_meal", "ignite_tree", "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat",
-    "attack", "defend_owner", "beefalo_bell",
+    "attack", "defend_owner", "beefalo_bell", "check_rabbit_trap", "query_recipe",
     "use_inventory_item", "ignite_ground_item", "drop_item_stack",
     "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent",
 ]
@@ -324,6 +324,8 @@ def team_plan_json_schema(request_ids: list[str] | None = None) -> dict:
             "bell_action": {"type":"string", "enum":["bind", "release"]},
             "hammer_guid": {"type": "integer"},
             "recipe_id": {"type": "string"},
+            "search_budget_distance": {"type": "number", "minimum": 8, "maximum": 2000},
+            "search_budget_seconds": {"type": "number", "minimum": 10, "maximum": 600},
             "allow_search": {"type": "boolean"},
             "source_prefabs": {"type": "array", "items": {"type": "string"}},
             "cells": {"type": "integer"},

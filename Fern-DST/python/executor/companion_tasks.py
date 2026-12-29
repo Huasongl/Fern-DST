@@ -28,8 +28,9 @@ CAPABILITIES = {"collect", "move", "follow", "stay", "recipes", "equip", "unequi
                 "heal", "thermal", "refuel", "home", "hunger", "cook_meal", "ignite_tree", "combat",
                 "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat",
                 "use_inventory_item", "ignite_ground_item", "drop_item_stack",
-                "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent", "beefalo_bell"}
+                "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent", "beefalo_bell", "check_rabbit_trap"}
 NEXTGEN_PRIMITIVES = frozenset({
+    "check_rabbit_trap",
     "beefalo_bell",
     "use_inventory_item",
     "ignite_ground_item",
@@ -119,6 +120,7 @@ NEXTGEN_CAMP_ENRICH_OPS = frozenset({
     "kite_to_landmark",
 })
 NEXTGEN_ALLOWED_FIELDS = {
+    "check_rabbit_trap": {"target_guid"},
     "beefalo_bell": {"target_guid", "bell_action"},
     "use_inventory_item": {"prefab", "camp_x", "camp_z", "target_guid"},
     "ignite_ground_item": {"prefab", "target_guid", "camp_x", "camp_z", "x", "z"},
@@ -234,6 +236,11 @@ def validate_nextgen_args(op, raw):
     extra = set(raw) - allowed
     if extra:
         raise ValueError(f"Unsupported arguments for {op}: {', '.join(sorted(str(k) for k in extra)[:6])}")
+
+    if op == "check_rabbit_trap":
+        if not _is_pos_int(raw.get("target_guid")):
+            raise ValueError("check_rabbit_trap requires a live trap GUID")
+        return {"target_guid": raw["target_guid"]}
 
     if op == "beefalo_bell":
         if not _is_pos_int(raw.get("target_guid")) or raw.get("bell_action") not in ("bind", "release"):
@@ -372,6 +379,13 @@ def check_nextgen_safety(op, args, snapshot):
     snap = snapshot if isinstance(snapshot, dict) else {}
     buddy = snap.get("buddy") or {}
     world = snap.get("world") or {}
+
+    if op == "check_rabbit_trap":
+        traps = (snap.get("camp_work") or {}).get("rabbit_traps") or ()
+        if (world.get("phase") not in ("day", "dusk") or snap.get("escape") or snap.get("guarding")
+                or not any(t.get("guid") == args["target_guid"] and t.get("ready") is True for t in traps)):
+            return ("trap_unavailable", "Recheck your own visible trap with loot in daylight")
+        return None
 
     if op == "beefalo_bell":
         info = snap.get("beefalo_hunt") or {}
@@ -594,7 +608,7 @@ def _nearby_matches(row, target):
 
 def _work_matches(row, target):
     if row.get("work") == "HAMMER" or "hammer_guid" in target:
-        return (row.get("work") == "HAMMER" and row.get("prefab") == "pighouse"
+        return (row.get("work") == "HAMMER" and row.get("prefab") in ("pighouse", "pighead")
                 and target.get("prefab") == "pigskin" and target.get("hammer_guid") is not None
                 and row.get("guid") == target["hammer_guid"] and target.get("allow_search") is False)
     if target["prefab"] not in row.get("products", []):
@@ -729,6 +743,7 @@ def validate_target(target, *, supported=CAPABILITIES):
                 "drop_item_stack": "drop_item_stack", "deploy_structure_item": "deploy_structure_item",
                 "give_entity": "give_entity", "kite_to_landmark": "kite_to_landmark",
                 "sleep_in_tent": "sleep_in_tent", "beefalo_bell": "beefalo_bell",
+                "check_rabbit_trap": "check_rabbit_trap", "query_recipe": "recipes",
                 "move_to": "move", "return_owner": "follow", "follow": "follow", "stay": "stay"}
     if kind not in required or required[kind] not in supported:
         raise ValueError("Unsupported companion task target/capability: " + str(kind))
@@ -738,6 +753,8 @@ def validate_target(target, *, supported=CAPABILITIES):
               "farm_plot": {"type","plot_id"},
               "pond_fish": {"type", "pond_guid"},
               "beefalo_bell": {"type"} | NEXTGEN_ALLOWED_FIELDS["beefalo_bell"],
+              "check_rabbit_trap": {"type", "target_guid"},
+              "query_recipe": {"type", "recipe_id"},
               "deploy": {"type", "prefab", "count", "x", "z", "radius", "nursery"},
               "fertilize": {"type", "count", "plant_guid"},
               "dry_meat": {"type", "building_id", "prefab"},
@@ -765,6 +782,11 @@ def validate_target(target, *, supported=CAPABILITIES):
         if kind == "return_owner" and "at" in extra:
             detail += ". Move target.at to tasks[].at alongside target"
         raise ValueError(detail)
+    if kind == "query_recipe":
+        rid = target.get("recipe_id")
+        if not isinstance(rid, str) or not re.fullmatch(r"[a-z0-9_]{1,60}", rid):
+            raise ValueError("Expected one exact recipe id")
+        return {"type": kind, "recipe_id": rid}
     if kind == "farm_plot":
         key = target.get("plot_id")
         if not isinstance(key, str) or not re.fullmatch(r"(?:(?:pick|water|tend|fill|weed|split|gather|bird(?:loot|tomato|potato|seeds|check|bait|store|set))_[0-9]{1,16}|feed_[0-9]{1,16}_[a-z_]{1,22}|sow_[0-9]{1,16}_(?:[a-z]{1,20}_)?seeds|(?:plow|till)_-?[0-9]{1,6}_-?[0-9]{1,6})", key):
@@ -858,7 +880,7 @@ def validate_target(target, *, supported=CAPABILITIES):
             if (type(target["hammer_guid"]) is not int or target["hammer_guid"] <= 0
                     or prefab != "pigskin" or target.get("allow_search") is not False
                     or {"recipe_id","pickup_guid","dig_guid","source_prefabs"} & target.keys()):
-                raise ValueError("Salvage requires a specific pig house for pigskin with no alternate work")
+                raise ValueError("Salvage requires a specific pig house or pig head for pigskin with no alternate work")
             clean["hammer_guid"] = target["hammer_guid"]
         if "pickup_guid" in target:
             if (type(target["pickup_guid"]) is not int or target["pickup_guid"]<=0
@@ -1023,7 +1045,7 @@ def evaluate_target(target, state):
         return 0, target["cells"], True, ""
     if kind in {"deploy", "fertilize"}:
         return 0, target["count"], True, ""
-    if kind in {"dry_meat","farm_plot","pond_fish"} or kind in NEXTGEN_PRIMITIVES:
+    if kind in {"dry_meat","farm_plot","pond_fish","query_recipe"} or kind in NEXTGEN_PRIMITIVES:
         return 0, 1, True, ""
     if kind in {"inventory", "receive_item"}:
         return (buddy.get("inventory") or {}).get(target["prefab"], 0), target["count"], True, ""
@@ -1222,7 +1244,7 @@ class CompanionTasks:
             if done:
                 task["blocked_reason"] = ""
             return
-        if kind in NEXTGEN_PRIMITIVES:
+        if kind in NEXTGEN_PRIMITIVES or kind == "query_recipe":
             done = bool(record.get("nextgen_done"))
             task.update(progress={"current": int(done), "required": 1},
                         status="done" if done else task["status"])
@@ -1634,7 +1656,16 @@ class CompanionTasks:
             if action.get("reason") == "meat_drying":
                 record["dry_done"] = True
                 return True
+        if record and task and task["target"]["type"] == "query_recipe" and action.get("status") == "completed":
+            data = action.get("data") or {}
+            if action.get("op") == "recipes" and (data.get("total") == 0 or any(
+                    r.get("recipe_id") == task["target"]["recipe_id"] for r in data.get("recipes") or ())):
+                record["nextgen_done"] = True
+                return True
+            return False
         if record and task and task["target"]["type"] in NEXTGEN_PRIMITIVES and action.get("status") == "completed":
+            if task["target"]["type"] == "check_rabbit_trap" and action.get("reason") != "rabbit_trap_checked":
+                return False
             if task["target"]["type"] == "beefalo_bell":
                 target = task["target"]
                 expected = "beefalo_bound" if target["bell_action"] == "bind" else "beefalo_released"
@@ -2034,7 +2065,7 @@ class CompanionTasks:
                         "move_to": "move", "return_owner": "follow", "set_home": "home", "return_home": "home",
                         "stay_home": "home", "hunger_ratio": "hunger", "health_ratio": "heal", "thermal_comfort": "thermal",
                         "refuel": "refuel", "attack": "combat", "defend_owner": "combat", "explore": "search",
-                        "harvest_meal": "cook_meal", **{t: "storage" for t in STORAGE_TARGETS}}.get(kind, kind)
+                        "query_recipe": "recipes", "harvest_meal": "cook_meal", **{t: "storage" for t in STORAGE_TARGETS}}.get(kind, kind)
             if required not in capabilities(observed):
                 return task, "unsupported", {"reason": "capability_unavailable:" + required}
             if kind == "visit_building":
@@ -2628,6 +2659,8 @@ class CompanionTasks:
                     navigation.append((task, "visit_building", {"building_id": cbid}))
                     continue
                 return task, "dry_meat", {"building_id": cbid, "prefab": meat}
+            if kind == "query_recipe":
+                return task, "recipes", {"recipe_id": target["recipe_id"], "limit": 1}
             if kind in NEXTGEN_PRIMITIVES:
                 args = {k: v for k, v in target.items() if k != "type"}
                 if kind in NEXTGEN_CAMP_ENRICH_OPS:
@@ -2673,7 +2706,12 @@ class CompanionTasks:
                             "products": [], "timeout_seconds": 8}))
                         continue
                     return task, "needs_replan", {"reason": "distant_move_to_unreachable"}
-                navigation.append((task, "move", {k: target[k] for k in ("x", "z")}))
+                move_args = {k: target[k] for k in ("x", "z")}
+                # Preserve precise approaches. A 2.5-unit acknowledgement can
+                # strand a smaller goal outside its completion radius forever.
+                if target.get("arrival_radius", 2.5) < 2.5:
+                    move_args["arrival_radius"] = target["arrival_radius"]
+                navigation.append((task, "move", move_args))
                 continue
             if kind == "return_owner":
                 following = observed.get("mode") == "follow"

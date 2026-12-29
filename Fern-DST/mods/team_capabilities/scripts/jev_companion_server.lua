@@ -307,6 +307,9 @@ function M.new(env)
                 if not accepted then return false,reason or "building_navigation_unavailable" end
             elseif req.op=="move" then
                 if not finite(a_args.x) or not finite(a_args.z) or not env.valid_point(rec.buddy,a_args.x,a_args.z) then return false,"invalid_destination" end
+                local radius=a_args.arrival_radius
+                if radius~=nil and (not finite(radius) or radius<.5 or radius>4) then return false,"invalid_arrival_radius" end
+                req.arrival_radius=radius
                 req.x,req.z=a_args.x,a_args.z
                 if env.move(rec.buddy,a_args.x,a_args.z)==false then return false,"move_rejected" end
             elseif req.op=="collect" then

@@ -334,6 +334,9 @@ class CompanionBridge:
             if op == "move":
                 if any(type(args.get(key)) not in (int, float) or not math.isfinite(args[key]) for key in ("x", "z")):
                     raise BridgeError("move requires finite x/z")
+                radius = args.get("arrival_radius", 2.5)
+                if type(radius) not in (int, float) or not .5 <= radius <= 4:
+                    raise BridgeError("move arrival_radius must be 0.5-4")
             if op == "search":
                 points = (snapshot.get("perception") or {}).get("points", [])
                 if not any(r.get("id") == args.get("point_id") and r.get("x") == args.get("x") and r.get("z") == args.get("z") for r in points):
@@ -355,9 +358,9 @@ class CompanionBridge:
                 if type(args.get("target_guid")) is not int or args.get("work") not in {"CHOP", "MINE", "DIG", "HAMMER"}:
                     raise BridgeError("work requires target_guid and CHOP/MINE/DIG/HAMMER")
                 if args["work"] == "HAMMER" and (args.get("salvage_house") is not True or not any(
-                        row.get("guid") == args["target_guid"] and row.get("prefab") == "pighouse"
+                        row.get("guid") == args["target_guid"] and row.get("prefab") in ("pighouse", "pighead")
                         and row.get("work") == "HAMMER" for row in snapshot.get("work_targets", []))):
-                    raise BridgeError("A specific offered field pig house is required")
+                    raise BridgeError("A specific offered field pig house or pig head is required")
                 if not any(r.get("guid") == args["target_guid"] and r.get("work") == args["work"] for r in snapshot.get("work_targets", [])):
                     raise BridgeError("Work target was not offered")
             if op == "pond_fish":

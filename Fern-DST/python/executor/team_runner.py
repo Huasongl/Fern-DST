@@ -746,7 +746,10 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
                 and f.get("count",1)>0 and not f.get("spoiled") and not f.get("stale") and f.get("freshness") not in ("stale","spoiled")
                 and f.get("health_delta",-1)>=0 and f.get("hunger_delta",0)>0)
     if ratio<=.20 and "eat" in caps:
-        can_roast=(not o.get("is_self") and max(len(b.get("items") or ()),len(bag))<12
+        slots_free=b.get("free_slots")
+        room=(slots_free+(b.get("pack_free_slots") or 0)>0 if type(slots_free) is int
+              else max(len(b.get("items") or ()),len(bag))<12)
+        can_roast=(not o.get("is_self") and room
                    and any(f.get("lit") and f.get("prefab") in ("campfire","firepit")
                            and number(f.get("distance")) and 0<=f["distance"]<=3
                            for f in (o.get("refueling") or {}).get("targets") or ()))
@@ -776,7 +779,10 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
             if p in ROAST_ONLY_MEATS:
                 if not can_roast:continue
             elif f.get("sanity_delta",-1)<0:continue
-            choices.append((p in ROAST_ONLY_MEATS or p in ("seeds","seeds_cooked"),-f["hunger_delta"],p))
+            # Ice is emergency food of last resort. Preserve pot fillers if we
+            # can roast a spare portion immediately, even with a full main bag.
+            rank=2 if p=="ice" else int(p in ROAST_ONLY_MEATS or p in ("seeds","seeds_cooked"))
+            choices.append((rank,-f["hunger_delta"],p))
         if choices:return "eat",min(choices)[2]
     if ores is None:
         ores = _trail_ores(o,tasks)
@@ -891,7 +897,7 @@ def pickup_view(o, tasks):
     return o
 
 
-def field_meal(o, tasks, now, last_build, retry):
+def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False):
     """Interrupt chores for a safe meal, even when the model requested the fire."""
     if now<retry or "eat" not in o.get("capabilities",()):return
     b=o["buddy"]
@@ -908,7 +914,7 @@ def field_meal(o, tasks, now, last_build, retry):
                and any(t.get("status")=="done" and (t.get("target") or {}).get("type")=="structure"
                        and (t.get("target") or {}).get("prefab") in ("campfire","firepit") for t in tasks))
     recent=(last_build is not None and 0<=now-last_build<6) or done_fire
-    solo_roast=bool(o.get("host_manager") and b.get("prefab")=="wendy" and (done_fire or near_fire))
+    solo_roast=bool(not has_teammates and o.get("host_manager") and b.get("prefab")=="wendy" and (done_fire or near_fire))
     if solo_roast:
         if b["hunger"]>=.6*b["hunger_max"]:return
     elif b["hunger"]>(.4 if recent else .2)*b["hunger_max"]:return
@@ -1453,7 +1459,9 @@ class ActorRunner:
                 and not (self.plan or {}).get("residence_constraint")
                 and any(t in (goal or "") for t in ("生存","过冬","建家","survive"))):
             meal=field_meal(observed,(self.board() or {}).get("tasks") or (),self.task_time(),
-                            self.field_built,self.meal_retry)
+                            self.field_built,self.meal_retry,
+                            has_teammates=bool(self.team_positions_provider and
+                                               any(k != self.buddy_id for k in self.team_positions_provider())))
             if meal:
                 op,args=meal
                 self.meal_retry=self.task_time()+3

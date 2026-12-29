@@ -24,6 +24,35 @@ class SoloStorage(unittest.TestCase):
         self.o["containers"]=[box(11,**contents)]
         return self.o["containers"][0]
 
+    def test_duo_separate_bin_registration(self):
+        from team_capabilities.camp.buddy_warehouse import check_storage
+        self.store()
+        self.o["farm"].update(has_supplies_bin=False, supplies_bin=None)
+        self.o["places"] = {"home":{"x":0,"z":0}}
+        self.o["owner"] = {"guid":17}
+        self.b.update(position={"x":0,"z":0}, inventory={"nitre":2})
+        self.o["containers"][0].update(x=2,z=0,distance=2)
+        peer = dict(owner={"guid":17},farm=dict(has_supplies_bin=True,supplies_bin=11))
+        row = dict(interaction=dict(mode="autonomous"),observation=self.o,_duo_storage_peer=peer)
+        move = dict(id="test",type="deposit",prefab="nitre",count=2,container_guid=11)
+        check_storage(dict(tasks=[move]),row)
+        for patch in (dict(count=3),dict(container_guid=22),dict(type="withdraw")):
+            with self.assertRaises(ValueError):
+                check_storage(dict(tasks=[dict(move, **patch)]),row)
+        for change in (None, dict(peer,owner={"guid":18}),dict(peer,farm={})):
+            with self.assertRaises(ValueError):
+                check_storage(dict(tasks=[move]),dict(row,_duo_storage_peer=change))
+        self.o["containers"][0]["busy"] = True
+        with self.assertRaises(ValueError):
+            check_storage(dict(tasks=[move]),row)
+
+    def test_lua_duo_storage(self):
+        try:
+            from lupa.lua51 import LuaRuntime
+        except ImportError:
+            self.skipTest("requires Lua 5.1")
+        LuaRuntime().execute("dofile('tests/regression/solo_storage.lua')")
+
     def test_home_trip_craft_then_native_place(self):
         self.b["position"]["x"]=75
         self.o["farm"]["near_home"]=False

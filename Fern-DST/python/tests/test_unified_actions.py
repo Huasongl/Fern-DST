@@ -111,6 +111,16 @@ class UnifiedStorageAndGeometryTests(unittest.TestCase):
         self.assertEqual(op, "visit_building")
         self.assertEqual(args, {"building_id": "building:50"})
 
+    def test_companion_precision_move_keeps_goal_radius(self):
+        obs = companion_obs()
+        tasks = CompanionTasks(clock=lambda: 10.0)
+        tasks.adopt({"day": 1, "goal": "Reach cooking range", "tasks": [
+            {"id": "fire", "title": "Get closer", "target": {
+                "type": "move_to", "x": 2.25, "z": 0.0, "arrival_radius": 2.0}},
+        ]}, obs)
+        _, op, args = tasks.next_action(obs)
+        self.assertEqual((op, args), ("move", {"x": 2.25, "z": 0.0, "arrival_radius": 2.0}))
+
     def test_companion_move_to_accepts_custom_arrival_radius_and_structure_placement(self):
         tasks = CompanionTasks(clock=lambda: 10.0)
         obs = companion_obs(
@@ -918,6 +928,9 @@ class Phase2CampWorkUnificationTests(unittest.TestCase):
         )
         obs["world"].update(season="spring", israining=True)
         obs["buddy"].update(temperature=25.0, moisture=55.0)
+        # Live place observations include a measured distance. A remembered
+        # firepit without a distance is deliberately not a verified heat source.
+        obs["places"]["buildings"][0]["distance"] = 10.0
         tasks.adopt({
             "day": 1, "goal": "Dry off in spring rain",
             "tasks": [{"id": "r1", "title": "Stay dry", "priority": 1,

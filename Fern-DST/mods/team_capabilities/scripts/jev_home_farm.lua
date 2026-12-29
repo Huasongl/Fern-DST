@@ -77,11 +77,11 @@ function M.new(G,E,push)
     local function visible_bin(a,e)
         return safe(e) and E.distance(a,e)<=radius and e.GUID or nil
     end
-    -- Resolve only the Wilson companion belonging to this managed Wendy.
+    -- Resolve only the Wilson or Wickerbottom companion belonging to this managed Wendy.
     -- A random chest, another owner's camp or a human player must never qualify.
     local function duo_manager(a)
         local s=a._jev_companion_slot
-        if not farmer(a,s) or s.host_manager or not s.camp_manager or a.prefab~="wilson" then return end
+        if not farmer(a,s) or s.host_manager or not s.camp_manager or (a.prefab~="wilson" and a.prefab~="wickerbottom") then return end
         local host=s.camp_manager()
         if host and host~=a and host.userid==a._jev_companion_owner
             and solo(host,host._jev_companion_slot) then return host end

@@ -112,7 +112,7 @@ def _meal_options(obs, tasks, stock):
         if rank is None or (product in options and options[product][0] <= rank):
             continue
         options[product] = (rank, dict(菜品=product, 食材=dict(Counter(items)), 还缺=dict(missing),
-                                       基础饱食=dish["hunger"], 基础回血=dish["health"]))
+                                       基础饱食=dish["hunger"], 基础回血=dish["health"], 基础理智=dish["sanity"]))
     return [row for _,row in sorted(options.values(), key=lambda pair: pair[0])[:3]]
 
 
@@ -168,9 +168,57 @@ def _wendy_facts(facts, obs, tasks, stock, board):
                 pot["已装"] = dict(loaded(fixture))
             pots.append(pot)
         facts["当前锅况"] = pots
+        facts["取餐"] = "cook_meal 已含取餐，交接或进食直接依赖它。只有现成的熟菜无人取时才单独用 harvest_meal。"
 
 
-def camp_facts(row):
+def winter_facts(obs):
+    """Read live evidence only. Never promise an item from an uninspected trap or another pack."""
+    from team_capabilities.planning.wendy_outlook import fields
+    work = obs.get("camp_work") or {}
+    stock = obs["buddy"].get("inventory") or {}
+    thermal = obs.get("thermal") or {}
+    caps = obs.get("capabilities") or ()
+    recipes = obs.get("recipes") or {}
+    result = {
+        "穿戴保暖值": thermal.get("winter_insulation"),
+        "暖石": thermal.get("stones") or [],
+        "随身活兔": stock.get("rabbit", 0),
+        "随身陷阱": stock.get("trap", 0),
+        "可布设洞口": [fields(h, "guid x z distance") for h in work.get("rabbit_holes") or ()
+                      if stock.get("trap") and "deploy_structure_item" in caps][:4],
+        "本人陷阱待核收获": [fields(t, "guid x z ready") for t in work.get("rabbit_traps") or ()][:8],
+        "可见钟表怪": [fields(e, "prefab guid distance x z") for e in obs.get("enemies") or ()
+                    if e.get("prefab") in {"knight","bishop","rook","knight_nightmare","bishop_nightmare","rook_nightmare"}][:6],
+        "可拾齿轮": [fields(e, "guid distance x z") for e in obs.get("nearby") or ()
+                  if e.get("kind") == "pickup" and e.get("can_take") and e.get("product") == "gears"][:4],
+    }
+    if "recipes" in caps:
+        result["尚未观测可用query_recipe"] = [k for k in ("icebox","meatrack","trap","earmuffshat","winterhat","sewing_kit")
+                                                if k not in recipes]
+    return result
+
+
+def serving_facts(obs):
+    """Separate carried food effects from potential cooked yields."""
+    stock = obs["buddy"].get("inventory") or {}
+    def edible(item):
+        return (not item.get("container_guid") and stock.get(item.get("prefab"), 0) > 0
+                and item.get("freshness") != "spoiled" and (item.get("hunger_delta") or 0) > 0)
+    from team_capabilities.planning.wendy_outlook import fields
+    return {
+        "现状无负收益": [fields(f, "prefab count freshness hunger_delta health_delta sanity_delta")
+                     for f in obs.get("foods") or () if edible(f)
+                     and all(isinstance(f.get(k), (float, int)) and f[k] >= 0
+                             for k in ("health_delta","sanity_delta"))][:6],
+        "原料另计": {k:stock[k] for k in ("froglegs","monstermeat","meat","smallmeat","ice","green_cap","blue_cap")
+                      if stock.get(k)},
+        "附近已燃火源": [fields(t, "building_id distance fuel_percent")
+                         for t in (obs.get("refueling") or {}).get("targets") or ()
+                         if t.get("lit") and not t.get("is_cold")][:3],
+    }
+
+
+def camp_facts(row, *, peer=None):
     """Use live recipes and stock before prompt compaction."""
     from team_capabilities.camp.buddy_camp import materials, menu
 
@@ -185,7 +233,7 @@ def camp_facts(row):
         extras = ("beef_bell", "footballhat", "hambat", "hammer", "sewing_kit", "spear", "treasurechest")
     for key in ("researchlab", "cookpot", "cutstone", "firepit", "researchlab2",
                 "boards", "transistor", "rope", "heatrock", "winterhat", "beefalohat",
-                "earmuffshat", "tent", "icebox", "farm_plow_item") + extras:
+                "earmuffshat", "tent", "icebox", "meatrack", "trap", "farm_plow_item") + extras:
         if wicker and key == "tent":
             continue
         recipe = recipes.get(key) or {}
@@ -200,6 +248,8 @@ def camp_facts(row):
     facts = {"单件配方": projects}
     tasks = (row.get("current_task_board") or {}).get("tasks") or []
     if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
+        facts["备冬复查"] = winter_facts(obs)
+        facts["随身分餐"] = serving_facts(obs)
         budget, free = _budget(obs, tasks, stock)
         if budget:
             facts["建设试算"] = budget
@@ -218,6 +268,9 @@ def camp_facts(row):
             if garden.get("history"):
                 survey["本次载入该营地累计"] = garden["history"]
             facts["移栽复查"] = survey
+    if wicker:
+        from team_capabilities.planning.wickerbottom_outlook import outlook
+        facts["出门核对"] = outlook(obs, row.get("current_task_board") or {}, peer)
     if (obs.get("buddy") or {}).get("prefab") == "wendy":
         _wendy_facts(facts, obs, tasks, stock, row.get("current_task_board") or {})
     if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":

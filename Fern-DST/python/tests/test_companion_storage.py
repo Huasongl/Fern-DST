@@ -183,6 +183,7 @@ class StorageBridgeTests(unittest.TestCase):
     def test_only_a_visible_sprung_rabbit_trap_can_be_checked(self):
         obs = self.data["companion"]
         obs["capabilities"].append("check_rabbit_trap")
+        obs["world"] = dict(phase="day")
         trap = dict(guid=85, ready=False)
         obs["camp_work"] = dict(rabbit_traps=[trap])
         self.exchange()

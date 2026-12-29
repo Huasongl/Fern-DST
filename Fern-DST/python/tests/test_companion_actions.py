@@ -128,6 +128,36 @@ class NativeBridgeTests(unittest.TestCase):
 
 
 class NativeTaskTests(unittest.TestCase):
+    def test_exact_recipe_lookup_is_not_a_build(self):
+        o = snapshot()
+        runtime = CompanionTasks()
+        runtime.adopt(board(dict(type="query_recipe", recipe_id="icebox")), o)
+        self.assertEqual(runtime.next_action(o)[1:], ("recipes", {"recipe_id":"icebox","limit":1}))
+        data = {"total":1, "recipes":[recipe("axe")]}
+        result = dict(op="recipes",status="completed",data=data)
+        self.assertFalse(runtime.on_result("t0",result,o))
+        data["recipes"] = [recipe("icebox",placement=True)]
+        self.assertTrue(runtime.on_result("t0",result,o))
+        self.assertEqual(runtime.next_action(o)[1],"completed")
+        with self.assertRaises(ValueError):
+            board(dict(type="query_recipe",recipe_id="../fake"))
+
+    def test_only_check_observed_ready_trap_in_daylight(self):
+        for phase, ready, expected in (("night",True,False),("day",False,False),("dusk",True,True)):
+            o = snapshot()
+            o["world"] = dict(phase=phase)
+            o["capabilities"].append("check_rabbit_trap")
+            o["camp_work"] = dict(rabbit_traps=[dict(guid=19,ready=ready)])
+            runtime = CompanionTasks()
+            runtime.adopt(board(dict(type="check_rabbit_trap", target_guid=19)), o)
+            _,op,args = runtime.next_action(o)
+            if not expected:
+                self.assertEqual(op,"needs_replan")
+                continue
+            self.assertEqual((op,args),("check_rabbit_trap",dict(target_guid=19)))
+            self.assertTrue(runtime.on_result("t0",dict(status="completed",reason="rabbit_trap_checked"),o))
+            self.assertEqual(runtime.next_action(o)[1],"completed")
+
     @staticmethod
     def meal_receipt(key="bite", status="completed"):
         return dict(status=status,reason="food_eaten",data=dict(task_key=key,count=1))

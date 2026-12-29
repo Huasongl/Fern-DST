@@ -38,6 +38,14 @@ class MealValue(unittest.TestCase):
         for meal in catalog():
             self.assertEqual(predict_crockpot_dish(meal["ingredients"])["product"], meal["product"], meal)
 
+    def test_frog_legs_can_use_ice_with_and_without_monster_meat(self):
+        options = {tuple(sorted(m["ingredients"])) for m in catalog() if m["product"] == "meatballs"}
+        for fourth in ("froglegs", "monstermeat"):
+            self.assertIn(tuple(sorted(["froglegs"] * 3 + [fourth])), options)
+        for fourth in ("ice", "monstermeat"):
+            self.assertIn(tuple(sorted(["froglegs", "ice", "ice", fourth])), options)
+        self.assertNotIn(("froglegs", "ice", "monstermeat", "monstermeat"), options)
+
     def test_native_meat_recipes_cover_caps_crops_and_drumsticks(self):
         recipes = {(m["product"], tuple(sorted(m["ingredients"]))): m["cook_seconds"] for m in catalog()}
         def check(product, seconds, *items):
@@ -57,6 +65,21 @@ class MealValue(unittest.TestCase):
                 check("meatballs", 15, meat, veg, "berries", "berries")
                 if veg.endswith("_cap"):
                     check("meatballs", 15, meat, veg, "carrot", "berries")
+
+    def test_winter_dinner_without_filler(self):
+        from team_capabilities.planning.solo_build import camp_facts
+        for fourth in ("froglegs","monstermeat"):
+            bag = {"froglegs":3}
+            bag[fourth] = bag.get(fourth,0)+1
+            a = self.kitchen(sanity=44, **bag)
+            a.b["prefab"] = "wendy"
+            self.assertEqual(menu(a.o,[])["可做"]["product"],"meatballs")
+            facts = camp_facts(dict(observation=a.o))
+            options = facts["备餐估算（扣除试算用料，任选其一）"]
+            dish = next(m for m in options if m["菜品"]=="meatballs")
+            self.assertEqual(dish["基础理智"],5)
+            self.assertFalse(dish["还缺"])
+        self.assertNotIn("可做", menu(self.kitchen(froglegs=2,monstermeat=2).o,[]))
 
     def test_legacy_advertisement_is_not_a_meatball(self):
         a = self.kitchen(froglegs=1, carrot=3)

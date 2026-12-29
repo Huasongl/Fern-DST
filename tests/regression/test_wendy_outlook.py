@@ -83,6 +83,9 @@ class WendyOutlook(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_target(dict(plain,hammer_guid=88,allow_search=True))
         selected=validate_target(dict(plain,hammer_guid=88))
+        self.assertTrue(_work_matches(dict(row,prefab="pighead"),selected))
+        self.assertFalse(_work_matches(dict(row,prefab="pighead"),plain))
+        self.assertFalse(_work_matches(dict(row,prefab="mermhead"),selected))
         f=test_solo_quarry.SoloQuarry()
         f.setUp()
         f.o.update(work_targets=[row],nearby=[],equipment=[dict(guid=6,tools=["HAMMER"],

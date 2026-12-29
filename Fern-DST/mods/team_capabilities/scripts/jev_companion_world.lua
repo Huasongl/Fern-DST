@@ -483,7 +483,8 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     function E.arrived(a,x,z,leg)
         local ax,az=E.position(a)
         local d2=(ax-x)^2+(az-z)^2
-        if d2>2.5^2 then return false end
+        local radius=math.min(2.5,leg and leg.arrival_radius or 2.5)
+        if d2>radius^2 then return false end
         -- A normal move can stop outside the web. Finish an intentional
         -- approach at the first native contact, or at the requested point.
         if leg and leg.web_probe then

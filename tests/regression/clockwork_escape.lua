@@ -38,3 +38,18 @@ assert(wide.x==0 and math.abs(wide.z)>=12 and (wide.x-enemy.x)^2+wide.z^2>=22^2,
 assert(choose(wide_hint).id==wide.id,"keep the same wide flank")
 G.TheWorld.Pathfinder.IsClear=function(_,x,y,z,tx,ty,tz) return tx<0 and tz==0 end
 assert(choose(wide_hint).x<0,"no safe flank available")
+
+-- Opposite stationary threats have overlapping outer buffers. Force a narrow
+-- route with a slight x component, where the normal outward-only test fails.
+local function marsh(g,x)
+    return {guid=g,prefab="tentacle",x=x,z=0,radius=8,kind="hostile"}
+end
+local pair={marsh(21,-5.75),marsh(22,5.75)}
+G.TheWorld.Pathfinder.IsClear=function(_,x,y,z,tx,ty,tz) return tz>3 and tx>0 and tx<tz*.25 end
+local exit=P.escape_point(a,pair,{}, {})
+assert(exit and exit.id:match("^marsh:") and exit.z>3)
+assert(not P.escape_point(a,{marsh(23,3),marsh(24,-3)},{},{}),"no path through strike range")
+local fire={guid=30,prefab="campfire",kind="fire",x=1,z=4,radius=4}
+assert(not P.escape_point(a,{pair[1],pair[2],fire},{},{}),"keep fire protection")
+G.TheWorld.Pathfinder.IsClear=function() return false end
+assert(not P.escape_point(a,pair,{},{}),"never cross impassable terrain")

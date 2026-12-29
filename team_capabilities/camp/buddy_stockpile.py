@@ -21,7 +21,7 @@ def _guid(value):
     return type(value) is int and 0 < value < 2**53
 
 
-def supplies_chest(o):
+def supplies_chest(o, *, duo=False):
     """Return the original current, usable supplies bin or None. Never infer ownership."""
     obs = _as_map(o)
     farm = _as_map(obs.get("farm"))
@@ -70,7 +70,7 @@ def supplies_chest(o):
         from team_capabilities.camp.buddy_camp_pantry import PANTRY_FOODS
         allowed.update(PANTRY_FOODS)
         allowed.add("spoiled_food")
-        if shared and farm.get("solo_storage") is True and obs.get("host_manager") is True and buddy.get("prefab")=="wendy":
+        if duo or (shared and farm.get("solo_storage") is True and obs.get("host_manager") is True and buddy.get("prefab")=="wendy"):
             allowed.update(SOLO_STORES)
             allowed.update(NURSERY_STORES)
     for item in items:

@@ -32,6 +32,10 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"berries","berries","berries","smallmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","berries","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"ice","ice","ice","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"froglegs","ice","ice","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"froglegs","ice","ice","ice"},cook_seconds=15},
+    {product="meatballs",ingredients={"froglegs","froglegs","froglegs","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"froglegs","froglegs","froglegs","froglegs"},cook_seconds=15},
     {product="meatballs",ingredients={"acorn","acorn","acorn","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"acorn","acorn","berries","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"acorn","berries","berries","monstermeat"},cook_seconds=15},
@@ -383,18 +387,36 @@ function M.new(G,E)
         end
         return kinds
     end
-    -- Offer only remote, isolated pig houses to a solo managed host.
+    -- Klei also registers spawned player prefabs in AllPlayers. Permit only
+    -- our own managed NPCs alongside the host, never another human or unknown bot.
+    local function host_party(a)
+        local found=false
+        for _,p in ipairs(G.AllPlayers or {}) do
+            if p==a then
+                found=true
+            elseif not a.userid or a.userid=="" or (p.userid and p.userid~="")
+                or not p._jev_companion_slot or p._jev_companion_slot.host_manager
+                or p._jev_companion_owner~=a.userid or p._jev_companion_created_for~=a.userid then
+                return false
+            end
+        end
+        return found
+    end
+    -- Offer only remote, isolated pig houses or pig heads to the managed host.
     -- Never infer permission to dismantle from a general request for materials.
     local function field_house(a,e)
         local home=a._jev_companion_places and a._jev_companion_places.home
-        if e.prefab~="pighouse" or e._jev_player_house or not home or not home.x or not home.z
-            or not G.AllPlayers or #G.AllPlayers~=1 or G.AllPlayers[1]~=a
+        if (e.prefab~="pighouse" and e.prefab~="pighead") or e._jev_player_house or not home or not home.x or not home.z
+            or not host_party(a)
             or not E.is_host_manager or not E.is_host_manager(a)
             or not G.TheWorld.state.isday or not G.TheSim then return false end
         local x,z=position(e)
         if (x-home.x)^2+(z-home.z)^2<40^2 then return false end
         for _,other in ipairs(G.TheSim:FindEntities(x,0,z,12,nil,{"INLIMBO","FX"})) do
-            if other~=e and other~=a and (other:HasTag("structure") or other.prefab=="pigking"
+            -- Wild pig heads occur in a group around a touch stone. Other heads
+            -- in that group do not turn the site into a player settlement.
+            local wild_peer=e.prefab=="pighead" and other.prefab=="pighead" and not other._jev_player_house
+            if other~=e and other~=a and ((other:HasTag("structure") and not wild_peer) or other.prefab=="pigking"
                 or other.prefab=="pigman" or other:HasTag("player") or other:HasTag("hostile")) then
                 return false
             end
@@ -1153,6 +1175,9 @@ function M.new(G,E)
                 end
             end
             q.target_prefab=target.prefab
+            if target.prefab=="spiderden" then
+                q.den_max=target.components.health and target.components.health.maxhealth
+            end
             q.target_hp_before=target.components.health and target.components.health.currenthealth or 0
             local max_hp=target.components.health and target.components.health.maxhealth or 0
             q.kite_hits=KITE_HITS[target.prefab] or ((not NO_KITE[target.prefab] and max_hp>=250) and 2 or nil)
@@ -1348,6 +1373,12 @@ function M.new(G,E)
             if dead then
                 if a.components.combat and a.components.combat.target==target then a.components.combat:SetTarget(nil) end
                 return "completed","target_killed",{target_guid=q.args.target_guid,target_prefab=q.target_prefab}
+            end
+            -- The same den GUID can survive a queen spawning. The old engagement is stale.
+            if q.den_max and target.components.health and target.components.health.maxhealth~=q.den_max then
+                if a.components.combat and a.components.combat.target==target then a.components.combat:SetTarget(nil) end
+                a:ClearBufferedAction()
+                return "interrupted","spiderden_stage_changed",{target_guid=target.GUID,target_prefab="spiderden"}
             end
             if target.prefab=="beefalo" and not bell.can_attack(a,target) then
                 if a.components.combat.target==target then a.components.combat:SetTarget(nil) end
@@ -1558,6 +1589,9 @@ function M.new(G,E)
             if a.components.builder.EvaluateTechTrees then a.components.builder:EvaluateTechTrees() end
             -- The snapshot is byte-limited and newest recipes are read first.
             -- Keep the real bed recipe visible, and request a garland only when affordable.
+            -- Keep preservation options in the live budget, even before finding gears.
+            watch(a,"icebox")
+            watch(a,"meatrack")
             watch(a,"tent")
             watch(a,"sewing_kit")
             if E.is_host_manager and E.is_host_manager(a) then

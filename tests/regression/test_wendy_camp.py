@@ -26,6 +26,27 @@ class WendyCamp(TestCase):
     def auto(self):
         return field_meal(self.o,[self.task],100,None,0)
 
+    def test_duo_host_keeps_meat_for_team_except_in_emergency(self):
+        self.assertEqual(field_meal(self.o, [], 100, None, 0)[1]["prefab"], "froglegs")
+        self.assertIsNone(field_meal(self.o, [], 100, None, 0, has_teammates=True))
+        self.b["hunger"] = 12
+        self.assertEqual(field_meal(self.o, [], 100, None, 0,
+                                    has_teammates=True)[1]["prefab"], "froglegs")
+
+    def test_emergency_ice_after_roast_and_only_with_real_space(self):
+        self.b.update(hunger=8, free_slots=0, pack_free_slots=1,
+                      inventory=dict(ice=3, froglegs=3, **{"item%d"%n:1 for n in range(13)}))
+        self.o["foods"].append(dict(prefab="ice",count=3,hunger_delta=2.34,
+                                    sanity_delta=0,health_delta=0,freshness="fresh"))
+        def source():
+            return field_meal(self.o,[],100,None,0,has_teammates=True)[1]["prefab"]
+        self.assertEqual(source(),"froglegs")
+        self.b["pack_free_slots"]=0
+        self.assertEqual(source(),"ice")
+        self.b["pack_free_slots"]=1
+        self.o["refueling"]["targets"][0]["lit"]=False
+        self.assertEqual(source(),"ice")
+
     def test_trail_and_camp_keep_fillers_until_emergency(self):
         from executor.team_runner import trail_stop
         self.b.update(hunger=25,inventory=dict(ice=2,berries=1,monstermeat=1))

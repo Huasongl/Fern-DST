@@ -5,7 +5,7 @@ from team_capabilities.camp.buddy_camp import materials
 
 SUPPLIES = frozenset("""
 goldnugget beef_bell horn beefalowool log twigs cutgrass pinecone torch rocks flint pigskin silk houndstooth rope ice
-berries acorn carrot meat smallmeat monstermeat meatballs bonestew sewing_kit
+berries acorn carrot froglegs froglegs_cooked rabbit trap meat smallmeat monstermeat meatballs bonestew sewing_kit
 heatrock footballhat hambat gears spidergland armorwood winterhat beefalohat
 earmuffshat pickaxe spear hammer
 """.split())
@@ -90,6 +90,13 @@ def outlook(obs, board):
         "姐姐": {k:obs[k] for k in ("sister_summoned", "sister_health", "sister_health_max",
                   "sister_distance", "sister_target", "sister_active", "sister_combat_hits") if k in obs},
         "牛铃和牛群": obs.get("beefalo_hunt"),
+        "取丝复查": {
+            "已入包": stock.get("silk", 0),
+            "可拾未入包": [fields(e, "guid x z distance") for e in obs.get("nearby") or ()
+                       if e.get("kind") == "pickup" and e.get("product") == "silk" and e.get("can_take")][:6],
+            "可见蛛后": [fields(e, "guid distance x z") for e in obs.get("enemies") or ()
+                     if e.get("prefab") == "spiderqueen"][:3],
+        },
         "附近蛛巢": [fields(p, "guid x z stage health guards_inside")
                   for p in sight.get("pois") or () if p.get("prefab") == "spiderden"],
         "可见战况": [fields(t, "prefab guid distance health health_max targeting_buddy x z")
@@ -99,6 +106,8 @@ def outlook(obs, board):
                        and t.get("can_take") and t.get("product") in DROPS][:10],
         "可选野外猪房": [fields(t, "guid x z distance remaining") for t in obs.get("work_targets") or ()
                        if t.get("work") == "HAMMER" and t.get("prefab") == "pighouse"],
+        "可选野外猪头柱": [fields(t, "guid x z distance remaining") for t in obs.get("work_targets") or ()
+                       if t.get("work") == "HAMMER" and t.get("prefab") == "pighead"],
         "上次交战": board.get("last_battle"),
         "历史目击需复查": clues,
         "道路": [fields(c, "gx gz road_kind") for c in sight.get("cells") or () if c.get("road")][:8],

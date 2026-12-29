@@ -17,12 +17,12 @@ function M.new(options)
     local mode,goal=options.mode,options.goal
     local wicker=options.team=="host_wicker_squad"
     local solo=options.team=="host_wendy"
-    local pair=options.team=="host_duo"
+    local pair=options.team=="host_duo" or options.team=="host_duo_wicker"
     local host_id=(solo or pair) and "buddy1" or wicker and "buddy2" or nil
     local size=(wicker or options.team=="squad") and 4 or (pair or options.team=="duo") and 2 or (solo or options.team=="feiyu") and 1 or 0
     local expected={}
     local roster=roles
-    if wicker then
+    if wicker or options.team=="host_duo_wicker" then
         roster={roles[1],librarian,roles[3],roles[4]}
     end
     for i=1,size do expected[roster[i].id]=roster[i] end
@@ -141,7 +141,7 @@ function M.host(G,get,notice)
     if mode=="off" then return end
     local team=get("buddy_team") or "host_wicker_squad"
     local wicker=team=="host_wicker_squad"
-    local wendy=team=="host_wendy" or team=="host_duo"
+    local wendy=team=="host_wendy" or team=="host_duo" or team=="host_duo_wicker"
     if not (wendy or wicker or team=="squad" or team=="duo" or team=="feiyu") then
         notice("该队伍选项已移除，请在模组设置中重新选择。四人托管请选房主小克（薇克巴顿）。")
         return
@@ -157,7 +157,7 @@ function M.host(G,get,notice)
             notice("房主肥鱼需要选温蒂和召唤并自主生存。未托管，未额外召唤。")
             return
         end
-        if team=="host_duo" then
+        if team=="host_duo" or team=="host_duo_wicker" then
             goal=goal.."肥鱼和小克双人协作，肥鱼优先采集狩猎，小克优先建家、种植和做饭。根据库存和距离互相补位，避免重复施工。"
         elseif team=="host_wendy" then
             goal="温蒂独立生存，依次采集、制作工具、建科学机器、烧炭、建锅做饭，储备过冬。独自完成，每次专注一项任务。"
@@ -175,7 +175,10 @@ function M.host(G,get,notice)
         return
     end
     local flow=M.new({mode=mode,team=team,goal=goal})
-    if wicker or team=="host_wendy" then
+    if (team=="host_duo_wicker" or team=="host_duo") and get("duo_review")==true then
+        local session=net.GetSessionIdentifier and net:GetSessionIdentifier()
+        require("jev_daily_review").install(G,{session=session,days=20},notice)
+    elseif wicker or team=="host_wendy" then
         local enabled,settings=G.pcall(require,"jev_local_review_settings")
         if enabled then require("jev_daily_review").install(G,settings,notice) end
     end

@@ -63,7 +63,7 @@ AddPlayerPostInit(function(inst) Presentation.attach(G,inst) end)
 AddPrefabPostInit("beef_bell",function(inst)
     if G.TheWorld.ismastersim then require("jev_beefalo_bell").attach(inst) end
 end)
-AddPrefabPostInit("pighouse",function(inst)
+local function protect_built_salvage(inst)
     if not G.TheWorld.ismastersim then return end
     inst:ListenForEvent("onbuilt",function(house) house._jev_player_house=true end)
     local save,load=inst.OnSave,inst.OnLoad
@@ -75,7 +75,9 @@ AddPrefabPostInit("pighouse",function(inst)
         if data and data.jev_player_house then house._jev_player_house=true end
         if load then return load(house,data,...) end
     end
-end)
+end
+AddPrefabPostInit("pighouse",protect_built_salvage)
+AddPrefabPostInit("pighead",protect_built_salvage)
 AddPrefabPostInit("trap",function(inst)
     if G.TheWorld.ismastersim then require("jev_nextgen_primitives").attach_trap(inst) end
 end)
@@ -95,7 +97,7 @@ local function install_server(world)
     local auto=(GetModConfigData("buddy_start") or "auto")=="auto"
     local opts={
         host_wicker=team=="host_wicker_squad" and auto,
-        host_wendy=(team=="host_wendy" or team=="host_duo") and auto,
+        host_wendy=(team=="host_wendy" or team=="host_duo" or team=="host_duo_wicker") and auto,
         scan_radius=mod_number("scan_radius",20,10,25),
         action_delay_ms=mod_number("action_delay_ms",0,0,1000),
     }

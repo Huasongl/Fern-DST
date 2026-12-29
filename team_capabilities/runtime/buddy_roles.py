@@ -285,9 +285,15 @@ class Router:
                     raise ValueError("expected one task board")
                 from team_capabilities.survival.buddy_evening import check_plan
                 stage = "evening_check"
-                check_plan(plan,row)
+                roster = for_roster(cfg, rows)
+                # Only use the current, authenticated duo snapshot. No mailbox-supplied bin IDs.
+                checked = row
+                if roster.get("duo_wendy") and set(rows) == {"buddy1", "buddy2"}:
+                    peer_slot = "buddy2" if slot == "buddy1" else "buddy1"
+                    checked = dict(row, _duo_storage_peer=rows[peer_slot].get("observation"))
+                check_plan(plan, checked)
                 stage = "role_check"
-                blocked_ops = restricted_actions_for(slot, for_roster(cfg, rows))
+                blocked_ops = restricted_actions_for(slot, roster)
                 valid_peers = {s for s in buddy_slots(cfg) if s != slot}
                 for t in plan["tasks"]:
                     if t.get("type") in blocked_ops:
@@ -310,7 +316,7 @@ class Router:
             if patch.get("reply"):
                 await client.rpc("send_planning_reply", text=patch["reply"], version=ack["versions"][slot], buddy_id=slot)
             return True
-        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal beefalo_hunt")
+        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal beefalo_hunt library escape guarding")
         obs["world"] = subset(o.get("world", {}), "day phase season remaining_days_in_season seconds_until_next_phase")
         obs["recipes"] = {
             k: subset(r, "product ingredients ready placement reason")
@@ -318,9 +324,18 @@ class Router:
             if r.get("supported")
         }
         obs["pois"] = (o.get("perception") or {}).get("pois", [])
-        if len(rows) == 1 and (o.get("buddy") or {}).get("prefab") == "wendy":
+        if (o.get("buddy") or {}).get("prefab") in ("wendy", "wickerbottom") and (
+                len(rows) == 1 or for_roster(cfg, rows).get("duo_wendy")):
             from team_capabilities.planning.solo_build import camp_facts
-            obs["camp_facts"] = camp_facts(row)
+            peer = next((v.get("observation") for k, v in rows.items() if k != slot), None) if len(rows) == 2 else None
+            obs["camp_facts"] = camp_facts(row, peer=peer)
+            if len(rows) == 2:
+                from team_capabilities.planning.solo_build import serving_facts
+                obs["camp_facts"]["队友另计未交接"] = {
+                    k: serving_facts(v["observation"]) for k, v in rows.items()
+                    if k != slot and (v.get("observation") or {}).get("buddy")}
+            obs["unsupported_recipes"] = {k: recipe.get("reason") for k, recipe in (o.get("recipes") or {}).items()
+                                          if recipe.get("supported") is False and recipe.get("reason")}
         peers = {k: brief(v) for k, v in rows.items() if k != slot}
         primary_peer = next(iter(peers.values()), {})
         put(

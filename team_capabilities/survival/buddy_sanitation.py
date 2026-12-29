@@ -524,9 +524,7 @@ def should_craft_item(obs, prefab, *, nearby_firepit=False):
 
         # A near-empty torch cannot light the trees needed for the first pot.
         # Keep the cap of two and require observed fuel, not a guessed lifetime.
-        if (phase=="day" and world.get("season")=="autumn"
-                and _as_map(obs_map.get("buddy")).get("prefab")=="winona"
-                and "ignite_tree" in (obs_map.get("capabilities") or ())
+        if (phase=="day" and "ignite_tree" in (obs_map.get("capabilities") or ())
                 and instances and instances[0]["durability"] is not None
                 and instances[0]["durability"] < .35 and not _has_usable_lantern(obs)):
             return dict(allow=True,prefab=prefab,owned_count=1,

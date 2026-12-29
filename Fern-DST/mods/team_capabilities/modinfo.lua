@@ -47,10 +47,16 @@ configuration_options =
                  {description="每三分钟",data=180},{description="每五分钟",data=300}},default=180
     },
     {
+        name="duo_review", label="温蒂双人每晚复盘",
+        hover="仅限温蒂托管双人局，前20天入夜15秒后房主自动暂停。",
+        options={{description="关闭",data=false},{description="开启",data=true}},default=false
+    },
+    {
         name="buddy_team", label="自动召唤",
         hover="托管人数含房主。四人选薇克巴顿，单人和双人选温蒂。手动房主只额外召唤伙伴。",
         options={{description="四人·房主小克（薇克巴顿）",data="host_wicker_squad"},
-                 {description="双人·房主肥鱼＋小克（选温蒂）",data="host_duo"},
+                 {description="双人·温蒂＋威尔逊",data="host_duo"},
+                 {description="双人·肥鱼温蒂＋小克薇克巴顿",data="host_duo_wicker"},
                  {description="手动房主·另召唤四名伙伴",data="squad"},
                  {description="单人·房主肥鱼（温蒂）",data="host_wendy"},
                  {description="手动房主·另召唤肥鱼和小克",data="duo"},{description="手动房主·另召唤肥鱼",data="feiyu"}},default="host_wicker_squad"

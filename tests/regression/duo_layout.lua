@@ -51,7 +51,7 @@ for _,entry in ipairs(env.configuration_options) do
     end
 end
 assert(not choices.host_squad and not choices.host_wendy_squad)
-for _,name in ipairs({"host_wendy","host_duo","duo","squad","feiyu",opts.buddy_team}) do
+for _,name in ipairs({"host_wendy","host_duo","host_duo_wicker","duo","squad","feiyu",opts.buddy_team}) do
     assert(choices[name],name)
 end
 local function check_roster(preset,size,owner)
@@ -59,7 +59,7 @@ local function check_roster(preset,size,owner)
     local c={control={revision=0},deleting={},children={},summon_queue={},roster={}}
     function c:fetch_roster(cb) cb(true) end
     local names={"肥鱼","小克","阿吉","小妮"}
-    local prefabs={"wendy",preset=="host_wicker_squad" and "wickerbottom" or "wilson","winona","wathgrithr"}
+    local prefabs={"wendy",(preset=="host_wicker_squad" or preset=="host_duo_wicker") and "wickerbottom" or "wilson","winona","wathgrithr"}
     function c:summon(name,managed)
         local i=#self.roster+1
         assert(i<=size and managed==(i==owner) and name==names[i].." "..prefabs[i])
@@ -76,6 +76,7 @@ local function check_roster(preset,size,owner)
 end
 check_roster(opts.buddy_team,4,2)
 check_roster("host_duo",2,1)
+check_roster("host_duo_wicker",2,1)
 check_roster("host_wendy",1,1)
 check_roster("squad",4,5)
 local warned=false

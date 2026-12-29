@@ -76,7 +76,7 @@ $env:PYTHONPATH = "$PWD;$PWD\Fern-DST\python;$PWD\Fern-DST\python\tests"
 
 ## 营地布局与房主托管
 
-服务器模组的 `scripts/jev_buddy_start.lua` 负责房主绑定和补齐队员。新房间默认 `host_wicker_squad`，由小克接管薇克巴顿房主，另召唤肥鱼（温蒂）、阿吉（薇诺娜）、小妮（薇格弗德）。四人托管只有这一项，过期预设不自动接管。`host_duo` 是温蒂房主和威尔逊小克，`duo` 保留手动房主。托管四人局默认每三分钟轮换附近已加载的伙伴视角，间隔见 [modinfo.lua](../Fern-DST/mods/team_capabilities/modinfo.lua)。
+服务器模组的 `scripts/jev_buddy_start.lua` 负责房主绑定和补齐队员。新房间默认 `host_wicker_squad`，由小克接管薇克巴顿房主，另召唤肥鱼（温蒂）、阿吉（薇诺娜）、小妮（薇格弗德）。四人托管只有这一项，过期预设不自动接管。`host_duo` 是温蒂房主和威尔逊小克，`host_duo_wicker` 配对温蒂和薇克巴顿。这两种预设可独立启用 `duo_review` 进行前 20 夜复盘。`duo` 保留手动房主。托管四人局默认每三分钟轮换附近已加载的伙伴视角，间隔见 [modinfo.lua](../Fern-DST/mods/team_capabilities/modinfo.lua)。
 
 位置判定在 `Fern-DST/mods/team_capabilities/scripts/jev_layout/`。服务器能在落地前检查地皮、火源、实体和原生放置条件，所以控制器只决定建什么、目标区域及资源预算。
 

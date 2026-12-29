@@ -232,9 +232,9 @@ def for_roster(cfg: dict, members: dict) -> dict:
         actor = obs.get("buddy") or {}
         host = members["buddy1"]["observation"]["buddy"]
         if (not peer.get("is_self") and not obs.get("is_self") and not obs.get("host_manager")
-                and actor.get("prefab") == "wilson" and actor.get("guid")
+                and actor.get("prefab") in ("wilson","wickerbottom") and actor.get("guid")
                 and actor["guid"] != host["guid"] and (obs.get("owner") or {}).get("guid") == host["guid"]):
-            return {**cfg, "buddies": {"buddy1":_wendy_capabilities(cfg), "buddy2":cfg["buddies"]["buddy2"]},
+            return {**cfg, "buddies": {"buddy1":_wendy_capabilities(cfg), "buddy2":{**cfg["buddies"]["buddy2"], "character":actor["prefab"]}},
                     "shared_codex_planner": False, "team_strategy": False, "duo_wendy": True}
     if (set(members or {}) != {"buddy1"} or "buddy1" not in cfg.get("buddies", {})
             or not is_wendy_host(members["buddy1"] or {}, "buddy1")):
