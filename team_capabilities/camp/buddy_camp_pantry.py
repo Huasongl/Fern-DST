@@ -9,7 +9,7 @@ from team_capabilities.survival.buddy_ration20 import _idle, _roasting_step
 from team_capabilities.survival.buddy_sanity_health import _is_food_stale_or_spoiled
 from team_capabilities.camp.buddy_stockpile import supplies_chest
 
-PLANTS = ("vegstinger", "dragonpie", "trailmix", "berries_juicy_cooked", "berries_juicy", "berries_cooked",
+PLANTS = ("vegstinger", "salsa", "mashedpotatoes", "dragonpie", "trailmix", "berries_juicy_cooked", "berries_juicy", "berries_cooked",
           "berries", "carrot_cooked", "carrot", "potato", "potato_cooked", "tomato", "tomato_cooked",
           "corn", "corn_cooked", "pumpkin", "pumpkin_cooked")
 # Ingredients are storage-only. Never add monster meat to a ready-to-eat diet.

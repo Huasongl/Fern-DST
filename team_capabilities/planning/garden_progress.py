@@ -3,11 +3,13 @@ from collections import Counter
 
 from team_capabilities.food.buddy_fields import SEEDS, field_plan, stock
 
-BREEDS = ("tomato", "asparagus", "potato")
+STINGER_CROPS = ("tomato", "asparagus")
+BREEDS = (*STINGER_CROPS, "potato", "garlic", "onion")
 TOOLS = ("farm_plow_item", "farm_hoe", "wateringcan", "birdtrap", "birdcage", "papyrus")
 BIRD = {
     "farm_birdloot": "捡回种子或鸟粪", "farm_birdstore": "将活鸟放入笼中",
     "farm_birdcheck": "查捕鸟器并核实活鸟", "farm_birdset": "安放捕鸟器",
+    "farm_birdgarlic": "用大蒜换种", "farm_birdonion": "用洋葱换种",
     "farm_birdbait": "留足播种用种后放饵", "farm_birdtomato": "用番茄换种",
     "farm_birdasparagus": "用芦笋换种", "farm_birdpotato": "用土豆换种",
 }
@@ -71,16 +73,19 @@ def garden_review(obs, peer=None):
     cared = any(verified.get(k) for k in ("farm_tend", "farm_water", "farm_feed"))
     # A dispatched action, a random sprout and a fed bird prove none of the later steps.
     home = (farmer.get("places") or {}).get("home") or {}
+    inspected = bool(visible and field and (standing or harvest) and cared and not care)
+    checked_away = bool(not visible and field and cared and home.get("anchor_id")
+                         and day >= 6 and verified.get("care_day") == day)
     checks = [
         (2, "确认营地", bool(home.get("anchor_id"))),
         (2, "备四粒种", sum(seeds.values()) + sum(sown.values()) >= 4 or first),
         (3, "耕地落成", field > 0),
         (4, "播下四株", first),
-        (6, "照料与水肥复查", bool(visible and field and (standing or harvest) and cared and not care)),
+        (6, "照料与水肥复查", inspected or checked_away),
         (8, "首收进包", bool(harvest)),
         (8, "捕鸟入笼", cage == "occupied"),
-        (10, "番茄或芦笋定向留种", any(crops[k] or raised.get(k + "_seeds") for k in BREEDS[:2])),
-        (10, "番茄或芦笋复种", any(raised.get(k + "_seeds") for k in BREEDS[:2])),
+        (10, "番茄或芦笋定向留种", any(crops[k] or raised.get(k + "_seeds") for k in STINGER_CROPS)),
+        (10, "番茄或芦笋复种", any(raised.get(k + "_seeds") for k in STINGER_CROPS)),
     ]
     missing = [f"D{due} {name}" for due, name, done in checks if not done and day >= due]
     result = {
@@ -96,6 +101,8 @@ def garden_review(obs, peer=None):
     }
     if visible:
         result.update(在田=standing, 成熟待收=sheet.get("ripe", 0), 照料缺口=care)
+    if checked_away:
+        result["当天田检"] = "今日已在田边核实水肥与照料，离营后未复查。"
     if not legal:
         result["复查"] = "核对自家建筑和 set_home，重载后重认建筑；未收到 farm_plot 时不可猜地块。"
     elif not near:

@@ -10,7 +10,7 @@ CAMP_ACTIONS = {"open_container", "store_item", "take_item", "start_meal", "harv
 SAFE_MEALS = {
     "meatballs", "ratatouille", "perogies", "baconeggs", "bonestew",
     "honeyham", "honeynuggets", "taffy", "trailmix", "dragonpie",
-    "frogglebunwich", "talleggs", "vegstinger",
+    "frogglebunwich", "talleggs", "vegstinger", "salsa", "mashedpotatoes",
 }
 
 

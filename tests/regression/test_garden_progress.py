@@ -73,6 +73,16 @@ class GardenProgress(unittest.TestCase):
         self.field["options"] = []
         self.assertNotIn("田间建议", self.review(3))
 
+    def test_same_day_care_while_away_never_overrules_fresh_problems(self):
+        self.field.update(fields=1, plants=1, near_home=False,
+                          verified=dict(sown={"seeds": 5}, farm_tend=11, care_day=6))
+        self.assertEqual(self.review(6)["到期未核实"], [])
+        self.assertIn("当天田检", self.review(6))
+        self.assertIn("D6 照料与水肥复查", self.review(7)["到期未核实"])
+        self.field.update(near_home=True, dry=1)
+        self.assertIn("D6 照料与水肥复查", self.review(6)["到期未核实"])
+        self.assertNotIn("当天田检", self.review(6))
+
     def test_missing_home_or_empty_lua_table(self):
         self.a.update(capabilities=[], farm=[], places=[])
         self.assertEqual(self.review()["地块"], "待核实")

@@ -24,9 +24,11 @@ def meal_rank(product, items, diner, need=None, missing=0):
     hunger, _ = _gap(diner, "hunger")
     health, hurt = _gap(diner, "health")
     sanity, stressed = _gap(diner, "sanity")
-    # Only use a cold drink for a real need with the ingredients already on hand.
-    if product == "vegstinger" and (missing or not (stressed or need == "sanity")):
-        return None
+    # Don't send players out for speculative ingredients or spend rare seed stock casually.
+    if product in ("vegstinger", "salsa", "mashedpotatoes"):
+        restorative = product == "mashedpotatoes" and (hurt or need == "health")
+        if missing or not (restorative or stressed or need == "sanity"):
+            return None
     if guard and not diner.get("hunger_max"):
         hunger = 75
     effective = (min(hunger, recipe["hunger"])

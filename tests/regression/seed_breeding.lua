@@ -89,16 +89,18 @@ own("tomato_seeds",1)
 assert(B.progress(E,a,pickup)=="completed")
 bag.tomato_seeds=nil
 bag.tomato=nil
-own("asparagus",1)
-local view={options={},near_home=true,plants=0}
-objects={cage}
-B.scan(G,E,a,a,view,yes)
-assert(view.options[1].action=="farm_birdasparagus")
-local give={op=view.options[1].action,args=view.options[1]}
-assert(B.start(G,E,push,a,give))
-assert(B.progress(E,a,give)=="failed")
-bag.asparagus=nil
-assert(B.progress(E,a,give)=="completed")
+for _,crop in ipairs({"asparagus","garlic","onion"}) do
+    own(crop,1)
+    local view={options={},near_home=true,plants=0}
+    objects={cage}
+    B.scan(G,E,a,a,view,yes)
+    assert(view.options[1].action=="farm_bird"..crop)
+    local give={op=view.options[1].action,args=view.options[1]}
+    assert(B.start(G,E,push,a,give))
+    assert(B.progress(E,a,give)=="failed")
+    bag[crop]=nil
+    assert(B.progress(E,a,give)=="completed")
+end
 local store={op="farm_birdstore",subject=cage,args={}}
 assert(B.progress(E,a,store)=="completed")
 bird=nil
@@ -179,6 +181,13 @@ own("tomato",1)
 assert(farm.progress(a,picked)=="completed")
 assert(farm.progress(a,picked)=="completed")
 assert(farm.scan(a).verified.harvest.tomato==1)
+G.TheWorld.state.cycles=5
+a._jev_garden_record.farm_tend=1
+assert(not farm.scan(a).verified.care_day)
+nutrients={99,99,99}
+assert(farm.scan(a).verified.care_day==6)
+nutrients={0,0,0}
+assert(not farm.scan(a).verified.care_day)
 local w=G.TheWorld
 w.ListenForEvent=noop
 w.RemoveEventCallback=noop

@@ -15,7 +15,7 @@ RAW = ('log','rocks','goldnugget','twigs','cutgrass','flint','silk','charcoal','
 MEALS = dict(meatballs=62.5,talleggs=150,frogglebunwich=37.5,bonestew=150,perogies=37.5,cookedmeat=25,
              froglegs_cooked=12.5,cookedsmallmeat=12.5,fishmeat_small_cooked=12.5,
              meat=25,smallmeat=12.5,froglegs=12.5,pondfish=12.5,fishmeat_small=12.5)
-PLANTS = dict(vegstinger=25,berries=9.375,berries_cooked=12.5,carrot=12.5,carrot_cooked=12.5)
+PLANTS = dict(vegstinger=25,salsa=25,mashedpotatoes=37.5,berries=9.375,berries_cooked=12.5,carrot=12.5,carrot_cooked=12.5)
 TYPES = dict(rock2='goldnugget',rock1='rocks',rock_flintless='rocks',evergreen='log',
              deciduoustree='log',grass='cutgrass',sapling='twigs',spiderden='spiderden',
              pond='pond',frog='frog',tallbird='tallbird',tallbirdnest='tallbirdnest',spider='spider')

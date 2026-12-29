@@ -368,7 +368,7 @@ function M.new(G,E,push)
                     if crops[q.product] then add(r.harvest,q.product) end
                 elseif q.op=="farm_birdstore" or q.op=="farm_birdcheck" or q.op=="farm_birdset"
                     or q.op=="farm_birdbait" or q.op=="farm_birdtomato" or q.op=="farm_birdasparagus"
-                    or q.op=="farm_birdpotato" then
+                    or q.op=="farm_birdpotato" or q.op=="farm_birdgarlic" or q.op=="farm_birdonion" then
                     add(r,q.op)
                 elseif q.op=="farm_birdloot" and q.args.material:match("_seeds$") then
                     add(r.seed_loot,q.args.material)
@@ -621,6 +621,23 @@ function M.new(G,E,push)
         end
         report.verified=record(a)
         report.ripe=#picks
+        -- A same-day field inspection survives a trip away, never a change of home.
+        local r=report.verified
+        local cycles=G.TheWorld.state.cycles
+        if r and number(cycles) and (near or #opts>0) then
+            r.care_day=nil
+            if fields==1 and total>0 and dry==0 and tending==0 and tile and tile.wet
+                and tile.weeds_or_rot==0 and tile.nutrients and #tile.nutrients==3
+                and not (report.need_shovel or report.need_hammer or report.hazardous_weed
+                    or report.empty_can or report.water_trip or report.site_blocked)
+                and (r.farm_tend or r.farm_water or r.farm_feed) then
+                local enough=true
+                for i=1,3 do
+                    if tile.nutrients[i]<tile.demand[i] then enough=false end
+                end
+                if enough then r.care_day=cycles+1 end
+            end
+        end
         Breed.scan(G,E,a,home,report,safe)
         return report
     end

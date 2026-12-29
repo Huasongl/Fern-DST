@@ -32,7 +32,7 @@ CAMP_WORK_SAFE_MEALS: frozenset[str] = frozenset(
         "honeynuggets",
         "taffy",
         "trailmix",
-        "dragonpie", "talleggs", "frogglebunwich", "vegstinger",
+        "dragonpie", "talleggs", "frogglebunwich", "vegstinger", "salsa", "mashedpotatoes",
     }
 )
 
@@ -277,6 +277,14 @@ RECIPES: dict[str, dict[str, Any]] = {
     "talleggs": {
         "hunger": 150.0, "health": 60.0, "sanity": 5.0, "temp_delta": 0.0,
         "priority": 10, "safe": True, "food_type": "meat", "label_zh": "苏格兰高鸟蛋",
+    },
+    "mashedpotatoes": {
+        "hunger": 37.5, "health": 20.0, "sanity": 33.0, "temp_delta": 0.0,
+        "priority": 20, "safe": True, "food_type": "veggie", "label_zh": "土豆泥",
+    },
+    "salsa": {
+        "hunger": 25.0, "health": 3.0, "sanity": 33.0, "temp_delta": 0.0,
+        "priority": 20, "safe": True, "food_type": "veggie", "label_zh": "莎莎酱",
     },
     "vegstinger": {
         "hunger": 25.0, "health": 3.0, "sanity": 33.0, "temp_delta": 0.0,
@@ -626,6 +634,8 @@ def _compute_tags_and_counts(items: tuple[str, ...]) -> tuple[dict[str, float], 
         "twigs": twigs_n,
         "froglegs": sum(i in ("froglegs", "froglegs_cooked") for i in items),
         "tallbirdegg": items.count("tallbirdegg"),
+        **{crop: items.count(crop) + items.count(crop + "_cooked")
+           for crop in ("potato", "garlic", "onion", "tomato")},
         "stinger_veg": sum(i in ("tomato", "tomato_cooked", "asparagus", "asparagus_cooked") for i in items),
     }
     return tags, counts
@@ -645,6 +655,10 @@ def _matching_dishes(tags: dict[str, float], counts: dict[str, int]) -> list[str
 
     matches: list[str] = []
 
+    if counts["potato"] >= 2 and counts["garlic"] and not (meat or inedible):
+        matches.append("mashedpotatoes")
+    if counts["tomato"] and counts["onion"] and not (meat or inedible or egg):
+        matches.append("salsa")
     if counts["stinger_veg"] and veggie > 2 and ice and not (meat or inedible or egg):
         matches.append("vegstinger")
     if counts["tallbirdegg"] and veggie >= 1:

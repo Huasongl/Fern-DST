@@ -127,6 +127,20 @@ class MealValue(unittest.TestCase):
             self.assertIsNone(meal_plan(a.f.row, (), {missing: 1}))
         self.assertIsNone(self.kitchen(carrot=2, ice=1, tomato=1).plan())
 
+    def test_garden_sanity_without_ice(self):
+        for product, ingredients in [
+                ("mashedpotatoes", dict(garlic=1, potato=2, pumpkin=1)),
+                ("salsa", dict(tomato=1, onion=1, berries=2))]:
+            a = self.kitchen(sanity=90, **ingredients)
+            self.assertEqual(a.plan()["product"], product)
+            self.assertEqual(a.action()[0], "cook_load")
+            self.assertIsNone(self.kitchen(**ingredients).plan())
+            a.bag.pop(next(iter(ingredients)))
+            self.assertIsNone(a.plan())
+        self.assertEqual(predict_crockpot_dish(["tomato", "onion", "ice", "carrot"])["product"], "salsa")
+        self.assertNotEqual(predict_crockpot_dish(["tomato", "onion", "bird_egg", "carrot"])["product"], "salsa")
+        self.assertNotEqual(predict_crockpot_dish(["potato", "potato", "garlic", "meat"])["product"], "mashedpotatoes")
+
     def test_pond_and_farm_substitutions(self):
         for crop in ("asparagus", "tomato"):
             for cap in ("blue_cap", "green_cap"):

@@ -21,7 +21,7 @@ local FUEL_PREFABS={log=true,charcoal=true,pinecone=true,twiggy_nut=true,twigs=t
 local SAFE_MEALS={
     meatballs=true,ratatouille=true,perogies=true,baconeggs=true,bonestew=true,
     honeyham=true,honeynuggets=true,taffy=true,trailmix=true,dragonpie=true,
-    frogglebunwich=true,talleggs=true,vegstinger=true,
+    frogglebunwich=true,talleggs=true,vegstinger=true,salsa=true,mashedpotatoes=true,
 }
 local IGNITE_TREES={evergreen=true,evergreen_sparse=true,deciduoustree=true,twiggytree=true}
 local RAW_CAPS={red_cap=true,green_cap=true,blue_cap=true}
@@ -49,6 +49,17 @@ local MEAL_CATALOG={
     {product="frogglebunwich",ingredients={"carrot","froglegs","twigs","twigs"},cook_seconds=40},
     {product="talleggs",ingredients={"carrot","tallbirdegg","twigs","twigs"},cook_seconds=40},
     {product="talleggs",ingredients={"berries","berries","carrot","tallbirdegg"},cook_seconds=40},
+    {product="mashedpotatoes",ingredients={"berries","garlic","potato","potato"},cook_seconds=20},
+    {product="mashedpotatoes",ingredients={"carrot","garlic","potato","potato"},cook_seconds=20},
+    {product="mashedpotatoes",ingredients={"garlic","potato","potato","potato"},cook_seconds=20},
+    {product="mashedpotatoes",ingredients={"garlic","potato","potato","pumpkin"},cook_seconds=20},
+    {product="mashedpotatoes",ingredients={"garlic","ice","potato","potato"},cook_seconds=20},
+    {product="salsa",ingredients={"berries","berries","onion","tomato"},cook_seconds=10},
+    {product="salsa",ingredients={"carrot","carrot","onion","tomato"},cook_seconds=10},
+    {product="salsa",ingredients={"berries","carrot","onion","tomato"},cook_seconds=10},
+    {product="salsa",ingredients={"onion","tomato","tomato","tomato"},cook_seconds=10},
+    {product="salsa",ingredients={"onion","potato","potato","tomato"},cook_seconds=10},
+    {product="salsa",ingredients={"ice","ice","onion","tomato"},cook_seconds=10},
     {product="vegstinger",ingredients={"carrot","carrot","ice","tomato"},cook_seconds=10},
     {product="vegstinger",ingredients={"asparagus","carrot","carrot","ice"},cook_seconds=10},
     {product="vegstinger",ingredients={"asparagus","asparagus","asparagus","ice"},cook_seconds=10},
