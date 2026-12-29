@@ -59,6 +59,25 @@ class WendyOutlook(unittest.TestCase):
                 self.assertEqual((blue["open_phase"],green["open_phase"]), ("night", "dusk"))
                 self.assertNotIn("harvestable", green)
 
+    def test_close_drop_after_hound_with_neutral_bystanders(self):
+        from team_capabilities.survival.buddy_escape_guard import blocked_products
+        drop = dict(product="monstermeat", prefab="monstermeat", kind="pickup",
+                    can_take=True, x=186.24, z=327.48, guid=122290)
+        pig = dict(prefab="pigman", hostile=False, targeting_owner=False, targeting_buddy=False)
+        obs = dict(buddy=dict(position=dict(x=185.48, z=328.98)), nearby=[drop], enemies=[pig])
+        zone = dict(source="live_threat", persistent=True, area=[6, 10],
+                    enemy_prefabs=["hound"], expires_in_s=232)
+        self.assertFalse(blocked_products(obs, [zone]))
+        for enemies in (None, [dict(pig, targeting_buddy=True)], [dict(pig, hostile=True)],
+                        [dict(pig, prefab="spiderden")], [dict(pig, prefab="hound")], [{}]):
+            self.assertTrue(blocked_products(dict(obs, enemies=enemies), [zone]))
+        for changed in (dict(escape=True), dict(guarding=True), dict(_team_claimed_guids=[122290]),
+                        dict(nearby=[dict(drop, x=190)]), dict(nearby=[dict(drop, kind="pick")]),
+                        dict(nearby=[dict(drop, owner_guid=10)])):
+            self.assertTrue(blocked_products(dict(obs, **changed), [zone]))
+        self.assertTrue(blocked_products(obs, [zone, dict(zone, enemy_prefabs=["bishop"])]))
+        self.assertTrue(blocked_products(obs, [dict(zone, source="thrash")]))
+
     def test_visible_frog_loot_after_encounter(self):
         from team_capabilities.survival.buddy_escape_guard import blocked_products
         drop = dict(product="froglegs", kind="pickup", can_take=True, x=3, z=3)

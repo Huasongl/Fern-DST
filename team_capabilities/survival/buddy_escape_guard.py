@@ -24,6 +24,25 @@ def _crosses(start, end, center):
     return True
 
 
+def _cleared_drop(obs, item, zone, distance):
+    """Allow only a directly observed, unclaimed drop within a short step."""
+    threats = zone.get("enemy_prefabs")
+    enemies = obs.get("enemies")
+    if (zone.get("source") != "live_threat" or not isinstance(threats, list)
+            or not threats or not all(p in ("hound", "spider", "spiderden") for p in threats)
+            or not isinstance(enemies, list) or obs.get("escape") or obs.get("guarding")
+            or distance > 3 or item.get("kind") != "pickup" or item.get("can_take") is not True
+            or type(item.get("guid")) is not int or item["guid"] <= 0
+            or not item.get("product") or item.get("prefab") != item["product"]
+            or item["guid"] in (obs.get("_team_claimed_guids") or ())
+            or any(item.get(k) for k in ("owner", "owner_guid", "container_guid", "private", "reserved"))):
+        return False
+    return all(isinstance(e, dict) and e.get("hostile") is False
+               and e.get("targeting_buddy") is False and e.get("targeting_owner") is False
+               and e.get("prefab") in ("crow", "robin", "robin_winter", "butterfly", "pigman", "rabbit")
+               for e in enemies)
+
+
 def unsafe_pick(obs, item, zones) -> bool:
     """Veto a crossing, but never forbid a step directly away from danger."""
     if not zones or not isinstance(item, dict):
@@ -47,6 +66,8 @@ def unsafe_pick(obs, item, zones) -> bool:
                 and zone.get("enemy_prefabs") == ["frog"] and obs.get("enemies") == []
                 and item.get("kind") == "pickup" and item.get("can_take") is True
                 and origin == tuple(area) == target and math.dist(a, b) <= 8):
+            continue
+        if origin == tuple(area) == target and _cleared_drop(obs, item, zone, math.dist(a, b)):
             continue
         cell = tuple(area)
         center = area_center(cell)
