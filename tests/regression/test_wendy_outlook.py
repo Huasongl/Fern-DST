@@ -78,6 +78,30 @@ class WendyOutlook(unittest.TestCase):
         self.assertTrue(blocked_products(obs, [zone, dict(zone, enemy_prefabs=["bishop"])]))
         self.assertTrue(blocked_products(obs, [dict(zone, source="thrash")]))
 
+    def test_nearby_food_after_frogs_with_neutral_bystanders(self):
+        from team_capabilities.survival.buddy_escape_guard import blocked_products
+        berry = dict(product="berries", prefab="berrybush", kind="pick", guid=102914,
+                     can_take=True, x=125.25, z=389.81)
+        carrot = dict(berry, product="carrot", prefab="carrot_planted", x=130.43, guid=108552)
+        crow = dict(prefab="crow", hostile=False, targeting_owner=False, targeting_buddy=False)
+        cat = dict(crow, prefab="catcoon")
+        obs = dict(buddy=dict(position=dict(x=124.74, z=382.57)),
+                   nearby=[berry], enemies=[crow, cat])
+        zone = dict(source="live_threat", persistent=False, area=[4, 12],
+                    enemy_prefabs=["frog"], expires_in_s=58)
+        self.assertFalse(blocked_products(obs, [zone]))
+        self.assertFalse(blocked_products(dict(obs, buddy=dict(position=dict(x=128.4,z=390.42)),
+                                               nearby=[berry,carrot]), [zone]))
+        for changes in (dict(guarding=True), dict(escape=True), dict(enemies=[dict(cat,hostile=True)]),
+                        dict(enemies=[dict(cat,targeting_owner=True)]),dict(enemies=[dict(crow,prefab="frog")]),
+                        dict(_team_claimed_guids=[berry["guid"]]), dict(enemies=None)):
+            self.assertEqual(blocked_products(dict(obs, **changes), [zone]), {"berries"})
+        for change in (dict(can_take=False),dict(reserved=True),dict(z=398),dict(prefab="unknown"),
+                       dict(owner_guid=3),dict(kind="work")):
+            self.assertTrue(blocked_products(dict(obs,nearby=[dict(berry, **change)]), [zone]))
+        for changes in (dict(source="thrash"),dict(persistent=True),dict(enemy_prefabs=["frog","bishop"])):
+            self.assertTrue(blocked_products(obs, [dict(zone, **changes)]))
+
     def test_visible_frog_loot_after_encounter(self):
         from team_capabilities.survival.buddy_escape_guard import blocked_products
         drop = dict(product="froglegs", kind="pickup", can_take=True, x=3, z=3)

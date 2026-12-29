@@ -24,23 +24,47 @@ def _crosses(start, end, center):
     return True
 
 
-def _cleared_drop(obs, item, zone, distance):
-    """Allow only a directly observed, unclaimed drop within a short step."""
-    threats = zone.get("enemy_prefabs")
+_POND_FOOD = {"berrybush": "berries", "berrybush2": "berries",
+              "berrybush_juicy": "berries_juicy", "carrot_planted": "carrot"}
+_NEUTRAL = ("crow", "robin", "robin_winter", "butterfly", "pigman", "rabbit")
+
+
+def _quiet_view(obs, *, pond=False):
     enemies = obs.get("enemies")
-    if (zone.get("source") != "live_threat" or not isinstance(threats, list)
-            or not threats or not all(p in ("hound", "spider", "spiderden") for p in threats)
-            or not isinstance(enemies, list) or obs.get("escape") or obs.get("guarding")
-            or distance > 3 or item.get("kind") != "pickup" or item.get("can_take") is not True
-            or type(item.get("guid")) is not int or item["guid"] <= 0
-            or not item.get("product") or item.get("prefab") != item["product"]
-            or item["guid"] in (obs.get("_team_claimed_guids") or ())
-            or any(item.get(k) for k in ("owner", "owner_guid", "container_guid", "private", "reserved"))):
+    if not isinstance(enemies, list) or obs.get("escape") or obs.get("guarding"):
         return False
     return all(isinstance(e, dict) and e.get("hostile") is False
                and e.get("targeting_buddy") is False and e.get("targeting_owner") is False
-               and e.get("prefab") in ("crow", "robin", "robin_winter", "butterfly", "pigman", "rabbit")
+               and (e.get("prefab") in _NEUTRAL or (pond and e.get("prefab") == "catcoon"))
                for e in enemies)
+
+
+def _free_source(obs, item):
+    return (item.get("can_take") is True
+            and item.get("guid") not in (obs.get("_team_claimed_guids") or ())
+            and not any(item.get(k) for k in ("owner", "owner_guid", "container_guid", "private", "reserved")))
+
+
+def _cleared_pond(obs, item, zone, distance):
+    if (zone.get("source") != "live_threat" or zone.get("persistent") is not False
+            or zone.get("enemy_prefabs") != ["frog"] or distance > 8
+            or not _quiet_view(obs, pond=True) or not _free_source(obs, item)):
+        return False
+    if item.get("kind") == "pickup":
+        return True
+    return (item.get("kind") == "pick" and type(item.get("guid")) is int and item["guid"] > 0
+            and bool(item.get("product")) and _POND_FOOD.get(item.get("prefab")) == item["product"])
+
+
+def _cleared_drop(obs, item, zone, distance):
+    """Allow only a directly observed, unclaimed drop within a short step."""
+    threats = zone.get("enemy_prefabs")
+    return (zone.get("source") == "live_threat" and isinstance(threats, list) and bool(threats)
+            and all(p in ("hound", "spider", "spiderden") for p in threats)
+            and distance <= 3 and item.get("kind") == "pickup"
+            and type(item.get("guid")) is int and item["guid"] > 0
+            and bool(item.get("product")) and item.get("prefab") == item["product"]
+            and _free_source(obs, item) and _quiet_view(obs))
 
 
 def unsafe_pick(obs, item, zones) -> bool:
@@ -60,15 +84,12 @@ def unsafe_pick(obs, item, zones) -> bool:
         if not (_number(ttl) and ttl > 0 and isinstance(area, list)
                 and len(area) == 2 and all(type(i) is int for i in area)):
             continue
-        # A cleared frog encounter can otherwise deny nearby loot for the
-        # entire cell cooldown. Keep the veto on approach and for unseen loot.
-        if (zone.get("source") == "live_threat" and zone.get("persistent") is False
-                and zone.get("enemy_prefabs") == ["frog"] and obs.get("enemies") == []
-                and item.get("kind") == "pickup" and item.get("can_take") is True
-                and origin == tuple(area) == target and math.dist(a, b) <= 8):
-            continue
-        if origin == tuple(area) == target and _cleared_drop(obs, item, zone, math.dist(a, b)):
-            continue
+        # Recheck only close, visible sources in this same cell after combat.
+        # Cooldowns still apply on approach, or for any overlapping dangerous zone.
+        if origin == tuple(area) == target:
+            distance = math.dist(a, b)
+            if _cleared_pond(obs, item, zone, distance) or _cleared_drop(obs, item, zone, distance):
+                continue
         cell = tuple(area)
         center = area_center(cell)
         if origin == cell:
