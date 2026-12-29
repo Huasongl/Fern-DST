@@ -250,6 +250,10 @@ def camp_facts(row, *, peer=None):
     if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
         facts["备冬复查"] = winter_facts(obs)
         facts["随身分餐"] = serving_facts(obs)
+        notes = ((row.get("current_task_board") or {}).get("world_map") or {}).get("field_notes") or ()
+        caps = [p for p in notes if p.get("prefab") in {"blue_mushroom", "green_mushroom"}]
+        if caps:
+            facts["菇点回访（上次目击，采前复查）"] = caps
         budget, free = _budget(obs, tasks, stock)
         if budget:
             facts["建设试算"] = budget

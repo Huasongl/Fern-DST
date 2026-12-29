@@ -18,7 +18,8 @@ MAX_CELLS = 16384
 MAX_SOURCES = 1024
 MAX_POIS = 128
 CLOCKWORK_SIGHTINGS = {"knight", "bishop", "rook"}
-FIELD_SITES = {"pigking", "pighouse", "spiderden", "pighead", "resurrectionstone"}
+FIELD_SITES = {"pigking", "pighouse", "spiderden", "pighead", "resurrectionstone",
+               "tallbirdnest", "blue_mushroom", "green_mushroom", "statueglommer"}
 FIELD_CLUES = FIELD_SITES | {"beefalo"}
 SAVE_INTERVAL_SECONDS = 15.0
 
@@ -287,6 +288,10 @@ class WorldGraph:
         prev = self.pois.get(key)
         if prefab in FIELD_CLUES and number(row.get("seen_day")):
             entry["seen_day"] = row["seen_day"]
+        if prefab in {"blue_mushroom", "green_mushroom"}:
+            entry["open_phase"] = "night" if prefab == "blue_mushroom" else "dusk"
+            if row.get("depleted") is True:
+                entry["depleted"] = True
         if prefab == "pond":
             seen, count, due = (row.get(k) for k in ("fish_seen", "fish_left", "fish_due"))
             if number(seen) and number(count) and number(due) and 0 <= count and seen <= due:
@@ -438,7 +443,7 @@ class WorldGraph:
             })
         poi_rows.sort(key=lambda r: (r.get("hops") if r.get("hops") is not None else 999, r["prefab"]))
         sites = [p for p in reversed(self.pois.values()) if p["prefab"] in FIELD_CLUES]
-        notes = [{k:p[k] for k in ("prefab","x","z","seen_day") if k in p}
+        notes = [{k:p[k] for k in ("prefab","x","z","seen_day","open_phase","depleted") if k in p}
                  for kind in sorted(FIELD_CLUES) for p in [s for s in sites if s["prefab"] == kind][:3]]
         notes.extend(dict(p) for p in list(reversed(self.sightings.values()))[:5])
         return {

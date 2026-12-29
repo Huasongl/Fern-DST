@@ -28,15 +28,26 @@ class WickerbottomOutlookTests(unittest.TestCase):
         guide = solo_guide(Path(".agents/skills/play-dst"), "wickerbottom")
         self.assertLessEqual(len(guide), 6000)
         for phrase in (
+            "我不能睡觉",
             "薇克巴顿",
             "二本",
+            "照明防耗尽红线",
+            "新鲜配菜",
+            "vegstinger",
+            "trailmix",
+            "frogglebunwich",
             "立即可食鲜粮",
             "harvest_meal",
             "wateringcan",
             "farm_weed",
             "book_horticulture",
+            "bookstation",
             "green_cap_cooked",
             "blue_cap_cooked",
+            "blue_mushroom",
+            "open_phase",
+            "depleted",
+            "harvestable",
             "statueglommer",
             "glommerflower",
             "glommerfuel",
@@ -50,15 +61,16 @@ class WickerbottomOutlookTests(unittest.TestCase):
         ):
             self.assertIn(phrase, guide)
 
-    def test_sanity_check_separates_science2_prototypes_and_glommer_full_moon(self):
+    def test_sanity_check_separates_science2_prototypes_bookstation_and_glommer_full_moon(self):
         obs = dict(
             world=dict(season="autumn", phase="night", moonphase="full", isfullmoon=True),
             buddy=dict(prefab="wickerbottom", sanity=72.4, sanity_max=250, inventory=dict(glommerfuel=1)),
             library=dict(
-                books=[dict(prefab="book_horticulture", uses=4)],
+                books=[dict(prefab="book_horticulture", uses=1)],
                 garden=dict(candidates=5, fields=2, berries=3),
                 fresh_caps=dict(green_cap=2),
             ),
+            places=dict(buildings=[dict(id="building:99", prefab="bookstation", status="observed")]),
             foods=[
                 dict(prefab="meatballs", count=1, freshness="fresh", hunger_delta=62.5, sanity_delta=5, health_delta=3),
                 dict(prefab="berries", count=2, freshness="stale", hunger_delta=3.1, sanity_delta=0, health_delta=0),
@@ -80,6 +92,8 @@ class WickerbottomOutlookTests(unittest.TestCase):
         self.assertEqual(res["状态"], "告急")
         self.assertTrue(res["需优先恢复"])
         self.assertEqual(res["二本原型回理智候选"], ["birdcage", "footballhat"])
+        self.assertTrue(res["书架已建"])
+        self.assertEqual(res["低耐久需书架修补"], ["book_horticulture"])
         self.assertEqual(res["新鲜待烤蘑菇"], {"green_cap": 2})
         self.assertEqual(res["新鲜正向理智食物"][0]["prefab"], "meatballs")
         self.assertTrue(res["格罗姆"]["满月"])
@@ -95,11 +109,17 @@ class WickerbottomOutlookTests(unittest.TestCase):
         self.assertEqual(sanity_check(obs)["状态"], "正常")
         self.assertTrue(sanity_check(obs)["随身园艺书"][0]["above_floor"])
 
-    def test_food_and_sharing_flags_rations_fire_eat_ready_pot_and_peer(self):
+    def test_food_and_sharing_tracks_side_dishes_low_hunger_trap_and_dish_cues(self):
         obs = dict(
-            buddy=dict(prefab="wickerbottom", health=95, hunger=42, inventory=dict(froglegs=4, berries=1)),
+            buddy=dict(
+                prefab="wickerbottom",
+                health=65,
+                hunger=18,
+                inventory=dict(froglegs=2, berries=3, carrot=1, acorn=1, twigs=2, ice=2),
+            ),
             foods=[
-                dict(prefab="berries", count=1, freshness="fresh", hunger_delta=9.4, health_delta=0, sanity_delta=0),
+                dict(prefab="berries", count=3, freshness="fresh", hunger_delta=9.4, health_delta=0, sanity_delta=0),
+                dict(prefab="carrot", count=1, freshness="fresh", hunger_delta=12.5, health_delta=1, sanity_delta=0),
                 dict(prefab="froglegs", count=2, freshness="stale", hunger_delta=4.0, health_delta=0, sanity_delta=-10),
             ],
             refueling=dict(targets=[dict(building_id="building:10", prefab="firepit", lit=True, fuel_percent=0.8, distance=2.1)]),
@@ -107,11 +127,28 @@ class WickerbottomOutlookTests(unittest.TestCase):
         )
         peer = dict(buddy=dict(prefab="wendy", health=150, hunger=125, inventory=dict(froglegs=9, meatballs=1)))
         res = food_and_sharing(obs, peer=peer)
-        self.assertTrue(res["缺随身应急粮"])
-        self.assertEqual(res["应急鲜粮份数"], 1)
+        self.assertFalse(res["缺随身应急粮"])
+        self.assertEqual(res["应急鲜粮份数"], 4)
+        # Side dishes: 3 berries + 1 carrot + 1 acorn + 2 ice = 7 >= 6 (enough for 2 pot meals!)
+        self.assertEqual(res["配菜总数"], 7)
+        self.assertFalse(res["缺双人配菜"])
+        # Hunger 18 < 25 triggers low-hunger berry-loop warning
+        self.assertTrue(res["低饱食防大额生采"])
+        self.assertTrue(res["挑食变质警告"])
+        self.assertTrue(any("trailmix" in c for c in res["可做锅菜线索"]))
+        self.assertTrue(any("frogglebunwich" in c for c in res["可做锅菜线索"]))
         self.assertTrue(res["火边可直接独立eat"])
         self.assertEqual(res["待取熟锅（单下harvest_meal）"][0]["product"], "meatballs")
         self.assertEqual(res["队友分食参考"]["队友随身肉与熟菜"]["froglegs"], 9)
+
+        # Low side-dish inventory (< 6) triggers shortage warning
+        obs_low = dict(
+            buddy=dict(prefab="wickerbottom", health=100, hunger=80, inventory=dict(berries=2)),
+            foods=[dict(prefab="berries", count=2, freshness="fresh", hunger_delta=9.4, health_delta=0, sanity_delta=0)],
+        )
+        res_low = food_and_sharing(obs_low)
+        self.assertTrue(res_low["缺双人配菜"])
+        self.assertFalse(res_low["低饱食防大额生采"])
 
     def test_warmth_and_winter_checks_stone_durability_pickaxe_and_baskets(self):
         obs = dict(
@@ -128,6 +165,7 @@ class WickerbottomOutlookTests(unittest.TestCase):
                 heatrock=recipe(rocks=10, pickaxe=1, flint=3),
                 wateringcan=recipe(boards=2, rope=1),
                 icebox=recipe(goldnugget=2, gears=1, cutstone=1),
+                bookstation=recipe(boards=4, papyrus=2, livinglog=2),
                 cutstone=recipe(rocks=3),
             ),
         )
@@ -144,31 +182,57 @@ class WickerbottomOutlookTests(unittest.TestCase):
         self.assertEqual(baskets["浇水壶"]["还缺"], {})
         self.assertEqual(baskets["针线包"], {"配方未确认": ["sewing_kit"]})
         self.assertEqual(baskets["冰箱"]["还缺"], {"goldnugget": 2, "gears": 1})
+        self.assertEqual(baskets["书架"]["还缺"]["livinglog"], 2)
 
-    def test_return_safety_detects_non_essential_gather_blocking_return_or_eat(self):
+    def test_return_safety_detects_non_essential_and_eat_blocking_return_and_lighting_guards(self):
         obs = dict(
             world=dict(season="autumn", phase="dusk", remaining_seconds_in_phase=55),
-            buddy=dict(prefab="wickerbottom", health=58, hunger=38, position=dict(x=210, z=210)),
+            buddy=dict(
+                prefab="wickerbottom",
+                health=58,
+                hunger=38,
+                position=dict(x=210, z=210),
+                inventory=dict(twigs=6, cutgrass=1),
+            ),
             places=dict(home=dict(x=128, z=205)),
-            equipment=[dict(prefab="torch", guid=5, usable=True, fuel_percent=0.18)],
+            equipment=[dict(prefab="torch", guid=5, usable=True, fuel_percent=0.41)],
             enemies=[dict(prefab="spiderqueen", guid=900, distance=14, targeting_buddy=False, x=200, z=200)],
         )
         board = dict(
             tasks=[
                 dict(id="pick_berries", status="running", target=dict(type="inventory", prefab="berries", count=3)),
+                dict(id="eat_raw", status="blocked", target=dict(type="eat", prefab="smallmeat", count=1)),
                 dict(id="done_logs", status="done", target=dict(type="inventory", prefab="log", count=4)),
                 dict(id="go_home", status="pending", depends_on=["pick_berries", "done_logs"], target=dict(type="move_to", x=128, z=205)),
+                dict(id="visit_pot", status="pending", depends_on=["eat_raw"], target=dict(type="visit_building", building_id="building:100930")),
                 dict(id="eat_meat", status="pending", depends_on=["pick_berries"], target=dict(type="eat", prefab="froglegs", count=2)),
             ]
         )
         res = return_safety(obs, board)
         self.assertGreater(res["距营地"], 80)
-        for pressure in ("夜近且距营地远", "照明余量不足", "低饱食需尽快进食", "低生命需避战回营"):
+        self.assertFalse(res["可合备用火把(2枝2草)"])
+        self.assertTrue(res["照明防耗尽预警"])
+        # 6 twigs + 41% torch -> building cookpot (6 twigs) would drop twigs to 0!
+        self.assertTrue(res["建锅留枝预警"])
+        for pressure in (
+            "夜近且距营地远",
+            "火把低于70%且缺备用2枝2草",
+            "建锅将耗光备用火把树枝(需先凑8枝或先合火把)",
+            "低饱食需尽快进食",
+            "低生命需避战回营",
+        ):
             self.assertIn(pressure, res["返营压力"])
         blocked = res["非必要采集阻塞返营或进食"]
-        self.assertEqual(len(blocked), 2)
-        self.assertEqual({b["受阻任务"] for b in blocked}, {"go_home", "eat_meat"})
-        self.assertEqual({b["非必要前置"] for b in blocked}, {"pick_berries"})
+        self.assertEqual(len(blocked), 3)
+        self.assertEqual({b["受阻任务"] for b in blocked}, {"go_home", "visit_pot", "eat_meat"})
+        self.assertIn("eat:smallmeat", {b["前置采集物"] for b in blocked})
+
+        # With >=8 twigs and >=2 grass (or torch >= 70%), lighting & cookpot warnings clear
+        obs_safe = dict(obs, buddy=dict(obs["buddy"], inventory=dict(twigs=8, cutgrass=3)))
+        res_safe = return_safety(obs_safe, {})
+        self.assertTrue(res_safe["可合备用火把(2枝2草)"])
+        self.assertFalse(res_safe["照明防耗尽预警"])
+        self.assertFalse(res_safe["建锅留枝预警"])
 
     def test_farm_status_and_full_outlook_are_pure_and_non_mutating(self):
         obs = dict(
@@ -202,6 +266,51 @@ class WickerbottomOutlookTests(unittest.TestCase):
         self.assertEqual(snap["理智维护"]["格罗姆"]["雕像线索"]["x"], 280)
         self.assertEqual(snap["保暖与过冬"]["各方案按随身单独试算"]["浇水壶"], {"已有": True})
         self.assertEqual(farm_status(obs)["cage"], "occupied")
+
+    def test_blue_mushroom_revisit_raw_vs_cooked_and_vegstinger_cues(self):
+        obs = dict(
+            world=dict(season="autumn", phase="night", moonphase="new", isfullmoon=False),
+            buddy=dict(
+                prefab="wickerbottom",
+                health=95,
+                hunger=65,
+                sanity=88,
+                sanity_max=250,
+                inventory=dict(asparagus=1, ice=1, carrot=1, blue_cap=1),
+            ),
+            library=dict(books=[], fresh_caps=dict(blue_cap=1)),
+            pois=[dict(guid=701, prefab="blue_mushroom", x=10, z=20, distance=5.2, harvestable=True)],
+            foods=[
+                dict(prefab="asparagus", count=1, freshness="fresh", hunger_delta=12.5, health_delta=3, sanity_delta=0),
+                dict(prefab="carrot", count=1, freshness="fresh", hunger_delta=12.5, health_delta=1, sanity_delta=0),
+                dict(prefab="blue_cap", count=1, freshness="fresh", hunger_delta=12.5, health_delta=20, sanity_delta=-15),
+            ],
+        )
+        board = dict(
+            world_map=dict(
+                field_notes=[
+                    dict(prefab="blue_mushroom", x=10, z=20, seen_day=4, open_phase="night"),
+                    dict(prefab="blue_mushroom", x=30, z=40, seen_day=3, open_phase="night", depleted=True),
+                    dict(prefab="green_mushroom", x=-15, z=12, seen_day=5, open_phase="dusk"),
+                ]
+            )
+        )
+        san = sanity_check(obs, board)
+        self.assertIn("blue_cap_cooked", san["蓝蘑菇生熟提示"])
+        self.assertEqual(san["现场菇点"][0]["harvestable"], True)
+        revisits = san["菇点回访（上次目击，采前复查）"]
+        self.assertEqual(len(revisits), 3)
+        self.assertTrue(revisits[0]["本相位开放"])
+        self.assertFalse(revisits[1]["本相位开放"])  # depleted=True
+        self.assertFalse(revisits[2]["本相位开放"])  # dusk != night
+
+        food = food_and_sharing(obs)
+        # asparagus(1.0) + carrot(1.0) + blue_cap(0.5) = 2.5 > 2.0 + ice(1) -> vegstinger!
+        self.assertTrue(any("vegstinger" in c for c in food["可做锅菜线索"]))
+
+        # Without ice, vegstinger must NOT be suggested
+        obs_no_ice = dict(obs, buddy=dict(obs["buddy"], inventory=dict(asparagus=1, carrot=1, blue_cap=1)))
+        self.assertFalse(any("vegstinger" in c for c in food_and_sharing(obs_no_ice)["可做锅菜线索"]))
 
 
 if __name__ == "__main__":

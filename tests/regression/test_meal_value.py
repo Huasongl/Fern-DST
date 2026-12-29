@@ -116,6 +116,18 @@ class MealValue(unittest.TestCase):
             self.assertIsNone(meal_plan(a.f.row, (), {missing: 1}))
         self.assertIsNone(self.kitchen(carrot=2, ice=1, tomato=1).plan())
 
+    def test_pond_and_farm_substitutions(self):
+        for crop in ("asparagus", "tomato"):
+            for cap in ("blue_cap", "green_cap"):
+                a = self.kitchen(sanity=90, carrot=1, ice=1, **{crop:1, cap:1})
+                self.assertEqual(a.plan()["product"], "vegstinger")
+                self.assertEqual(a.action()[0], "cook_load")
+                single = self.kitchen(health=55, tallbirdegg=1, twigs=1, **{cap:2})
+                self.assertEqual(menu(single.o, [])["可做"]["product"], "talleggs")
+                egg = self.kitchen(health=65, tallbirdegg=1, **{cap:2})
+                self.assertEqual(egg.plan()["product"], "talleggs")
+                self.assertEqual(egg.action()[0], "cook_load")
+
     def test_guard_cannot_take_a_vegetable_drink(self):
         a = self.kitchen(sanity=100, carrot=2, ice=1, tomato=1)
         a.plan()

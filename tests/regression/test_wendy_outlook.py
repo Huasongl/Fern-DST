@@ -40,6 +40,25 @@ class WendyOutlook(unittest.TestCase):
             self.assertEqual({p["prefab"] for p in graph.summary(None)["field_notes"]},
                              {p["prefab"] for p in pois})
 
+    def test_cap_revisit_is_not_a_live_pick(self):
+        with tempfile.TemporaryDirectory() as folder:
+            graph = WorldGraph(persist_root=folder)
+            obs = dict(world=dict(world_id="w", day=2), buddy=dict(prefab="wendy", inventory={}),
+                       perception=dict(cell_size=4, cells=[], pois=[
+                           dict(prefab="blue_mushroom", x=4, z=3, depleted=True),
+                           dict(prefab="green_mushroom", x=3, z=1, harvestable=True),
+                           dict(prefab="tallbirdnest", x=7, z=3)]))
+            graph.observe(obs)
+            board = dict(world_map=graph.summary(None))
+            self.assertIn("tallbirdnest", {p["prefab"] for p in board["world_map"]["field_notes"]})
+            for who in ("wendy", "wickerbottom"):
+                obs["buddy"]["prefab"] = who
+                facts = camp_facts(dict(observation=obs, current_task_board=board))
+                blue, green = facts["菇点回访（上次目击，采前复查）"]
+                self.assertTrue(blue["depleted"])
+                self.assertEqual((blue["open_phase"],green["open_phase"]), ("night", "dusk"))
+                self.assertNotIn("harvestable", green)
+
     def test_visible_frog_loot_after_encounter(self):
         from team_capabilities.survival.buddy_escape_guard import blocked_products
         drop = dict(product="froglegs", kind="pickup", can_take=True, x=3, z=3)

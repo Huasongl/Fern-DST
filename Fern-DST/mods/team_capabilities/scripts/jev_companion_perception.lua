@@ -12,6 +12,7 @@ local POI_PREFABS={
     beefalo="herd",pond="resource",pond_mos="resource",pond_cave="resource",
     walrus_camp="camp",beehive="nest",wasphive="nest",spiderden="nest",
     catcoonden="nest",tallbirdnest="nest",statueglommer="landmark",
+    blue_mushroom="resource",green_mushroom="resource",
     pighead="resource",resurrectionstone="landmark",moonbase="landmark",oasis_lake="landmark",
 }
 local function key(gx,gz) return tostring(gx)..":"..tostring(gz) end
@@ -292,7 +293,15 @@ function M.new(G,E)
                         seen_poi[dedup]=true
                         pois[#pois+1]={guid=e.GUID,prefab=e.prefab,kind=kind,
                             x=math.floor(ex*100+.5)/100,z=math.floor(ez*100+.5)/100}
-                        if e.prefab=="spiderden" then
+                        if e.prefab=="blue_mushroom" or e.prefab=="green_mushroom" then
+                            local row=pois[#pois]
+                            row.open_phase=e.prefab=="blue_mushroom" and "night" or "dusk"
+                            local p=e.components and e.components.pickable
+                            if p and p.CanBePicked then
+                                row.harvestable=not not (p.caninteractwith and p:CanBePicked())
+                                if p.canbepicked==false then row.depleted=true end
+                            end
+                        elseif e.prefab=="spiderden" then
                             local c=e.components or {}
                             local row=pois[#pois]
                             row.stage=(e.data and e.data.stage) or (c.growable and c.growable.stage)

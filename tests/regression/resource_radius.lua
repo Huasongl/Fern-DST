@@ -35,6 +35,19 @@ end
 
 -- Clustered wild heads may be selected individually in daylight, far from home.
 local E=require("jev_companion_world").new(G,nil,nil,nil,nil,{scan_radius=20})
+local P=require("jev_companion_perception").new(G,E)
+local blue=entity(16,"blue_mushroom",7,{pickable={canbepicked=true,caninteractwith=false,CanBePicked=yes}})
+local function cap()
+    local row=P.observe(actor,{blue}).pois[1]
+    assert(row and row.open_phase=="night")
+    return row
+end
+assert(not cap().harvestable and not cap().depleted)
+blue.components.pickable.caninteractwith=true
+assert(cap().harvestable)
+blue.components.pickable.canbepicked=false
+blue.components.pickable.CanBePicked=no
+assert(cap().depleted and not cap().harvestable)
 -- At distance 2.25 the old server reported success for a 2-unit goal.
 assert(E.arrived(actor,2.25,0,{}))
 assert(not E.arrived(actor,2.25,0,{arrival_radius=2}))
