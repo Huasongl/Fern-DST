@@ -26,6 +26,7 @@ qwen-local.dat
 qwen-devices.json
 autostart/wake.key
 autostart/installed.json
+autostart/agent-files.json
 autostart/merge-status.json
 autostart/game.txt
 cli.txt

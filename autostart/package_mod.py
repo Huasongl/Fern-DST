@@ -23,12 +23,12 @@ def skills(root):
         yield SKILL / name, (root / ".agents" / SKILL / name).read_bytes()
 
 
-def contents(root=ROOT):
+def game_files(root=ROOT):
     # Keep gameplay data, configuration templates and code. Never copy the working tree.
     mod = root / MOD
     for p in sorted(mod.rglob("*")):
         rel = p.relative_to(mod)
-        if p.name in LOCAL or not p.is_file():
+        if p.name in LOCAL or p.name == 'jev_local_review_settings.lua' or not p.is_file():
             continue
         if (rel.parts[0] == "scripts" and p.suffix == ".lua" or
                 rel.parts[0] == "anim" and p.suffix == ".zip" or
@@ -36,6 +36,10 @@ def contents(root=ROOT):
                                    "modicon.tex", "modicon.xml", "preview.jpg", "README.md"}):
             yield rel, p.read_bytes()
     yield from skills(root)
+
+
+def contents(root=ROOT):
+    yield from game_files(root)
     yield Path("Install.cmd"), INSTALL
     host = Path("host")
     for name in ("install.py", "buddy_wake.py", "README.md", "Uninstall.cmd"):

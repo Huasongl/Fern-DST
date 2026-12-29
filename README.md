@@ -6,6 +6,14 @@
 
 [安装与更新](DEPLOY.md) · [更新日志](CHANGELOG.md) · [架构与开发导航](docs/architecture.md) · [协作规范](AGENTS.md) · [直播弹幕预览](docs/broadcast.md)
 
+## 把仓库链接发给 Agent 安装
+
+把 [https://github.com/Huasongl/Fern-DST](https://github.com/Huasongl/Fern-DST) 发给能操作房主电脑的 Agent。已说好要安装时，只发链接即可。新对话可以加一句「帮我安装并检查能不能用」。能读网页但不能运行本机命令的 Agent 无法代装。
+
+**给 Agent**　用户要求安装时，按 [Windows 自动安装步骤](DEPLOY.md#agent-install) 操作。克隆到 `%LOCALAPPDATA%\Fern-DST-Team`，在仓库根目录运行 `py -3.12 -X utf8 -B -m autostart.agent_install`。这个入口会找 Steam、装依赖、复制 MOD 和 `play-dst` 攻略、配对、注册本机登录启动助手并自检。它不需要在终端选择模型。已有配置保持不变。
+
+首次需要 Windows、Git、64 位 Python 3.12、Steam 版《饥荒联机版》和已登录的规划 CLI。请先退出游戏。安装成功后在 **创建游戏 → 模组 → 服务器模组** 启用 **Fern-DST: Team Capabilities**。进世界才开始规划并消耗模型额度。游戏内的技能树加点默认手动，按需在本次角色会话输入 `/buddy skill auto on` 开启。
+
 ## 先选玩法
 
 在服务器模组 **Fern-DST: Team Capabilities** 的设置里，把「进世界后」设为「召唤并自主生存」，再按下表选择「自动召唤」。

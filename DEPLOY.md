@@ -10,6 +10,47 @@
    - Codex：安装 Codex 桌面版或 `npm i -g @openai/codex`，并**先登录一次**
    - API：准备好 API Key（DeepSeek / 千问 / 其他兼容接口）
 
+<a id="agent-install"></a>
+## Agent 自动安装
+
+这里的 Agent 要能在房主的 Windows 电脑上运行命令。先确认当前对话的意图是安装。只要求查阅、评估或介绍仓库时，不做系统变更。部署会在当前 Windows 用户下创建虚拟环境、安装项目依赖、写入游戏 MOD 目录、注册登录启动助手并配对本机控制器。不会修改存档、自动开服或代替用户登录。
+
+1. 检查 Git、`py -3.12`（64 位）、Steam 游戏和模型登录。缺软件时按本机权限补齐或说明缺项。需要登录时由用户在本机完成，不把令牌、密钥、配对文件或账号输出贴到对话。游戏或专用服务器在运行时，等正常保存退出。
+2. 在 PowerShell 运行下面的代码。首次克隆，已有同源目录则复用。不要在未知仓库、整合包目录或来源不符的目录执行。旧版缺入口时先阅读[更新](#更新)，仅对干净的同源 `master` 做快进更新，保留本地修改。
+3. 确认退出码为 0，最后一行 JSON 为 `status=installed`。报告模型检查结果和两个安装路径。再按[进游戏](#进游戏)选择玩法。只有进世界后读到了该角色的新动作回执，才能说已经接管。
+
+```powershell
+$repo = Join-Path $env:LOCALAPPDATA 'Fern-DST-Team'
+$url = 'https://github.com/Huasongl/Fern-DST.git'
+if (-not (Test-Path -LiteralPath $repo)) {
+    git clone --branch master -- $url $repo
+    if ($LASTEXITCODE) { throw '克隆失败，未执行安装' }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $repo '.git'))) { throw '目录已有其他内容' }
+$origin = git -C $repo remote get-url origin
+if ($LASTEXITCODE -or ($origin -notin @($url, 'https://github.com/Huasongl/Fern-DST', 'git@github.com:Huasongl/Fern-DST.git'))) {
+    throw '请核对现有仓库来源'
+}
+Set-Location -LiteralPath $repo
+if (-not (Test-Path -LiteralPath '.\autostart\agent_install.py')) { throw '当前版本缺少安装入口，请先检查更新' }
+py -3.12 -X utf8 -B -m autostart.agent_install
+if ($LASTEXITCODE) { throw '安装未完成，请查看上面的失败原因' }
+```
+
+### 参数和验证
+
+| 追加到安装命令的参数 | 用途 |
+| --- | --- |
+| `--check` | 只做安装前检查。成功返回 `preflight`，尚未安装。 |
+| `--verify` | 核对文件、配对、角色攻略、控制器自检和助手健康状态。不会重启服务。 |
+| `--game "D:\SteamLibrary\steamapps\common\Don't Starve Together"` | 自动定位失败时指定含有 `mods` 的游戏根目录。 |
+| `--backend codex`、`--backend agy` 或 `--backend claude` | 首次指定已经装好的 CLI。省略时先找 Codex，再找 AGY、Claude。Codex 会检查登录状态，其他 CLI 只检查程序是否存在。已有团队配置不会被替换。 |
+| `--user-skill` | 同时复制攻略到 `%USERPROFILE%\.agents\skills\play-dst`。仅在用户需要跨项目使用且目标 Agent 支持该目录时加上。验证时带上同一参数。同名内容有差异时会保留原文件并中止。 |
+
+默认攻略在项目的 `.agents/skills/play-dst` 和游戏的 `mods/team_capabilities/skills/play-dst`。游戏控制器直接读取配对目录的攻略。Agent 想从别的工作目录查看，也可直接读返回的 `skill` 路径下的 `SKILL.md`。安装所用的 Agent 和进游戏后负责规划的模型可以不同。当前聊天窗口不会自动接管角色。
+
+自动入口适用于源码首次安装和重复部署。更新源码后重新运行同一命令，会核对上次安装的文件摘要。遇到独立修改、不同配对或已有整合包时停止，不删除文件。已有 API 配置会保留，新配 API 请使用下面的交互入口。自动安装失败会返回非零退出码及 `blocked`，处理原因后可重试。卸载助手见 [Windows 助手说明](autostart/README.md)。
+
 ## 安装
 
 **退出游戏。** 安装脚本要求仓库位于 `%LOCALAPPDATA%\Fern-DST-Team`。已有该目录的工作区时跳过第一行。

@@ -2,6 +2,10 @@
 
 本文件面向所有在本仓库协作开发的 AI Agent（Codex、Antigravity、Claude Code 等）与人工开发者。
 
+## 收到仓库链接时
+
+用户希望在这台电脑安装或验证游戏伙伴时，先读 [Agent 自动安装](DEPLOY.md#agent-install)，按其中的 PowerShell 流程部署并检查退出码和最后一行 JSON。默认只安装项目和 MOD 内的攻略。不要替用户重置世界、改全局技能、消耗技能点或开启直播。若只是浏览或开发，继续按下文工作。
+
 ## 1. Git Commit 规范（与上游 `wjc1207/Fern-DST` 一致）
 
 所有提交必须严格遵循 **Conventional Commits**，与上游历史保持一致：
