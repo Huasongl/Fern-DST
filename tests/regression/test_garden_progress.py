@@ -62,6 +62,17 @@ class GardenProgress(unittest.TestCase):
         rec["replanted"] = {"asparagus_seeds": 1}
         self.assertEqual(self.review()["到期未核实"], [])
 
+    def test_field_edge_keeps_real_plot_without_inventing_a_cage(self):
+        self.a["buddy"]["inventory"]["seeds"] = 4
+        self.field.update(near_home=False, fields=1, options=[
+            dict(action="farm_sow", seed="seeds", id="sow_119111_seeds")])
+        plan = self.review(3)
+        self.assertEqual(plan["田间建议"]["下一步"]["plot_id"], "sow_119111_seeds")
+        self.assertIn("田边", plan["复查"])
+        self.assertEqual(plan["鸟笼"], "待近营复查")
+        self.field["options"] = []
+        self.assertNotIn("田间建议", self.review(3))
+
     def test_missing_home_or_empty_lua_table(self):
         self.a.update(capabilities=[], farm=[], places=[])
         self.assertEqual(self.review()["地块"], "待核实")

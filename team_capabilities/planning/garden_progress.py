@@ -31,7 +31,11 @@ def garden_review(obs, peer=None):
     sheet = farmer.get("farm") or {}
     world = farmer.get("world") or {}
     day = world.get("day") or 0
-    visible = sheet.get("near_home") is True and "fields" in sheet
+    # A valid field option may be just outside the smaller cage scan radius.
+    near = sheet.get("near_home") is True
+    visible = "fields" in sheet and (near or any(
+        v.get("id") and v.get("action", "").startswith("farm_")
+        for v in sheet.get("options") or ()))
     legal = "farm_plot" in (farmer.get("capabilities") or ())
     inv = Counter(actor.get("inventory") or {})
     carried, bank, chest = stock(farmer, sheet)
@@ -94,8 +98,9 @@ def garden_review(obs, peer=None):
         result.update(在田=standing, 成熟待收=sheet.get("ripe", 0), 照料缺口=care)
     if not legal:
         result["复查"] = "核对自家建筑和 set_home，重载后重认建筑；未收到 farm_plot 时不可猜地块。"
-    elif not visible:
-        result["复查"] = "返营近看田块与鸟笼，野外未见不算失败。"
+    elif not near:
+        result["复查"] = ("田边可按当前选项操作，鸟笼另待近营复查。" if visible else
+                        "返营近看田块与鸟笼，野外未见不算失败。")
     if not home.get("anchor_id"):
         result["营地"] = "尚未核实营地锚点"
     else:
