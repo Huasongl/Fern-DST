@@ -66,6 +66,17 @@ class MealValue(unittest.TestCase):
                 if veg.endswith("_cap"):
                     check("meatballs", 15, meat, veg, "carrot", "berries")
 
+    def test_spider_meat_and_mixed_mushroom_filler(self):
+        for cap in ("red_cap", "green_cap", "blue_cap"):
+            for fillers in ((cap, cap, "carrot"), (cap, cap, "berries"), (cap, "carrot", "carrot")):
+                with self.subTest(fillers=fillers):
+                    bag = dict(monstermeat=1, carrot=fillers.count("carrot"), berries=fillers.count("berries"))
+                    bag[cap] = fillers.count(cap)
+                    a = self.kitchen(**bag)
+                    meal = menu(a.o, [])["可做"]
+                    self.assertEqual(meal["product"], "meatballs")
+                    self.assertCountEqual(meal["ingredients"], ["monstermeat", *fillers])
+
     def test_winter_dinner_without_filler(self):
         from team_capabilities.planning.solo_build import camp_facts
         for fourth in ("froglegs","monstermeat"):
