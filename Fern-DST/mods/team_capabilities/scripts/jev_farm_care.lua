@@ -59,7 +59,7 @@ function M.new(G,E,push,safe,can,radius)
             end
         end
     end
-    -- A dry crop seen by this farmer authorizes one outbound refill. Keep
+    -- Track intentional trips separately from opportunistic shore refills. Keep
     -- entity references locally, never take crop or pond coordinates from a plan.
     local trips=setmetatable({},{__mode="k"})
     local function trip_state(a,home,report,dry_plant)
@@ -90,7 +90,7 @@ function M.new(G,E,push,safe,can,radius)
     end
     local function permit_remote(a,e)
         local w=G.TheWorld.state
-        return e.prefab=="pond" and w.isday and not w.isnight and w.season~="winter"
+        return e.prefab=="pond" and (w.isday or w.isdusk) and not w.isnight and w.season~="winter"
             and not w.israining and #E.threats(a,a._jev_companion_slot)==0
     end
     function C.scan(a,home,plants,report,entities,dry_plant)
@@ -98,7 +98,11 @@ function M.new(G,E,push,safe,can,radius)
         local shovel=tool(a,A.DIG)
         local hammer=tool(a,A.HAMMER)
         trip_state(a,home,report,dry_plant)
-        local empty=(report.dry>0 and not can(a) and can(a,true)) or report.water_trip=="empty"
+        -- An empty can beside a pond is useful even after rain or a trip timeout.
+        -- Offer only a live local action, never start or extend a journey here.
+        local empty=not can(a) and can(a,true)
+        local refill=empty and (report.dry>0 or report.water_trip=="empty")
+        local passing=empty and report.has_field and not report.near_home
         local x,z=E.position(a)
         local closest={}
         local function offer(name,e)
@@ -113,7 +117,7 @@ function M.new(G,E,push,safe,can,radius)
                 else report.hazardous_weed=true end
             end
         end
-        if empty then report.empty_can=true end
+        if refill then report.empty_can=true end
         for _,e in ipairs(entities or G.TheSim:FindEntities(x,0,z,radius,nil,{"INLIMBO","FX","DECOR"})) do
             if (e._jev_harvest_owner or e.prefab=="farm_soil_debris" or (empty and ponds[e.prefab])) and safe(e) and E.distance(a,e)<=radius then
                 local px,pz=E.position(e)
@@ -123,7 +127,10 @@ function M.new(G,E,push,safe,can,radius)
                     if shovel then offer("weed",e) else report.need_shovel=true end
                 elseif empty and fresh(e) then
                     if (local_site and report.dry>0) or
-                        (report.water_trip=="empty" and permit_remote(a,e)) then offer("fill",e) end
+                        ((passing or report.water_trip=="empty") and permit_remote(a,e)) then
+                        report.empty_can=true
+                        offer("fill",e)
+                    end
                 elseif local_site and marked(a,e) then
                     if e._jev_harvest_kind=="giant" and workable(e,A.HAMMER) then
                         if hammer then offer("split",e) else report.need_hammer=true end

@@ -624,7 +624,9 @@ function M.new(G,E,push)
         -- A same-day field inspection survives a trip away, never a change of home.
         local r=report.verified
         local cycles=G.TheWorld.state.cycles
-        if r and number(cycles) and (near or #opts>0) then
+        -- A remote refill offer says nothing about the state of the crops.
+        local refill_only=#opts==1 and opts[1].action=="farm_fill"
+        if r and number(cycles) and (near or (#opts>0 and not refill_only)) then
             r.care_day=nil
             if fields==1 and total>0 and dry==0 and tending==0 and tile and tile.wet
                 and tile.weeds_or_rot==0 and tile.nutrients and #tile.nutrients==3
