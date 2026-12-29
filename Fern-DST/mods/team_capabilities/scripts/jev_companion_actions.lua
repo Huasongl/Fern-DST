@@ -462,7 +462,16 @@ function M.new(G,E)
         local w=e.components.workable
         if not w or not w:CanBeWorked() or w:GetWorkLeft()<=0 then return end
         local kind,products
-        if TREES[e.prefab] and w:GetWorkAction()==G.ACTIONS.CHOP then kind,products="CHOP",burnt and {"charcoal"} or TREES[e.prefab]
+        if TREES[e.prefab] and w:GetWorkAction()==G.ACTIONS.CHOP then
+            kind,products="CHOP",burnt and {"charcoal"} or TREES[e.prefab]
+            if not burnt and e.prefab=="deciduoustree" then
+                -- Birch loot changes with growth and leaf loss. Never promise chance drops.
+                local drops=e.components.lootdropper and e.components.lootdropper.loot
+                products={"log"}
+                for _,item in ipairs(drops or {}) do
+                    if item=="acorn" then products=TREES[e.prefab];break end
+                end
+            end
         elseif not burnt and ROCKS[e.prefab] and w:GetWorkAction()==G.ACTIONS.MINE then kind,products="MINE",ROCKS[e.prefab]
         elseif not burnt and G.ACTIONS.HAMMER and w:GetWorkAction()==G.ACTIONS.HAMMER and field_house(a,e) then
             kind,products="HAMMER",{"pigskin"}

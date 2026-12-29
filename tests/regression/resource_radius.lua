@@ -33,6 +33,29 @@ for _,limit in ipairs({10,15,20,25}) do
     end
 end
 
+-- Re-evaluate the same birch when its guaranteed loot changes, including winter.
+do
+    G.ACTIONS.CHOP={}
+    local E=require("jev_companion_world").new(G,nil,nil,nil,nil,{scan_radius=20})
+    local A=require("jev_companion_actions").new(G,E)
+    local c={growable={stage=2},workable={CanBeWorked=yes,GetWorkLeft=function() return 6 end,
+        GetWorkAction=function() return G.ACTIONS.CHOP end}}
+    local tree=entity(86,"deciduoustree",5,c)
+    local function yields(want)
+        assert(table.concat(A.work_target(actor,tree.GUID).products,",")==want)
+    end
+    yields("log")
+    c.lootdropper={loot={"log","log"}}
+    yields("log")
+    c.growable.stage=3
+    c.lootdropper.loot={"log","log","log","acorn"}
+    yields("log,acorn")
+    c.lootdropper.loot={"log","log","log"}
+    yields("log")
+    tree.HasTag=function(_,tag) return tag=="burnt" end
+    yields("charcoal")
+end
+
 -- Clustered wild heads may be selected individually in daylight, far from home.
 local E=require("jev_companion_world").new(G,nil,nil,nil,nil,{scan_radius=20})
 local P=require("jev_companion_perception").new(G,E)
