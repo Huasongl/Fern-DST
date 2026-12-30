@@ -496,6 +496,15 @@ function M.new(G,E)
         return {guid=e.GUID,prefab=e.prefab,work=kind,products=products,remaining=w:GetWorkLeft(),stage=stage,distance=E.distance(a,e),x=x,z=z,
             wild_ready=kind=="DIG" and Nursery.wild(e) or nil}
     end
+    local WATHGRITHR_RECIPES={
+        "tent","spear_wathgrithr","wathgrithrhat","birdcage",
+        "wathgrithr_improvedhat","wathgrithr_shield","spear_wathgrithr_lightning","saddle_wathgrithr",
+        "battlesong_container","battlesong_durability","battlesong_healthgain","battlesong_sanitygain",
+        "battlesong_sanityaura","battlesong_instant_taunt","battlesong_instant_panic",
+    }
+    local WATHGRITHR_PINNED={trap=true}
+    for _,v in ipairs(DEFAULT_RECIPES) do WATHGRITHR_PINNED[v]=true end
+    for _,v in ipairs(WATHGRITHR_RECIPES) do WATHGRITHR_PINNED[v]=true end
     local function watch(a,id)
         local ids=a._jev_companion_recipes
         if not ids then
@@ -506,14 +515,18 @@ function M.new(G,E)
             end
             ids[#ids+1]="trap"
             if a.prefab=="wathgrithr" then
-                ids[#ids+1]="tent"
-                ids[#ids+1]="spear_wathgrithr"
-                ids[#ids+1]="wathgrithrhat"
+                for _,v in ipairs(WATHGRITHR_RECIPES) do ids[#ids+1]=v end
             end
         end
         for i,v in ipairs(ids) do if v==id then table.remove(ids,i);break end end
         ids[#ids+1]=id
-        if #ids>48 then table.remove(ids,1) end
+        if a.prefab=="wathgrithr" then
+            if #ids>64 then
+                for i,v in ipairs(ids) do
+                    if not WATHGRITHR_PINNED[v] then table.remove(ids,i);break end
+                end
+            end
+        elseif #ids>48 then table.remove(ids,1) end
     end
     local function prototype(builder,recipe,trees)
         return builder:CanLearn(recipe.name) and G.CanPrototypeRecipe(recipe.level,trees or builder.accessible_tech_trees)

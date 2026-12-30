@@ -40,7 +40,28 @@ NEXTGEN_PRIMITIVES = frozenset({
     "kite_to_landmark",
     "sleep_in_tent",
 })
+WATHGRITHR_INSTANT_SONGS = frozenset({
+    "battlesong_instant_taunt",
+    "battlesong_instant_panic",
+    "battlesong_instant_revive",
+})
+WATHGRITHR_BATTLESONGS = frozenset({
+    "battlesong_durability",
+    "battlesong_healthgain",
+    "battlesong_sanitygain",
+    "battlesong_sanityaura",
+    "battlesong_fireresistance",
+    "battlesong_lunaraligned",
+    "battlesong_shadowaligned",
+    *WATHGRITHR_INSTANT_SONGS,
+})
+WATHGRITHR_SONG_SKILL_REQ = {
+    "battlesong_lunaraligned": "wathgrithr_allegiance_lunar",
+    "battlesong_shadowaligned": "wathgrithr_allegiance_shadow",
+    "battlesong_instant_revive": "wathgrithr_songs_revivewarrior",
+}
 SAFE_USE_ITEMS = frozenset({
+    *WATHGRITHR_BATTLESONGS,
     "panflute",
     "book_sleep",
     "book_horticulture",
@@ -381,6 +402,13 @@ def validate_nextgen_args(op, raw):
     raise ValueError("Unsupported next-gen primitive: " + str(op))
 
 
+def validate_nextgen_runtime_safety(op, args, snapshot):
+    """Raise for direct validators while the planner and bridge consume reason tuples."""
+    error = check_nextgen_safety(op, args, snapshot)
+    if error is not None:
+        raise ValueError(f"{error[0]}: {error[1]}")
+
+
 def check_nextgen_safety(op, args, snapshot):
     """Evaluate snapshot-dependent safety invariants. Returns (reason, detail) or None if safe."""
     snap = snapshot if isinstance(snapshot, dict) else {}
@@ -418,6 +446,60 @@ def check_nextgen_safety(op, args, snapshot):
     if op == "use_inventory_item":
         prefab = args["prefab"]
         buddy_prefab = buddy.get("prefab")
+        if prefab not in SAFE_USE_ITEMS:
+            return ("not_in_use_whitelist", f"'{prefab}' is not in SAFE_USE_ITEMS")
+        if prefab in WATHGRITHR_BATTLESONGS:
+            if buddy_prefab != "wathgrithr":
+                return ("wathgrithr_only", f"Only wathgrithr can sing '{prefab}'")
+            inventory = buddy.get("inventory")
+            count = inventory.get(prefab) if isinstance(inventory, dict) else None
+            if isinstance(count, dict):
+                count = count.get("count", 1)
+            if isinstance(inventory, (list, tuple)):
+                for row in inventory:
+                    if row == prefab:
+                        count = 1
+                        break
+                    if isinstance(row, dict) and (row.get("prefab") or row.get("item") or row.get("name")) == prefab:
+                        count = row.get("count", 1)
+                        if _is_finite_num(count) and count >= 1:
+                            break
+            if not _is_finite_num(count) or count < 1:
+                return ("item_not_in_inventory", f"'{prefab}' must be carried by wathgrithr")
+
+            skills = snap.get("character_skills")
+            active = skills.get("active") if isinstance(skills, dict) else None
+            req = WATHGRITHR_SONG_SKILL_REQ.get(prefab)
+            if req and isinstance(active, (list, tuple)) and req not in active:
+                return ("skill_required", f"'{prefab}' requires '{req}'")
+            if not isinstance(active, (list, tuple)):
+                active = ()
+
+            stage = snap.get("wathgrithr_stage")
+            if isinstance(stage, dict):
+                if prefab not in WATHGRITHR_INSTANT_SONGS:
+                    songs = stage.get("active_songs")
+                    slots = stage.get("available_slots")
+                    if isinstance(songs, (list, tuple)):
+                        if prefab in songs:
+                            return ("song_already_active", f"'{prefab}' is already active")
+                        if _is_finite_num(slots) and len(songs) >= slots:
+                            reason = "inspiration_too_low" if slots <= 0 else "song_slots_full"
+                            return (reason, f"No free battle song slot for '{prefab}'")
+                else:
+                    for row in stage.get("carried_songs") or ():
+                        if not isinstance(row, dict) or row.get("prefab") != prefab:
+                            continue
+                        if row.get("cooldown_ready") is False:
+                            return ("song_on_cooldown", f"'{prefab}' is recharging")
+                        if row.get("can_sing") is False and row.get("reason"):
+                            return (row["reason"], f"Cannot sing '{prefab}'")
+                        break
+                    inspiration = stage.get("inspiration")
+                    if (_is_finite_num(inspiration) and inspiration < 16.66
+                            and "wathgrithr_songs_instantsong_cd" not in active):
+                        return ("inspiration_too_low", f"Insufficient inspiration for '{prefab}'")
+            return None
         if prefab.startswith("book_") and isinstance(buddy_prefab, str) and buddy_prefab and buddy_prefab != "wickerbottom":
             return ("book_requires_wickerbottom", f"Only wickerbottom can read '{prefab}', got '{buddy_prefab}'")
         if prefab == "book_tentacles":

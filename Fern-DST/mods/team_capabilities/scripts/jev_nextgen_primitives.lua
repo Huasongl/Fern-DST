@@ -45,6 +45,19 @@ M.OPS = {
     sleep_in_tent = true,
 }
 
+local WATHGRITHR_BATTLESONGS = {
+    battlesong_durability = { instant = false, skill = nil },
+    battlesong_healthgain = { instant = false, skill = nil },
+    battlesong_sanitygain = { instant = false, skill = nil },
+    battlesong_sanityaura = { instant = false, skill = nil },
+    battlesong_fireresistance = { instant = false, skill = nil },
+    battlesong_lunaraligned = { instant = false, skill = "wathgrithr_allegiance_lunar" },
+    battlesong_shadowaligned = { instant = false, skill = "wathgrithr_allegiance_shadow" },
+    battlesong_instant_taunt = { instant = true, skill = nil },
+    battlesong_instant_panic = { instant = true, skill = nil },
+    battlesong_instant_revive = { instant = true, skill = "wathgrithr_songs_revivewarrior" },
+}
+
 local SAFE_USE_ITEMS = {
     panflute = true,
     book_sleep = true,
@@ -58,6 +71,7 @@ local SAFE_USE_ITEMS = {
     healingsalve = true,
     bandage = true,
 }
+for prefab in pairs(WATHGRITHR_BATTLESONGS) do SAFE_USE_ITEMS[prefab] = true end
 
 local WICKER_BOOK_SANITY_COST = {
     book_sleep = 33,
@@ -346,10 +360,77 @@ local function is_sensitive_structure(e)
     return false
 end
 
+local function active_song_names(si)
+    local names = {}
+    for _, song in ipairs(si.active_songs or {}) do
+        local prefab = song.ITEM_NAME
+        if not WATHGRITHR_BATTLESONGS[prefab] and type(song.NAME) == "string" then
+            local name = string.lower(song.NAME)
+            prefab = WATHGRITHR_BATTLESONGS[name] and name or "battlesong_" .. name
+        end
+        if WATHGRITHR_BATTLESONGS[prefab] then names[#names + 1] = prefab end
+    end
+    return names
+end
+
+-- Observation, admission and execution all consult the current native components.
+local function song_blocker(a, prefab, item)
+    if a.prefab ~= "wathgrithr" then return "wathgrithr_only" end
+    local si = a.components and a.components.singinginspiration
+    if not si then return "singing_unavailable" end
+    if not item then return "item_not_carried" end
+    if not (item.components and item.components.singable and item.songdata) then
+        return "song_component_missing"
+    end
+    local req = item.songdata.REQUIRE_SKILL or WATHGRITHR_BATTLESONGS[prefab].skill
+    local tree = a.components.skilltreeupdater
+    if req and not (tree and tree.IsActivated and tree:IsActivated(req)) then
+        return "skill_required"
+    end
+    if not item.songdata.INSTANT and si.IsSongActive and si:IsSongActive(item.songdata) then
+        return "song_already_active"
+    end
+    if item.songdata.INSTANT and item.components.rechargeable and not item.components.rechargeable:IsCharged() then
+        return "song_on_cooldown"
+    end
+    if si.CanAddSong and not si:CanAddSong(item.songdata, item) then
+        if item.songdata.INSTANT or (si.available_slots or 0) <= 0 then return "inspiration_too_low" end
+        return "song_slots_full"
+    end
+end
+
+function M.wathgrithr_stage(a)
+    if not (a and a:IsValid() and a.prefab == "wathgrithr") then return nil end
+    local si = a.components and a.components.singinginspiration
+    if not si then return nil end
+    local stage = {
+        inspiration = round2(si.current or 0), inspiration_max = round2(si.max or 100),
+        available_slots = si.available_slots or 0, active_songs = active_song_names(si),
+        carried_songs = {}, singable_now = {},
+    }
+    for _, entry in ipairs(find_carried_entries(a, function(i)
+        return WATHGRITHR_BATTLESONGS[i.prefab] and item_usable(i)
+    end)) do
+        local item = entry.item
+        local prefab = item.prefab
+        local instant = WATHGRITHR_BATTLESONGS[prefab].instant
+        local recharge = instant and item.components and item.components.rechargeable
+        local reason = song_blocker(a, prefab, item)
+        local active = not instant and item.songdata and si.IsSongActive and si:IsSongActive(item.songdata) or false
+        stage.carried_songs[#stage.carried_songs + 1] = {
+            prefab = prefab, instant = instant, active = active, can_sing = reason == nil,
+            cooldown_ready = not recharge or recharge:IsCharged(), reason = reason or "",
+        }
+        if not reason and not active then stage.singable_now[#stage.singable_now + 1] = prefab end
+    end
+    return stage
+end
+
 function M.new(G, E, Storage)
     local P = {}
     P.OPS = M.OPS
     P.CAPABILITIES = M.CAPABILITIES
+    P.wathgrithr_stage = M.wathgrithr_stage
 
     function P.library(a)
         local out={books={},fresh_caps={}}
@@ -685,7 +766,7 @@ function M.new(G, E, Storage)
         local entries = find_carried_entries(a, function(i)
             return i.prefab == prefab and item_usable(i)
         end)
-        if #entries == 0 then
+        if #entries == 0 and not WATHGRITHR_BATTLESONGS[prefab] then
             -- Also allow usable equipped item if applicable (rare, e.g. held panflute)
             local any_items = find_all_items(a, function(i)
                 return i.prefab == prefab and item_usable(i)
@@ -715,6 +796,9 @@ function M.new(G, E, Storage)
                     end
                 end
             end
+        elseif WATHGRITHR_BATTLESONGS[prefab] then
+            local reason = song_blocker(a, prefab, entries[1] and entries[1].item)
+            if reason then return false, reason end
         elseif prefab == "sewing_kit" then
             local kit = entries[1] and entries[1].item or find_all_items(a, function(i)
                 return i.prefab == "sewing_kit" and item_usable(i)
@@ -1222,11 +1306,12 @@ function M.new(G, E, Storage)
         local entries = find_carried_entries(a, function(i)
             return i.prefab == prefab and item_usable(i)
         end)
-        local item = entries[1] and entries[1].item or find_all_items(a, function(i)
-            return i.prefab == prefab and item_usable(i)
-        end)[1]
-        if not item then
-            return "failed", "item_not_carried", { prefab = prefab }
+        local item = entries[1] and entries[1].item
+        if not item and not WATHGRITHR_BATTLESONGS[prefab] then
+            item = find_all_items(a, function(i)
+                return i.prefab == prefab and item_usable(i)
+            end)[1]
+            if not item then return "failed", "item_not_carried", { prefab = prefab } end
         end
 
         local cost = WICKER_BOOK_SANITY_COST[prefab]
@@ -1285,6 +1370,33 @@ function M.new(G, E, Storage)
                 sanity_after = san and round2(san.current) or nil,
             }
 
+        elseif WATHGRITHR_BATTLESONGS[prefab] then
+            local reason = song_blocker(a, prefab, item)
+            if reason then return "failed", reason, { prefab = prefab } end
+            local si = a.components.singinginspiration
+            local before_raw = si.current or 0
+            local before_insp = round2(before_raw)
+            local before_count = #(si.active_songs or {})
+            local instant = item.songdata.INSTANT == true
+            local ok = pcall(function() item.components.singable:Sing(a) end)
+            if not ok then return "failed", "sing_error", { prefab = prefab } end
+            local activated
+            if instant then
+                local recharge = item.components and item.components.rechargeable
+                -- A rounded-up snapshot must not turn a no-op into a successful cast.
+                activated = (si.current and si.current < before_insp and si.current < before_raw)
+                    or (recharge and not recharge:IsCharged())
+            else
+                activated = si.IsSongActive and si:IsSongActive(item.songdata) == true
+            end
+            if not activated then
+                return "failed", "song_did_not_activate", { prefab = prefab, active_count_before = before_count }
+            end
+            return "completed", "song_sung", {
+                prefab = prefab, instant = instant, inspiration_before = before_insp,
+                inspiration_after = round2(si.current or 0), available_slots = si.available_slots or 0,
+                active_songs = active_song_names(si),
+            }
         elseif prefab == "panflute" then
             local uses_before = item.components.finiteuses and item.components.finiteuses.GetUses
                 and item.components.finiteuses:GetUses() or nil

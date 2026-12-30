@@ -6,7 +6,7 @@ invariants for the 7 next-generation primitives identified in
 ``Boss机制刷取与火药炸龙蝇调研.md`` and camp survival extensions:
 
 1. ``use_inventory_item``:
-   - Whitelisted consumables/tools/books (``SAFE_USE_ITEMS``).
+   - Whitelisted consumables/tools/books and Wigfrid's carried battle songs (``SAFE_USE_ITEMS``).
    - Wickerbottom books require ``wickerbottom``, post-read sanity ``> 25%``,
      and ``book_tentacles`` is strictly blocked within ``< 40.0`` units of
      ``camp_anchor``.
@@ -72,7 +72,28 @@ NEXTGEN_PRIMITIVES: frozenset[str] = frozenset({
 })
 
 # 1. use_inventory_item
+WATHGRITHR_INSTANT_SONGS = frozenset({
+    "battlesong_instant_taunt",
+    "battlesong_instant_panic",
+    "battlesong_instant_revive",
+})
+WATHGRITHR_BATTLESONGS = frozenset({
+    "battlesong_durability",
+    "battlesong_healthgain",
+    "battlesong_sanitygain",
+    "battlesong_sanityaura",
+    "battlesong_fireresistance",
+    "battlesong_lunaraligned",
+    "battlesong_shadowaligned",
+    *WATHGRITHR_INSTANT_SONGS,
+})
+WATHGRITHR_SONG_SKILL_REQ = {
+    "battlesong_lunaraligned": "wathgrithr_allegiance_lunar",
+    "battlesong_shadowaligned": "wathgrithr_allegiance_shadow",
+    "battlesong_instant_revive": "wathgrithr_songs_revivewarrior",
+}
 SAFE_USE_ITEMS: frozenset[str] = frozenset({
+    *WATHGRITHR_BATTLESONGS,
     "panflute",
     "book_sleep",
     "book_horticulture",
@@ -336,7 +357,7 @@ PRIMITIVE_SPECS: dict[str, dict[str, Any]] = {
     "use_inventory_item": {
         "name": "use_inventory_item",
         "priority": "P1",
-        "summary": "使用背包中的白名单控场/魔法书/修复/治疗道具（吹排箫、读老奶奶书、缝纫/治疗）。",
+        "summary": "使用背包中的白名单道具（吹排箫、读老奶奶书、唱女武神战歌、缝纫或治疗）。",
         "required_fields": {
             "type": "'use_inventory_item'",
             "prefab": "str in SAFE_USE_ITEMS",
@@ -350,6 +371,7 @@ PRIMITIVE_SPECS: dict[str, dict[str, Any]] = {
         "safety_invariants": [
             "prefab 必须属于 SAFE_USE_ITEMS 白名单。",
             "提供 obs 时，道具必须存在于 obs['buddy']['inventory'] 中（count >= 1）。",
+            "战歌仅限女武神随身携带并使用，按已观测技能、激励值、常驻槽及冷却复查。",
             "读取 Wickerbottom 魔法书时，角色必须为 wickerbottom（非 Wickerbottom 角色严格拦截）。",
             "读完魔法书后理智比例必须严格大于 25%（(sanity - cost) / sanity_max > 0.25）。",
             "book_tentacles 严禁在距 camp_anchor < 40.0 格内阅读（防止触手永久封死营地）。",
@@ -358,6 +380,12 @@ PRIMITIVE_SPECS: dict[str, dict[str, Any]] = {
             "missing_prefab",
             "not_in_use_whitelist",
             "item_not_in_inventory",
+            "wathgrithr_only",
+            "skill_required",
+            "song_already_active",
+            "inspiration_too_low",
+            "song_slots_full",
+            "song_on_cooldown",
             "book_requires_wickerbottom",
             "book_sanity_too_low",
             "missing_position_for_camp_check",
@@ -1109,6 +1137,48 @@ def _validate_use_inventory_item(
             "not_in_use_whitelist",
             f"道具 '{prefab}' 不在 SAFE_USE_ITEMS 白名单内，禁止使用",
         )
+
+    if prefab in WATHGRITHR_BATTLESONGS:
+        buddy = _as_dict(obs_map.get("buddy"))
+        if buddy.get("prefab") != "wathgrithr":
+            return _reject(primitive, cleaned, "wathgrithr_only", f"战歌 '{prefab}' 仅限女武神使用")
+        inv_counts, _ = _parse_inventory_container(buddy.get("inventory"))
+        if inv_counts.get(prefab, 0) < 1:
+            return _reject(primitive, cleaned, "item_not_in_inventory", f"女武神未携带 '{prefab}'")
+
+        skills = obs_map.get("character_skills")
+        active = skills.get("active") if isinstance(skills, dict) else None
+        req = WATHGRITHR_SONG_SKILL_REQ.get(prefab)
+        if req and isinstance(active, (list, tuple)) and req not in active:
+            return _reject(primitive, cleaned, "skill_required", f"战歌 '{prefab}' 需要技能 '{req}'")
+        if not isinstance(active, (list, tuple)):
+            active = ()
+
+        stage = obs_map.get("wathgrithr_stage")
+        if isinstance(stage, dict):
+            if prefab not in WATHGRITHR_INSTANT_SONGS:
+                songs = stage.get("active_songs")
+                slots = stage.get("available_slots")
+                if isinstance(songs, (list, tuple)):
+                    if prefab in songs:
+                        return _reject(primitive, cleaned, "song_already_active", f"战歌 '{prefab}' 已生效")
+                    if _valid_num(slots) and len(songs) >= slots:
+                        reason = "inspiration_too_low" if slots <= 0 else "song_slots_full"
+                        return _reject(primitive, cleaned, reason, f"战歌 '{prefab}' 没有可用常驻槽")
+            else:
+                for row in stage.get("carried_songs") or ():
+                    if not isinstance(row, dict) or row.get("prefab") != prefab:
+                        continue
+                    if row.get("cooldown_ready") is False:
+                        return _reject(primitive, cleaned, "song_on_cooldown", f"战歌 '{prefab}' 正在冷却")
+                    if row.get("can_sing") is False and row.get("reason"):
+                        return _reject(primitive, cleaned, row["reason"], f"当前无法演唱 '{prefab}'")
+                    break
+                inspiration = stage.get("inspiration")
+                if (_valid_num(inspiration) and inspiration < 16.66
+                        and "wathgrithr_songs_instantsong_cd" not in active):
+                    return _reject(primitive, cleaned, "inspiration_too_low", f"激励值不足以演唱 '{prefab}'")
+        return _accept(primitive, cleaned, warnings=warnings)
 
     if obs_present:
         inv_counts, _ = _extract_inventory(obs_map)

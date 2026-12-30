@@ -1,6 +1,18 @@
 -- Client intent, RPC correlation and optional authenticated local HTTP transport.
 local M={}
 local TERMINAL={completed=true,failed=true,interrupted=true}
+local WATHGRITHR_BATTLESONGS={
+    battlesong_durability=true,
+    battlesong_healthgain=true,
+    battlesong_sanitygain=true,
+    battlesong_sanityaura=true,
+    battlesong_fireresistance=true,
+    battlesong_lunaraligned=true,
+    battlesong_shadowaligned=true,
+    battlesong_instant_taunt=true,
+    battlesong_instant_panic=true,
+    battlesong_instant_revive=true,
+}
 function M.validate_text(text)
     if type(text)~="string" or text:find("[%z\1-\31\127]") then return end
     text=text:match("^%s*(.-)%s*$");local _,n=text:gsub("[^\128-\191]","")
@@ -167,7 +179,8 @@ function M.new(env)
         if not ({jump_wormhole=true,check_rabbit_trap=true,summon=true,bind=true,move=true,collect=true,follow=true,stay=true,stop=true,
             recipes=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,search=true,give_owner=true,give_buddy=true,drop_item=true,drop_item_stack=true,deposit=true,withdraw=true,visit_building=true,
             refuel=true,set_home=true,cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,kite_to_landmark=true,attack=true,farm_plot=true,pond_fish=true,abigail_command=true,beefalo_bell=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,sleep_in_tent=true})[command.op]
-            and not (command.op=="deploy_structure_item" and type(command.args)=="table" and command.args.prefab=="trap") then
+            and not (command.op=="deploy_structure_item" and type(command.args)=="table" and command.args.prefab=="trap")
+            and not (command.op=="use_inventory_item" and type(command.args)=="table" and type(command.args.prefab)=="string" and WATHGRITHR_BATTLESONGS[command.args.prefab]) then
             save_result(command.id,"failed","unsupported_action",command.revision);return
         end
         self:send(command.op,command.args,nil,command.id)
