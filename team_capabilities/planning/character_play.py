@@ -81,8 +81,17 @@ def character_play(row):
                                   距离=o.get("sister_distance"), 自动协猎未就绪原因=o.get("sister_reason"),
                                   本次载入累计命中=o.get("sister_combat_hits"))
     if who == "wathgrithr":
-        result["装备配方就绪"] = {p:rec.get("ready") for p, rec in (o.get("recipes") or {}).items()
-                                    if p in ("spear_wathgrithr","wathgrithrhat") and isinstance(rec,dict)}
+        from copy import deepcopy
+        from team_capabilities.planning.wathgrithr_outlook import WATHGRITHR_EXCLUSIVE_RECIPES
+
+        result["装备配方就绪"] = {
+            p: rec.get("ready") for p, rec in (o.get("recipes") or {}).items()
+            if isinstance(rec, dict) and (p in WATHGRITHR_EXCLUSIVE_RECIPES or p.startswith("battlesong_"))
+        }
+        result["舞台与战歌"] = dict(
+            deepcopy(o.get("wathgrithr_stage") or {}),
+            可用物品动作="use_inventory_item" in (o.get("capabilities") or ()),
+            说明="先核对 wathgrithr_stage 的 inspiration、available_slots、active_songs 和 singable_now，确认可唱再用 use_inventory_item。")
     return result
 
 

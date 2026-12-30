@@ -335,11 +335,16 @@ def camp_facts(row, *, peer=None, peers=()):
     recipes = obs.get("recipes") or {}
     projects = {}
     wicker = (obs.get("buddy") or {}).get("prefab") == "wickerbottom"
+    wendy = (obs.get("buddy") or {}).get("prefab") == "wendy"
+    wigfrid = (obs.get("buddy") or {}).get("prefab") == "wathgrithr"
     extras = ("hammer", "spear", "footballhat", "hambat", "beef_bell", "pickaxe",
               "shovel", "farm_hoe", "wateringcan", "papyrus", "birdtrap", "birdcage",
               "sewing_kit", "treasurechest")
     if wicker:
         extras += ("book_horticulture", "book_horticulture_upgraded", "bookstation")
+    if wigfrid:
+        from team_capabilities.planning.wathgrithr_outlook import WATHGRITHR_EXCLUSIVE_RECIPES
+        extras += WATHGRITHR_EXCLUSIVE_RECIPES + ("battlesong_lunaraligned", "battlesong_shadowaligned")
     for key in ("researchlab", "cookpot", "cutstone", "firepit", "researchlab2",
                 "boards", "transistor", "rope", "heatrock", "winterhat", "beefalohat",
                 "earmuffshat", "tent", "icebox", "meatrack", "trap", "farm_plow_item",
@@ -374,9 +379,10 @@ def camp_facts(row, *, peer=None, peers=()):
     if stores:
         facts["粮仓"] = stores
     tasks = (row.get("current_task_board") or {}).get("tasks") or []
-    if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
+    if wicker or wendy or wigfrid:
         facts["备冬复查"] = winter_facts(obs)
         facts["随身分餐"] = serving_facts(obs, tasks)
+    if wicker or wendy:
         notes = ((row.get("current_task_board") or {}).get("world_map") or {}).get("field_notes") or ()
         moon = obs.get("world") or {}
         loc = [p for p in notes if p.get("prefab") in ("statueglommer", "pigking", "pighouse")]
@@ -392,6 +398,7 @@ def camp_facts(row, *, peer=None, peers=()):
         caps = [p for p in notes if p.get("prefab") in {"blue_mushroom", "green_mushroom"}]
         if caps:
             facts["菇点回访（上次目击，采前复查）"] = caps
+    if wicker or wendy or wigfrid:
         budget, free = _budget(obs, tasks, stock)
         if budget:
             facts["建设试算"] = budget
@@ -412,6 +419,7 @@ def camp_facts(row, *, peer=None, peers=()):
                     "读后吃一份的净变化":[dict(m, 净变化=round(m["单份恢复"]-cost,1)) for m in meals],
                     "可配齐的恢复餐（未计入净变化）":[m["菜品"] for m in options if not m["还缺"] and m["基础理智"]>0]}
                 break
+    if wicker or wendy:
         garden = (obs.get("farm") or {}).get("nursery")
         if garden:
             survey = {"本次完整扫描": bool(garden.get("full"))}
@@ -433,10 +441,13 @@ def camp_facts(row, *, peer=None, peers=()):
             meals["本人配菜库存"] = meals.pop("单人配菜库存")
         from team_capabilities.planning.autumn_review import review
         facts["秋末复查"] = review(row, facts["随身分餐"], facts["出门核对"]["返营与风控"])
-    if (obs.get("buddy") or {}).get("prefab") == "wendy":
+    if wendy:
         _wendy_facts(facts, obs, tasks, stock, row.get("current_task_board") or {})
-    if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":
-        from team_capabilities.planning.garden_progress import garden_review
+    if wigfrid:
+        from team_capabilities.planning.wathgrithr_outlook import outlook
+        facts["出门核对"] = outlook(obs, row.get("current_task_board") or {},
+                                    peer or (peers[0] if len(peers) == 1 else None))
+    if wicker or wendy or wigfrid:
         work = obs.get("camp_work") or {}
         if work.get("available") or obs.get("charcoal_progress"):
             trail = obs.get("charcoal_progress") or {}
@@ -456,6 +467,8 @@ def camp_facts(row, *, peer=None, peers=()):
                 for b in [*(obs.get("structures") or ()), *((obs.get("places") or {}).get("buildings") or ()),
                           *(work.get("fixtures") or ())]):
                 facts["制炭复查"]["按随身首锅缺炭"] = needed
+    if wicker or wendy:
+        from team_capabilities.planning.garden_progress import garden_review
         review = garden_review(obs, peer, peers=peers)
         if review:
             facts["农耕验收"] = review
