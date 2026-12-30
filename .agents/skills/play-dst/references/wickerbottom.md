@@ -30,6 +30,7 @@
   - D2 备种：顺拾 `seeds`（≥4），免科技备齐 耕地机 `farm_plow_item`、园艺锄 `farm_hoe`、浇水壶 `wateringcan`。
   - D3 开田：`set_home` 后白天营地 8 格内（`near_home=true`）刷 `farm.options`；持耕地机 `farm_plot(plow_*)` 开首田（`plowing=true` 等钻完；入冬 ≤3 天不开死茬田）。
   - D4 首播 4 株：先 `equip farm_hoe`（`hoe_equipped=true`）且带种才出 `till_*`；有 `empty_mounds` 先 `sow_*` 再翻坑，首播 ≥4 株。
+  - 每次补播先走到田边。拿铲子复查并逐个清除安全的杂草、田间杂物（`farm_weed`），有害植株先避开。换锄头按单田 3×3 对齐，先播现成土堆，再逐坑翻土、播种、复查。确认手持工具、种子、占位和邻近地块后再判断是否种满，不能拿空选项当九株。留着活苗，不为摆齐挖掉作物。
   - D6 前养护：严格按当前 `farm.options` 的 `id` 派 `farm_plot`，顺序 `farm_water`/`farm_fill`（空壶可在白天或安全黄昏近普通淡水池塘补水，不去海边/冻塘，以实际 `farm_fill` 为准，发现池塘只算线索，取水/拿菜和次日续取须分别验证）→ `farm_feed`（按 `[催长,堆肥,粪肥]` 缺口）→ `farm_weed`（`need_shovel` 切铲，避毒草）→ `farm_tend`。
   - D8 首收+备笼捕鸟：成熟即 `farm_pick`/`farm_gather`（巨型先 `equip hammer` 敲 `farm_split`），首收后分别核实果实与专种，优先按现有品种留种复种并扩株（如仅 1 株土豆先扩至 ≥2~4 株再稳做土豆泥）。一本旁建 鸟笼 `birdcage`（2 纸+6 金+2 种，首做 +15 理智），有丝枝可先备 `birdtrap`，立笼后依序 `farm_birdset→birdbait→birdcheck→birdstore` 入笼。无鸟笼或未找芦苇时照常靠作物留种扩繁，不必干等番茄或鸟笼。
   - D10 定向留种复种：有鸟后喂番茄/土豆等并 `farm_birdloot` 拾 1:1 纯种（缺粪且种 >8 用 `farm_birdseeds`）。单田最多 9 坑，秋/春种 4 番茄+4 土豆（留 1 空位零耗肥+家族加成）或按已有土豆/南瓜/大蒜组合扩繁；留种 ≥4×田数，换季 ≤3 天冬留番茄种/夏留土豆种，首田达标再开第 2 块。

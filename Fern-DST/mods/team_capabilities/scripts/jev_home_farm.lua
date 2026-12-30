@@ -535,8 +535,12 @@ function M.new(G,E,push)
         end
         if not G.WORLD_TILES or not G.WORLD_TILES.FARMING_SOIL then return end
         return function(x,z)
-            return (x-home.x)^2+(z-home.z)^2<=100 and E.valid_point(a,x,z,radius)
-                and G.TheWorld.Map:GetTileAtPoint(x,0,z)==G.WORLD_TILES.FARMING_SOIL
+            -- Claim a whole tile by its centre, just like field_centres below.
+            -- Range and native action checks still apply to the actual point.
+            local map=G.TheWorld.Map
+            if not E.valid_point(a,x,z,radius) or map:GetTileAtPoint(x,0,z)~=G.WORLD_TILES.FARMING_SOIL then return false end
+            local cx,_,cz=map:GetTileCenterPoint(x,0,z)
+            return number(cx) and number(cz) and (cx-home.x)^2+(cz-home.z)^2<=100
         end,home
     end
     local function scan(a,entities)
@@ -692,7 +696,7 @@ function M.new(G,E,push)
         end
         if #checks>0 then report.giant_checks=checks end
         if #visitors>0 then report.visitors=visitors end
-        care.scan(a,home,plants,report,entities,dry_plant)
+        care.scan(a,home,plants,report,entities,dry_plant,inside)
         local ref=nil
         -- Prefer tile needing care. Otherwise fill one block before expanding.
         local charged=can(a)~=nil

@@ -93,7 +93,7 @@ function M.new(G,E,push,safe,can,radius)
         return e.prefab=="pond" and (w.isday or w.isdusk) and not w.isnight and w.season~="winter"
             and not w.israining and #E.threats(a,a._jev_companion_slot)==0
     end
-    function C.scan(a,home,plants,report,entities,dry_plant)
+    function C.scan(a,home,plants,report,entities,dry_plant,inside)
         local opts=report.options
         local shovel=tool(a,A.DIG)
         local hammer=tool(a,A.HAMMER)
@@ -122,8 +122,8 @@ function M.new(G,E,push,safe,can,radius)
             if (e._jev_harvest_owner or e.prefab=="farm_soil_debris" or (empty and ponds[e.prefab])) and safe(e) and E.distance(a,e)<=radius then
                 local px,pz=E.position(e)
                 local local_site=(px-home.x)^2+(pz-home.z)^2<=121
-                if e.prefab=="farm_soil_debris" and local_site and removable(e) and workable(e,A.DIG)
-                    and G.TheWorld.Map:GetTileAtPoint(px,0,pz)==G.WORLD_TILES.FARMING_SOIL then
+                if e.prefab=="farm_soil_debris" and removable(e) and workable(e,A.DIG)
+                    and inside(px,pz) then
                     if shovel then offer("weed",e) else report.need_shovel=true end
                 elseif empty and fresh(e) then
                     if (local_site and report.dry>0) or

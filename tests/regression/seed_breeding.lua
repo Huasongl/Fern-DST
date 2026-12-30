@@ -150,6 +150,39 @@ end
 local junk=entity(101,"farm_soil_debris")
 junk.components.workable={GetWorkAction=function() return "dig" end,CanBeWorked=yes}
 function junk:HasTag(tag) return tag=="farm_debris" end
+-- Same edge plot as the solo world. Tile centre is in camp, far corner is not.
+do
+    local saved, map, old = a._jev_companion_places.home, G.TheWorld.Map, occupied
+    a._jev_companion_places.home={anchor_id="lab",x=-82,z=-42}
+    a.x,a.z=-89,-38
+    local function center(v) return math.floor(v/4)*4+2 end
+    G.TheWorld.Map={
+        GetTileCenterPoint=function(_,x,_,z) return center(x),0,center(z) end,
+        GetTileCoordsAtPoint=function(_,x,_,z) return center(x),center(z) end,
+        GetTileAtPoint=function(_,x,_,z)
+            return (center(x)==-90 or center(x)==-94) and center(z)==-38 and 5 or 0
+        end,
+        CanTillSoilAtPoint=map.CanTillSoilAtPoint,
+    }
+    occupied={}
+    for i=1,9 do
+        local r=farm.scan(a)
+        assert(r.fields==1)
+        local pt=r.options[1]
+        assert(pt and pt.action=="farm_till" and center(pt.x)==-90 and center(pt.z)==-38)
+        local dx,dz=math.abs(pt.x+90),math.abs(pt.z+38)
+        assert((dx==0 or math.abs(dx-1.3)<.001) and (dz==0 or math.abs(dz-1.3)<.001))
+        occupied[i]=pt
+    end
+    assert(#farm.scan(a).options==0)
+    junk.x,junk.z=-91.9,-36.1
+    objects={junk}
+    assert(farm.scan(a).need_shovel)
+    junk.x=-92.1
+    assert(not farm.scan(a).need_shovel)
+    a.x,a.z,junk.x,junk.z=0,0,0,0
+    a._jev_companion_places.home,G.TheWorld.Map,occupied=saved,map,old
+end
 objects={junk}
 assert(farm.scan(a).need_shovel)
 local nutrients={20,20,20}
