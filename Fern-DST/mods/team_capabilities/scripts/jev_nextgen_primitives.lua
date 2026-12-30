@@ -1037,6 +1037,8 @@ function M.new(G, E, Storage)
         q.ng_kite_landmark = landmark
         q.ng_kite_x = dx
         q.ng_kite_z = dz
+        q.ng_kite_last_x, q.ng_kite_last_z = E.position(a)
+        q.ng_kite_progress = E.now()
         q.ng_kite_deadline = E.now() + 15.0
         q.ng_kite_next_move = E.now() + 1.0
         E.move(a, dx, dz)
@@ -1654,6 +1656,15 @@ function M.new(G, E, Storage)
                 x = round2(q.ng_kite_x),
                 z = round2(q.ng_kite_z),
             }
+        end
+        -- Release locomotion before another swing if a shore or collision
+        -- pins us. Sideways pathfinding counts as real movement too.
+        if q.ng_kite_last_x and dist2d(ax, az, q.ng_kite_last_x, q.ng_kite_last_z) >= .5 then
+            q.ng_kite_last_x, q.ng_kite_last_z = ax, az
+            q.ng_kite_progress = E.now()
+        elseif q.ng_kite_progress and E.now() - q.ng_kite_progress >= 1.5 then
+            E.stop(a)
+            return "failed", "kite_stalled"
         end
         if E.now() >= (q.ng_kite_deadline or 0) then
             E.stop(a)

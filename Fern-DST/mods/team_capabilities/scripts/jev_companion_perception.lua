@@ -547,7 +547,29 @@ function M.new(G,E)
                     end
                 end
                 if best then return best end
-                break
+                -- Cornered at the water's edge: allow a tangential pass only
+                -- around this pursuer. Keep every other hazard and path check.
+                local others={}
+                for _,v in ipairs(data.hazards) do
+                    if v.guid~=h.guid or v.kind=="fire" then others[#others+1]=v end
+                end
+                local hx,hz=h.x-x,h.z-z
+                local initial=hx*hx+hz*hz
+                for i=0,31 do
+                    local angle=i*math.pi/16
+                    local ux,uz=math.cos(angle),math.sin(angle)
+                    local ahead=math.max(0,ux*hx+uz*hz)
+                    if initial-ahead*ahead>=initial*.64 then
+                        for _,step in ipairs({12,8,5,3.25}) do
+                            local px,pz=x+ux*step,z+uz*step
+                            local d=clearance(px,pz)
+                            if d>score and d>initial and segment(a,px,pz,others,true) then
+                                best,score={x=px,z=pz,id="shore_side:"..i..":"..step},d
+                            end
+                        end
+                    end
+                end
+                return best
             end
         end
         for _,h in ipairs(threats) do

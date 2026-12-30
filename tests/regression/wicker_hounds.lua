@@ -135,3 +135,34 @@ bull.Transform.GetWorldPosition=function() return 5,0,0 end
 A.progress(a,q,r)
 assert(events.buddy_dodge_end.hit_during_step and q.kite_state=="engage")
 q.close_combat()
+
+-- Directed movement must not mask emergency evasion while pinned.
+do
+    local t,px=0,0
+    local kit=require("jev_nextgen_primitives").new(G,{
+        now=function()return t end,position=function()return px,0 end,stop=function()end,move=yes})
+    local q={op="kite_to_landmark",ng_kite_last_x=0,ng_kite_last_z=0,ng_kite_progress=0,
+             ng_kite_deadline=15,ng_kite_x=16,ng_kite_z=0}
+    t=1.4;px=1
+    assert(kit.step(a,q,r)==nil)
+    t=2
+    assert(kit.step(a,q,r)==nil)
+    t=3
+    local result,reason=kit.step(a,q,r)
+    assert(result=="failed" and reason=="kite_stalled")
+end
+do
+    local tree=unit(81,"leif",1,0)
+    scene={tree}
+    local h={{prefab="leif",guid=81,targeting_buddy=true,x=1,z=0,radius=8}}
+    local path=G.TheWorld.Pathfinder
+    path.IsClear=function(_,ax,ay,az,x,_,z) return x>.1 and z>3 end
+    a._jev_companion_terrain=nil
+    local step=E.escape_point(a,h,{})
+    assert(step and step.x>0 and step.z>3 and step.x^2<step.z^2,"leave via the slanted shore")
+    path.IsClear=function(_,ax,ay,az,x,_,z) return x>3 and math.abs(z)<.1 end
+    assert(not E.escape_point(a,h,{}),"never route through the treeguard")
+    path.IsClear=no
+    assert(not E.escape_point(a,h,{}),"no route across impassable ground")
+    path.IsClear=yes
+end
