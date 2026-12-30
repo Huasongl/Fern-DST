@@ -166,6 +166,22 @@ function M.new(G,E,push)
         end
         return out
     end
+    -- Persist only observations, never action IDs or entity references.
+    local function copy_plots(src)
+        if type(src)~="table" then return end
+        local out={}
+        for _,p in ipairs(src) do
+            if #out>=24 then break end
+            if type(p)=="table" and number(p.x) and number(p.z) and type(p.cells)=="table" then
+                local row={x=p.x,z=p.z,day=number(p.day) and p.day or nil,cells={}}
+                for _,v in ipairs(p.cells) do
+                    if type(v)=="string" and #v<=80 and #row.cells<20 then table.insert(row.cells,v) end
+                end
+                table.insert(out,row)
+            end
+        end
+        return out
+    end
     local function garden_keeper_ok(a,owner_userid)
         return type(owner_userid)=="string" and owner_userid~=""
             and type(a)=="table" and a.IsValid and a:IsValid()
@@ -195,7 +211,7 @@ function M.new(G,E,push)
             local v=r[k]
             if number(v) and v>0 and v%1==0 then counters[k]=v end
         end
-        local last_seen={}
+        local last_seen={last_plots=copy_plots(r.last_plots)}
         for _,k in ipairs({"last_seen_day","last_seen_fields","last_seen_plants","last_seen_ripe"}) do
             local v=r[k]
             if number(v) and v>=0 and v%1==0 then last_seen[k]=v end
@@ -244,6 +260,7 @@ function M.new(G,E,push)
             if type(saved.last_seen.last_seen_counts)=="table" then
                 rec.last_seen_counts=copy_counts(saved.last_seen.last_seen_counts)
             end
+            rec.last_plots=copy_plots(saved.last_seen.last_plots)
             local cage=saved.last_seen.last_seen_cage
             if cage=="empty" or cage=="occupied" or cage=="mutant" then rec.last_seen_cage=cage end
         end
@@ -597,7 +614,8 @@ function M.new(G,E,push)
             end
         end
         if plowing or not G.TheWorld.state.isday then candidate=nil end
-        for _,e in ipairs(entities or G.TheSim:FindEntities(ax,0,az,radius,nil,{"INLIMBO","FX","DECOR"})) do
+        local field_entities=entities or G.TheSim:FindEntities(ax,0,az,radius,nil,{"INLIMBO","FX","DECOR"})
+        for _,e in ipairs(field_entities) do
             -- Mobile helpers are current sightings only, never fixed map POIs.
             if (e.prefab=="friendlyfruitfly" or e.prefab=="lordfruitfly" or e.prefab=="fruitfly"
                 or e.prefab=="glommer" or e.prefab=="fruitflyfruit") and safe(e) and #visitors<8 then
@@ -664,6 +682,13 @@ function M.new(G,E,push)
                       team_storage=a._jev_companion_slot.camp_manager~=nil,
                       has_seed_bin=seed~=nil,has_supplies_bin=supplies~=nil,
                       has_field=has_field,near_home=near,plowing=plowing,hoe_equipped=can_till or false,options=opts}
+        local slot=a._jev_companion_slot
+        if slot.id=="buddy2" and slot.host_manager and slot.solo_host and slot.solo_host()
+                and a.prefab=="wickerbottom" and a.userid and a.userid==a._jev_companion_owner
+                and supplies and supplies._jev_bin_owner==a.userid and at_home(supplies,home,10)
+                and near and report.supplies_bin and E.is_host_manager(a) then
+            report.solo_keeper=true
+        end
         -- Preserve the authoritative set of owner-built chests when fields are visible.
         if solo(a,a._jev_companion_slot) then
             local storage=F.shared_storage(a,entities)
@@ -824,15 +849,57 @@ function M.new(G,E,push)
         -- A same-day field inspection survives a trip away, never a change of home.
         local r=report.verified
         local cycles=G.TheWorld.state.cycles
-        -- A remote refill offer says nothing about the state of the crops.
-        local refill_only=#opts==1 and opts[1].action=="farm_fill"
-        local observed_field=near or (#opts>0 and not refill_only)
+        -- A firepit within home range may be a whole screen away from the field.
+        -- Keep the last complete inspection per tile. Partial sightings still
+        -- offer live actions but cannot clear unseen cells.
+        local observed_field=fields>0 or (near and number(tx) and number(tz))
+        local previous,plots,by_key={},{},{}
+        local function key(x,z) return x.."_"..z end
+        for _,p in ipairs(r and r.last_plots or {}) do previous[key(p.x,p.z)]=p end
+        local visible=false
+        for _,c in ipairs(field_centres) do
+            local dx,dz=math.abs(c.x-ax),math.abs(c.z-az)
+            local full=(dx+2)^2+(dz+2)^2<=radius^2
+            visible=visible or math.max(0,dx-2)^2+math.max(0,dz-2)^2<=radius^2
+            local k=key(c.x,c.z)
+            local p=previous[k]
+            if full then
+                p={x=c.x,z=c.z,day=number(cycles) and cycles+1 or nil,cells={}}
+                by_key[k]=p
+            else observed_field=false end
+            if p then table.insert(plots,p) end
+        end
+        local counts={}
+        for _,e in ipairs(field_entities) do
+            if safe(e) and (e.prefab=="farm_soil" or e.prefab=="farm_soil_debris"
+                    or e:HasTag("farm_plant") or e:HasTag("weed")) then
+                local x,z=E.position(e)
+                local cx,_,cz=m:GetTileCenterPoint(x,0,z)
+                local p=number(cx) and number(cz) and by_key[key(cx,cz)]
+                if p then
+                    local idx=5+math.floor((x-cx)/1.34+.5)+3*math.floor((z-cz)/1.34+.5)
+                    local name=e.prefab
+                    if e:HasTag("farm_plant") then
+                        local ripe=mature(e)
+                        local crop=ripe or (e.plant_def and e.plant_def.product)
+                        if crop and crops[crop] and not e:HasTag("farm_plant_killjoy") then
+                            counts[crop]=(counts[crop] or 0)+1
+                            name=crop..(ripe and ":ripe" or (e.is_oversized and ":giant" or ":growing"))
+                        end
+                    end
+                    table.insert(p.cells,idx..":"..name)
+                end
+            end
+        end
+        for _,p in ipairs(plots) do table.sort(p.cells) end
+        if r and (fields>0 or observed_field) then r.last_plots=plots end
+        report.field_view=observed_field and "full" or (visible and "partial" or "unseen")
         if r and observed_field then
             r.last_seen_fields=fields
             r.last_seen_plants=total
             r.last_seen_ripe=#picks
             if number(cycles) then r.last_seen_day=cycles+1 end
-            r.last_seen_counts=(tile and type(tile.counts)=="table") and copy_counts(tile.counts) or {}
+            r.last_seen_counts=counts
         elseif not observed_field then
             report.away_unobserved=true
         end

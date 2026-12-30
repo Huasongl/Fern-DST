@@ -154,6 +154,7 @@ function M.new(env)
                     threat_guid=threats[1].guid,targeting_buddy=threats[1].targeting_buddy})
             end
         end
+        if env.track_tree then env.track_tree(r,threats,escape,now) end
         escape.safe_after=now+1.5
         if now>=(escape.next_move or 0) then
             escape.next_move=now+.5
@@ -162,6 +163,7 @@ function M.new(env)
                 local peer=env.resolve_buddy and env.resolve_buddy(r.buddy._jev_companion_id=="buddy1" and "buddy2" or "buddy1")
                 point=env.hound_escape(r,threats,peer)
             end
+            if escape.tree and point then escape.tree.goal={x=point.x,z=point.z} end
             local lure=point and point.guid
             point=point or env.escape_point(r.buddy,threats,escape)
             if point then

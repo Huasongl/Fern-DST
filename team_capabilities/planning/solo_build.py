@@ -171,7 +171,18 @@ def winter_facts(obs):
     thermal = obs.get("thermal") or {}
     caps = obs.get("capabilities") or ()
     recipes = obs.get("recipes") or {}
+    gear = obs.get("equipment") or ()
+    fuel = [i["fuel_percent"] for i in gear if i.get("prefab") == "torch" and i.get("usable")
+            and isinstance(i.get("fuel_percent"), (int, float))]
     result = {
+        "能否返程": {"火把余量": fuel, "另做一支还差": {k:max(0, 2-stock.get(k, 0)) for k in ("twigs", "cutgrass")},
+                  "猪皮帽": [fields(i, "guid equipped armor_percent") for i in gear if i.get("prefab")=="footballhat"],
+                  "可用针线包": stock.get("sewing_kit", 0),
+                  "暖石待修或替换": any(isinstance(s.get("durability"), (int,float)) and s["durability"] < .25
+                                       for s in thermal.get("stones") or ()),
+                  "近处可回火": [fields(t, "building_id distance fuel_percent")
+                                  for t in (obs.get("refueling") or {}).get("targets") or ()
+                                  if t.get("lit") and not t.get("is_cold")]},
         "穿戴保暖值": thermal.get("winter_insulation"),
         "暖石": thermal.get("stones") or [],
         "随身活兔": stock.get("rabbit", 0),
@@ -205,6 +216,9 @@ def _free_rations(obs, tasks):
     left = stock - held
     portions = Counter()
     hunger = 0
+    stable = [0., 0.]
+    urgent = Counter()
+    recovery = []
     seen = set()
     for food in obs.get("foods") or ():
         key, guid = food.get("prefab"), food.get("guid")
@@ -222,7 +236,19 @@ def _free_rations(obs, tasks):
         left[key] -= count
         portions[key] += count
         hunger += count * food["hunger_delta"]
-    return {"未分配即食": dict(portions), "可补饱食": round(hunger, 1),
+        if food.get("sanity_delta", 0)>0:
+            recovery.append({"食物":key, "单份恢复":food["sanity_delta"]})
+        days = food.get("base_fresh_days")
+        if isinstance(days, (int,float)) and days >= 0:
+            if days < 1:
+                urgent[key] += count
+            for idx in (0,1):
+                if days >= idx+1:
+                    stable[idx] += count * food["hunger_delta"]
+    return {"基础腐败速率估算": {"一天后仍新鲜的饱食":round(stable[0],1),
+                             "两天后仍新鲜的饱食":round(stable[1],1),
+                             "优先吃":dict(urgent), "说明":"两数不可相加，未计未知保质期、温度和湿度变化"},
+            "即食回理智":recovery[:6], "未分配即食": dict(portions), "可补饱食": round(hunger, 1),
             "另留种子": {k: n for k, n in (stock - held).items() if k == "seeds" or k.endswith("_seeds")}}
 
 
@@ -317,6 +343,21 @@ def camp_facts(row, *, peer=None):
             facts["建设试算"] = budget
         if options := _meal_options(obs, tasks, free):
             facts["备餐估算（扣除试算用料，任选其一）"] = options
+        if wicker:
+            from team_capabilities.camp.buddy_warehouse import keeper_moves
+            if transfers := keeper_moves(obs):
+                facts["本人材料箱（一次一项，完成后重查）"] = transfers
+            if obs.get("tree_chase"):
+                facts["树精追击"] = dict(obs["tree_chase"], 松果=stock.get("pinecone",0))
+            meals = facts["随身分餐"]["即食回理智"]
+            for book in (obs.get("library") or {}).get("books") or ():
+                cost = book.get("cost")
+                if not isinstance(cost, (int,float)) or not book.get("reader") or not book.get("uses"):
+                    continue
+                facts["园艺书单次试算"] = {"耗理智":cost, "高于读书底线":book.get("above_floor"),
+                    "读后吃一份的净变化":[dict(m, 净变化=round(m["单份恢复"]-cost,1)) for m in meals],
+                    "可配齐的恢复餐（未计入净变化）":[m["菜品"] for m in options if not m["还缺"] and m["基础理智"]>0]}
+                break
         garden = (obs.get("farm") or {}).get("nursery")
         if garden:
             survey = {"本次完整扫描": bool(garden.get("full"))}
@@ -362,7 +403,11 @@ def camp_facts(row, *, peer=None):
         farm = obs.get("farm") or {}
         if "farm_plot" in (obs.get("capabilities") or ()):
             field = {k: farm[k] for k in ("near_home","plowing","fields","plants","dry","untended",
-                                         "hoe_equipped","hazardous_weed") if k in farm}
+                                         "hoe_equipped","hazardous_weed","field_view","need_shovel") if k in farm}
+            verified = farm.get("verified") or {}
+            if verified.get("last_plots"):
+                field["各田最近完整观察（格号从1至9）"] = verified["last_plots"]
+            field["专种"] = {k:n for k,n in stock.items() if k.endswith("_seeds")}
             field["options"] = [{k: item[k] for k in ("id","action","material","seed","product","suggested_crop") if k in item}
                                 for item in farm.get("options") or () if item.get("id")]
             facts["田间操作"] = field

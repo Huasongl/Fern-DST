@@ -134,6 +134,7 @@ class Router:
         self.history = {}
         self.queried = set()
         self.channels = {}
+        self.drops = {}
         self.split = False
         self.threat = ThreatTracker()
         self.hunts = HuntBoard()
@@ -158,6 +159,26 @@ class Router:
             ch.retry = value
         self._channel("buddy1").retry = value
 
+    def _remember_drops(self, slot, obs, now):
+        # Sightings only. Never issue a pickup against a stale GUID.
+        import math
+        def located(p):
+            return isinstance(p, dict) and all(isinstance(p.get(k), (int,float)) for k in ("x","z"))
+        pos = (obs.get("buddy") or {}).get("position")
+        view = obs.get("nearby")
+        if not located(pos) or not isinstance(view, list):
+            return
+        fresh = {v["guid"]: (now, subset(v, "product x z guid can_take")) for v in view
+                 if located(v) and v.get("kind")=="pickup" and v.get("guid")
+                 and v.get("product") in ("horn","beefalowool","meat","houndstooth")}
+        saved = self.drops.setdefault(slot, {})
+        for uid,(stamp,v) in list(saved.items()):
+            if now-stamp>120 or now<stamp or math.hypot(v["x"]-pos["x"],v["z"]-pos["z"])<=3:
+                del saved[uid]
+        saved.update(fresh)
+        while len(saved)>24:
+            del saved[next(iter(saved))]
+
     def update(self, rows, now):
         from team_capabilities.camp.buddy_camp import PORTALS
 
@@ -166,6 +187,7 @@ class Router:
         for row in rows.values():
             row.pop("unsafe_products",None)
         if key != self.key:
+            self.drops.clear()
             self.threat.reset()
             self.hunts = HuntBoard()
             self.key = key
@@ -193,6 +215,7 @@ class Router:
                 row["_camp_team"]=True
                 row["_camp_slot"]=slot
             o = row["observation"]
+            self._remember_drops(slot, o, now)
             for poi in (o.get("perception") or {}).get("pois") or []:
                 if poi.get("prefab") in PORTALS and "x" in poi and "z" in poi:
                     point = subset(poi, "prefab x z")
@@ -339,13 +362,15 @@ class Router:
                 if not ack.get("accepted"):
                     raise ValueError("not accepted")
             except Exception as e:
-                put(box / "receipt.json", dict(request=ch.nonce, accepted=False, error=type(e).__name__, stage=stage))
+                from team_capabilities.camp.buddy_warehouse import BinRefusal
+                reason = {"reason": str(e)} if isinstance(e, BinRefusal) else {}
+                put(box / "receipt.json", dict(request=ch.nonce, accepted=False, error=type(e).__name__, stage=stage, **reason))
                 return True
             put(box / "receipt.json", dict(request=ch.nonce, accepted=True))
             if patch.get("reply"):
                 await client.rpc("send_planning_reply", text=patch["reply"], version=ack["versions"][slot], buddy_id=slot)
             return True
-        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal beefalo_hunt library sister_commands character_skills escape guarding recent_hit")
+        obs = subset(o, "foods equipment healers capabilities nearby enemies work_targets structures places farm refueling containers camp_work charcoal_progress set_aside thermal beefalo_hunt library sister_commands character_skills escape guarding recent_hit tree_chase")
         obs["world"] = subset(o.get("world", {}), "day phase season remaining_days_in_season seconds_until_next_phase moonphase isfullmoon")
         obs["recipes"] = {
             k: subset(r, "product ingredients ready placement reason")
@@ -358,6 +383,13 @@ class Router:
             from team_capabilities.planning.solo_build import camp_facts
             peer = next((v.get("observation") for k, v in rows.items() if k != slot), None) if len(rows) == 2 else None
             obs["camp_facts"] = camp_facts(row, peer=peer)
+            if self.drops.get(slot):
+                current = {v.get("guid") for v in o.get("nearby") or () if isinstance(v,dict)}
+                obs["camp_facts"]["战后掉落（离视野只记位置）"] = [
+                    dict(subset(v, "product x z"), 现场可拾=uid in current and bool(v.get("can_take"))
+                         and v["product"] not in row.get("unsafe_products", ())
+                         and not o.get("escape") and not o.get("guarding"))
+                    for uid,(_,v) in self.drops[slot].items()]
             if len(rows) == 2:
                 from team_capabilities.planning.solo_build import serving_facts
                 obs["camp_facts"]["队友另计未交接"] = {

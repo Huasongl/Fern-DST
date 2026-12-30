@@ -68,6 +68,19 @@ def _cleared_drop(obs, item, zone, distance):
             and _free_source(obs, item) and _quiet_view(obs))
 
 
+def _cleared_herd_drop(obs, item, zone, distance):
+    """A recent contact is not evidence of a live pursuit. No distant fetches."""
+    hit = obs.get("recent_hit") or {}
+    if hit and (not _number(hit.get("age")) or hit["age"] < 4):
+        return False
+    return (zone.get("source") == "live_threat" and zone.get("persistent") is False
+            and zone.get("enemy_prefabs") == ["beefalo"] and distance <= 3
+            and item.get("kind") == "pickup" and type(item.get("guid")) is int and item["guid"] > 0
+            and item.get("product") in ("meat", "horn", "beefalowool")
+            and item.get("prefab") == item["product"] and _free_source(obs, item)
+            and _quiet_view(obs, herd=True))
+
+
 def _cleared_hound_food(obs, item, zone, distance):
     """One visible food pickup in a cleared hound cell, never a route through it."""
     hunger = (obs.get("buddy") or {}).get("hunger")
@@ -104,7 +117,8 @@ def unsafe_pick(obs, item, zones) -> bool:
             # A step across the cell boundary is still inside the live scan.
             continue
         if origin == tuple(area) == target:
-            if _cleared_pond(obs, item, zone, distance) or _cleared_drop(obs, item, zone, distance):
+            if (_cleared_pond(obs, item, zone, distance) or _cleared_drop(obs, item, zone, distance)
+                    or _cleared_herd_drop(obs, item, zone, distance)):
                 continue
         cell = tuple(area)
         center = area_center(cell)

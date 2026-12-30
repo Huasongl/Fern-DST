@@ -39,6 +39,8 @@ def garden_review(obs, peer=None):
     visible = "fields" in sheet and (near or any(
         v.get("id") and v.get("action", "").startswith("farm_")
         for v in sheet.get("options") or ()))
+    if "field_view" in sheet:
+        visible = sheet["field_view"] == "full"
     legal = "farm_plot" in (farmer.get("capabilities") or ())
     inv = Counter(actor.get("inventory") or {})
     carried, bank, chest = stock(farmer, sheet)
@@ -56,7 +58,7 @@ def garden_review(obs, peer=None):
                    "rope", "cutgrass", "flint", "goldnugget", "twigs", "poop", "spoiled_food")}
     field = sheet.get("fields", 0)
     standing = sheet.get("plants", 0) + sheet.get("ripe", 0)
-    last_seen_plants = verified.get("last_seen_plants") or 0
+    last_seen_plants = (verified.get("last_seen_plants") or 0) + (verified.get("last_seen_ripe") or 0)
     last_seen_counts = verified.get("last_seen_counts") if isinstance(verified.get("last_seen_counts"), dict) else {}
     first = sum(sown.values()) >= 4 or (visible and standing >= 4) or (not visible and last_seen_plants >= 4)
     cage = sheet.get("cage")

@@ -310,7 +310,13 @@ function M.new(G,E)
             local multiplier=memory and memory:GetFoodMultiplier(item.prefab) or 1
             local effects=(edible.healthvalue>=0 and edible.sanityvalue>=0) or eater:DoFoodEffects(item)
             local age=item.components.perishable
-            foods[#foods+1]={guid=item.GUID,prefab=item.prefab,
+            local fresh_days
+            if age and age.perishtime and age.perishremainingtime and G.TUNING
+                    and G.TUNING.PERISH_FRESH and (G.TUNING.TOTAL_DAY_TIME or 0)>0 then
+                fresh_days=math.max(0,age.perishremainingtime-age.perishtime*G.TUNING.PERISH_FRESH)
+                    /G.TUNING.TOTAL_DAY_TIME
+            end
+            foods[#foods+1]={guid=item.GUID,prefab=item.prefab,base_fresh_days=fresh_days,
                 freshness_ratio=age and age.GetPercent and age:GetPercent() or nil,
                 freshness=age and age.IsFresh and age.IsStale and (age:IsFresh() and "fresh" or age:IsStale() and "stale" or "spoiled") or nil,
                 count=item.components.stackable and item.components.stackable:StackSize() or 1,

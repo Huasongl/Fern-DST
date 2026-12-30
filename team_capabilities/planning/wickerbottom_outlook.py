@@ -833,8 +833,8 @@ def farm_status(obs: dict[str, Any]) -> dict[str, Any]:
         out["田间阻塞提示"] = blockers
 
     verified = farm.get("verified") if isinstance(farm.get("verified"), dict) else {}
-    if farm.get("near_home") is False:
-        away_info: dict[str, Any] = {"说明": "离田仅当前不可见，不否定历史实绩，返营8格内复查"}
+    if farm.get("field_view") in ("partial", "unseen") or ("field_view" not in farm and farm.get("near_home") is False):
+        away_info: dict[str, Any] = {"说明": "当前只见局部或未见田，不否定历史实绩，去地块中心复查"}
         if verified.get("last_seen_day"):
             away_info["上次田边核实天"] = verified["last_seen_day"]
         if verified.get("last_seen_plants") is not None:

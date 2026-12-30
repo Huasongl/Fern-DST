@@ -452,6 +452,10 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 helmet=head and head.prefab,armor_left=armor and armor:GetPercent(),
                 x=x,z=z,time=E.now()}
             inst._jev_last_hit=event
+            local chase=inst._jev_tree_chase
+            if chase and event.attacker_guid==chase.guid and event.time-chase.seen<15 then
+                chase.hits=chase.hits+1
+            end
             trace("buddy_hit",event)
         end)
     end
@@ -1370,6 +1374,58 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         return threats
     end
+    -- A temporary break in targeting isn't a new fight. This state is local to
+    -- one actor and never survives a world reload.
+    function E.track_tree(r,threats,escape,now)
+        local a=r.buddy
+        for _,h in ipairs(threats) do
+            if (h.prefab=="leif" or h.prefab=="leif_sparse") and h.targeting_buddy and h.guid then
+                local t=a._jev_tree_chase
+                if not t or t.guid~=h.guid or now-t.seen>15 then
+                    t={guid=h.guid,started=now,hits=0,restarts=0,blocked={},stalls=0}
+                    a._jev_tree_chase=t
+                    if trace then trace("tree_chase",{buddy_guid=a.GUID,guid=h.guid,time=now}) end
+                end
+                if escape.tree~=t then
+                    escape.tree=t
+                    t.restarts=t.restarts+1
+                end
+                t.seen,t.x,t.z=now,h.x,h.z
+                local x,z=E.position(a)
+                if t.goal and now-t.since>=1.5 then
+                    if (x-t.ax)^2+(z-t.az)^2<.5^2 and (x-t.goal.x)^2+(z-t.goal.z)^2>1 then
+                        table.insert(t.blocked,{x=t.goal.x,z=t.goal.z,until_time=now+6})
+                        t.stalls=t.stalls+1
+                        if #t.blocked>4 then table.remove(t.blocked,1) end
+                        escape.destination=nil
+                    end
+                    t.goal=nil
+                end
+                if not t.goal then t.ax,t.az,t.since=x,z,now end
+                -- Do not touch a spectator, an expired lease, a light or a different helmet.
+                if r.host_return and not r.lease_expired and r.is_self and a==r.player and E.is_host_manager(a)
+                        and (h.x-x)^2+(h.z-z)^2<=100 and now>=(t.check or 0) then
+                    t.check=now+1
+                    local inv=a.components.inventory
+                    local head=inv and inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)
+                    if inv and (not head or head.prefab=="footballhat" or head.prefab=="beefalohat")
+                            and not (a.sg and a.sg:HasStateTag("busy")) then
+                        local best,percent=nil,0
+                        for _,i in ipairs(inv:FindItems(function(v) return v.prefab=="footballhat"
+                                and v:IsValid() and v.components.armor~=nil end)) do
+                            local p=i.components.armor:GetPercent()
+                            if p>percent then best,percent=i,p end
+                        end
+                        local armor=head and head.components.armor
+                        local left=armor and armor:GetPercent() or 0
+                        if best and left<=.30 and percent>left then inv:Equip(best) end
+                    end
+                end
+                return
+            end
+        end
+        escape.tree=nil
+    end
     function E.escape_point(a,threats,escape)
         local x,z=E.position(a)
         return perception.escape_point(a,threats,G.TheSim:FindEntities(x,0,z,20,nil,{"INLIMBO","FX","DECOR"}),escape)
@@ -1590,7 +1646,26 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         state.enemies=native.enemies(a,player,entities)
         local hit=a._jev_last_hit
-        if hit and E.now()-hit.time<30 then state.recent_hit=hit end
+        if hit and E.now()-hit.time<30 then
+            state.recent_hit={}
+            for k,v in pairs(hit) do state.recent_hit[k]=v end
+            state.recent_hit.age=E.now()-hit.time
+        end
+        local t=a._jev_tree_chase
+        if t and E.now()-t.seen<30 then
+            local lock="out_of_view"
+            local e=G.Ents[t.guid]
+            if e and e:IsValid() and e.components.combat and E.distance(a,e)<=20 then
+                lock=e.components.combat.target==a and "targeting" or "not_targeting"
+            end
+            local head=a.components.inventory:GetEquippedItem(G.EQUIPSLOTS.HEAD)
+            local armor=head and head.components.armor
+            local raw=hit and hit.attacker_guid==t.guid and hit.time>=t.started and hit.raw_damage
+            state.tree_chase={guid=t.guid,x=t.x,z=t.z,lock=lock,last_seen_s=E.now()-t.seen,
+                interruptions=t.restarts,hits=t.hits,stalls=t.stalls,exit=t.goal,
+                similar_hits=armor and head.prefab=="footballhat" and armor.condition and raw and raw>0
+                    and math.floor(armor.condition/(raw*.8)) or nil}
+        end
         state.guarding=r.guard_enemy~=nil
         if a.prefab=="wendy" then
             E.sister_status(a,state)

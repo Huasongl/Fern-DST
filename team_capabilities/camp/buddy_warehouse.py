@@ -349,6 +349,33 @@ def _duo_transfer(g, row):
     return sum(item["count"] for item in chest["items"] if item["prefab"] == name) >= n
 
 
+class BinRefusal(ValueError):
+    """Public, stable reasons only. Never serialize arbitrary validation errors."""
+
+
+def keeper_moves(o):
+    """Snapshot limits for the solo librarian's own tagged materials bin."""
+    from team_capabilities.camp.buddy_stockpile import SOLO_STORES, NURSERY_STORES, supplies_chest
+    farm, actor = o.get("farm") or {}, o.get("buddy") or {}
+    if (not farm.get("solo_keeper") or o.get("host_manager") is not True
+            or o.get("buddy_id") != "buddy2" or actor.get("prefab") != "wickerbottom"
+            or not actor.get("guid") or actor["guid"] != (o.get("owner") or {}).get("guid")
+            or "storage" not in (o.get("capabilities") or ()) or not farm.get("team_storage")
+            or farm.get("has_supplies_bin") is not True):
+        return {}
+    box = supplies_chest(o, duo=True)
+    if not box or not _valid(box.get("distance")) or box["distance"] > 8:
+        return {}
+    bag, bank = _counts(actor.get("inventory")), Counter()
+    for item in box["items"] or ():
+        bank[item["prefab"]] += item["count"]
+    allowed = set(SOLO_STORES) | NURSERY_STORES
+    room = _qty(actor.get("free_slots")) + _qty(actor.get("pack_free_slots"))
+    return {"container_guid": box["guid"], "building_id": "building:" + str(box["guid"]),
+            "deposit": {k:n for k,n in bag.items() if k in allowed and _qty(box.get("free_slots"))},
+            "withdraw": {k:n for k,n in bank.items() if k in allowed and (room or bag[k])}}
+
+
 def check_storage(plan,row):
     """Model-produced storage actions must target the same verified bin as local actions."""
     if (row.get("interaction") or {}).get("mode")!="autonomous":
@@ -361,6 +388,16 @@ def check_storage(plan,row):
     from common.companion_transfer import container_guid_for
     from team_capabilities.food.buddy_fields import field_plan
     g=moves[0]
+    if (o.get("farm") or {}).get("solo_keeper") and g.get("type") in ("deposit", "withdraw"):
+        if len(moves) != 1:
+            raise BinRefusal("one_transfer_per_observation")
+        options = keeper_moves(o)
+        if not options or container_guid_for(g, o.get("places")) != options["container_guid"]:
+            raise BinRefusal("recheck_owned_bin_range_or_contents")
+        amount = g.get("count", 1)
+        if type(amount) is not int or not 0 < amount <= options[g["type"]].get(g.get("prefab"), 0):
+            raise BinRefusal("check_material_quantity_or_free_slots")
+        return
     if len(moves)==1 and _duo_transfer(g, row):
         return
     if len(moves)==1 and (o.get("farm") or {}).get("team_storage"):

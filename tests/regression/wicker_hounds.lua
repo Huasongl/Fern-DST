@@ -160,6 +160,19 @@ do
     a._jev_companion_terrain=nil
     local step=E.escape_point(a,h,{})
     assert(step and step.x>0 and step.z>3 and step.x^2<step.z^2,"leave via the slanted shore")
+    local old=unit(9,"footballhat",0,0)
+    old.components.armor={GetPercent=function() return .12 end}
+    inv.head=old
+    inv.items={hat}
+    local esc={}
+    E.track_tree(r,h,esc,12)
+    assert(inv.head==hat and esc.tree.restarts==1)
+    esc.tree.goal=step
+    E.track_tree(r,h,esc,14)
+    local other=E.escape_point(a,h,esc)
+    assert(esc.tree.stalls==1 and other and (other.x-step.x)^2+(other.z-step.z)^2>=9)
+    E.track_tree(r,h,{},17)
+    assert(esc.tree.restarts==2)
     path.IsClear=function(_,ax,ay,az,x,_,z) return x>3 and math.abs(z)<.1 end
     assert(not E.escape_point(a,h,{}),"never route through the treeguard")
     path.IsClear=no

@@ -455,6 +455,15 @@ function M.new(G,E)
             return distance_sq
         end
         local x,z=E.position(a)
+        local function jammed(px,pz)
+            local t=escape and escape.tree
+            if t then
+                for _,p in ipairs(t.blocked) do
+                    if p.until_time>t.seen and (px-p.x)^2+(pz-p.z)^2<3^2 then return true end
+                end
+            end
+            return false
+        end
         local start=clearance(x,z)
         local best,score=nil,start
         local goal=escape and escape.goal
@@ -482,7 +491,7 @@ function M.new(G,E)
         end
         for _,point in ipairs(a._jev_companion_terrain.points) do
             local distance=clearance(point.x,point.z)
-            if distance>start and segment(a,point.x,point.z,data.hazards,true) then
+            if distance>start and not jammed(point.x,point.z) and segment(a,point.x,point.z,data.hazards,true) then
                 if distance>score then best,score=point,distance end
                 if goal and length>ARRIVAL_RADIUS and distance>=clearance_goal^2 then
                     local px,pz=point.x-x,point.z-z
@@ -541,7 +550,7 @@ function M.new(G,E)
                     for _,step in ipairs({12,8,5,3.25}) do
                         local px,pz=x+step*math.cos(angle),z+step*math.sin(angle)
                         local d=clearance(px,pz)
-                        if d>score and segment(a,px,pz,data.hazards,true) then
+                        if d>score and not jammed(px,pz) and segment(a,px,pz,data.hazards,true) then
                             best,score={x=px,z=pz,id="shore:"..i..":"..step},d
                         end
                     end
@@ -563,7 +572,7 @@ function M.new(G,E)
                         for _,step in ipairs({12,8,5,3.25}) do
                             local px,pz=x+ux*step,z+uz*step
                             local d=clearance(px,pz)
-                            if d>score and d>initial and segment(a,px,pz,others,true) then
+                            if d>score and d>initial and not jammed(px,pz) and segment(a,px,pz,others,true) then
                                 best,score={x=px,z=pz,id="shore_side:"..i..":"..step},d
                             end
                         end

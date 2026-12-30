@@ -139,6 +139,22 @@ own("seeds",9,{farmplantable={}})
 own("farm_hoe",1,{farmtiller={}})
 objects={}
 local farm=require("jev_home_farm").new(G,E,push)
+do
+    local box=entity(985,"treasurechest")
+    box.components.container={}
+    G.Ents[985]=box
+    a.userid,a._jev_companion_owner="alice","alice"
+    local slot=a._jev_companion_slot
+    slot.host_manager,slot.solo_host,slot.camp_manager=true,yes,yes
+    E.is_host_manager=yes
+    farm.mark_bin(a,box,true)
+    assert(farm.scan(a).solo_keeper)
+    slot.solo_host=no
+    assert(not farm.scan(a).solo_keeper)
+    G.Ents[985]=nil
+    a.userid,a._jev_companion_owner=nil,nil
+    slot.host_manager,slot.solo_host,slot.camp_manager=nil,nil,nil
+end
 for i=1,8 do
     local r=farm.scan(a)
     local opt=r.options[1]
@@ -178,6 +194,14 @@ do
     junk.x,junk.z=-91.9,-36.1
     objects={junk}
     assert(farm.scan(a).need_shovel)
+    local full=farm.scan(a)
+    assert(full.field_view=="full" and full.verified.last_plots[1].cells[1]:find("farm_soil_debris"))
+    a.x=-83
+    assert(farm.scan(a).field_view=="partial")
+    a.x=-77
+    local away=farm.scan(a)
+    assert(away.near_home and away.field_view=="unseen" and #away.verified.last_plots[1].cells==1)
+    a.x=-89
     junk.x=-92.1
     assert(not farm.scan(a).need_shovel)
     a.x,a.z,junk.x,junk.z=0,0,0,0
