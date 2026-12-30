@@ -133,11 +133,16 @@ function M.new(options)
 end
 
 local goals={
-    survive="自主合作生存，出生门附近安全建家，采集备料、种田做饭、储粮过冬。",
+    survive="自主生存，按实际角色备光、找食物、探图和准备装备。能自给后建家、种田做饭、储粮过冬。有队友就共用营地，按位置和余料互补。",
     explore="先保三值和照明，白天探索不同区域，带回营地缺少的基础物资，不反复搜空区。",
     camp="优先建立安全营地，准备科技、石火坑、烹饪锅和仓储，保持稳定食物来源。",
     winter="先保温饱和照明，储粮备冬，安全时收集犬牙，在远离营地处布防。"
 }
+
+-- A preset chooses whom to spawn, never their jobs.
+function M.default_goal(kind)
+    return goals[kind] or goals.survive
+end
 
 -- Only the player hosting this world can wake the local controller.
 function M.host(G,get,notice)
@@ -158,7 +163,7 @@ function M.host(G,get,notice)
         notice("该队伍选项已移除，请在模组设置中重新选择。四人托管请选房主小克（薇克巴顿）。")
         return
     end
-    local goal=goals[get("buddy_goal")] or goals.survive
+    local goal=M.default_goal(get("buddy_goal"))
     local host=wendy and roles[1] or wicker and librarian
     if wicker and (mode~="auto" or not G.ThePlayer or G.ThePlayer.prefab~=host.prefab) then
         notice("房主小克需要选薇克巴顿和召唤并自主生存。未托管，未额外召唤。")
@@ -169,22 +174,7 @@ function M.host(G,get,notice)
             notice("房主肥鱼需要选温蒂和召唤并自主生存。未托管，未额外召唤。")
             return
         end
-        if team=="host_duo" then
-            goal=goal.."肥鱼和小克双人协作，肥鱼优先采集狩猎，小克优先建家、种植和做饭。根据库存和距离互相补位，避免重复施工。"
-        elseif team=="host_wendy" then
-            goal="温蒂独立生存，依次采集、制作工具、建科学机器、烧炭、建锅做饭，储备过冬。独自完成，每次专注一项任务。"
-        end
     end
-    if team=="host_wicker" then
-        goal="薇克巴顿单人建家，按现场条件安排三餐、作物育种与稳定理智来源，独立备冬。"
-    elseif pair then
-        goal=goal.."薇克巴顿侧重种田、育种和做饭，温蒂侧重探索、采集和狩猎。根据库存和距离互相补位。"
-    elseif team=="host_wicker_squad" then
-        goal=goal.."肥鱼优先供肉起锅，小克并行建家育种，阿吉采集移栽，小妮先采矿备装、狩猎供肉，吃上锅料理后再护卫。共用营地，按需补位。"
-    elseif team=="squad" then
-        goal=goal.."肥鱼觅食，小克建家，阿吉移栽，小妮先备装和狩猎，供餐稳定后再护卫。"
-    end
-    if team=="duo" then goal=goal.."肥鱼外出，小克管农田和后勤。" end
     local ok,key=G.pcall(require,"jev_buddy_wake_key")
     if not ok or type(key)~="string" or #key~=64 or not key:match("^%x+$") then
         notice("自动启动未配对，请运行 Windows 安装包的 Install.cmd。仍可手动启动。")

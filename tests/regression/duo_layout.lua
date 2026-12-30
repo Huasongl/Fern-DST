@@ -2,6 +2,13 @@ package.path="Fern-DST/mods/team_capabilities/scripts/?.lua;"..package.path
 local Start=require("jev_buddy_start")
 local function yes() return true end
 local function no() return false end
+local opening=Start.default_goal("survive")
+assert(opening:find("探图") and opening:find("装备") and opening:find("共用营地"))
+assert(Start.default_goal("unknown")==opening)
+assert(Start.default_goal("winter")~=opening and Start.default_goal("explore")~=opening)
+for _,name in ipairs({"小克","肥鱼","温蒂","薇克巴顿","阿吉","小妮"}) do
+    assert(not opening:find(name))
+end
 local function check_start(preset,prebound,wrong)
     local f=Start.new{team=preset,mode="auto",goal="survive"}
     local c={control={revision=0},deleting={},children={},summon_queue={},roster={}}
