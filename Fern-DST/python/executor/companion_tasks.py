@@ -2373,6 +2373,9 @@ class CompanionTasks:
                 roast_cap = (kind == "eat" and target["prefab"] in ("green_cap_cooked", "blue_cap_cooked")
                              and not any(f.get("prefab") == target["prefab"] and f.get("freshness", "fresh") == "fresh"
                                          for f in observed.get("foods") or ()))
+                roast_monster = (kind == "eat" and target["prefab"] == "cookedmonstermeat"
+                                 and not any(f.get("prefab") == "cookedmonstermeat" for f in observed.get("foods") or ())
+                                 and any(f.get("prefab") == "monstermeat" for f in observed.get("foods") or ()))
                 if roast_cap:
                     actor = observed["buddy"]
                     raw_cap = target["prefab"].removesuffix("_cooked")
@@ -2385,7 +2388,7 @@ class CompanionTasks:
                     if (observed.get("can_roast_acorn") is not True or observed.get("is_self")
                             or not (observed["buddy"].get("inventory") or {}).get("acorn")):
                         return task, "needs_replan", {"reason": "food_not_carried_or_inedible:acorn"}
-                elif kind == "eat" and not any(row.get("prefab") == target["prefab"] for row in observed.get("foods", [])):
+                elif kind == "eat" and not roast_monster and not any(row.get("prefab") == target["prefab"] for row in observed.get("foods", [])):
                     return task, "needs_replan", {"reason": "food_not_carried_or_inedible:" + target["prefab"]}
                 if kind == "heal" and not any(row.get("prefab") == target["prefab"] for row in observed.get("healers", [])):
                     return task, "needs_replan", {"reason": "healer_not_carried:" + target["prefab"]}
@@ -2415,7 +2418,7 @@ class CompanionTasks:
                                     "products": [], "timeout_seconds": 8}))
                                 continue
                         return task, "needs_replan", {"reason": "target_buddy_out_of_range"}
-                roast = roast_nut or roast_cap or (kind=="eat" and target["prefab"] in ROAST_ONLY_MEATS)
+                roast = roast_nut or roast_cap or roast_monster or (kind=="eat" and target["prefab"] in ROAST_ONLY_MEATS)
                 # Lua validates the cooker again at execution and fails closed if it is gone.
                 if roast and observed.get("is_self"):
                     return task,"needs_replan",{"reason":"need_lit_fire"}
@@ -2433,7 +2436,8 @@ class CompanionTasks:
                 record.setdefault("transfer_key", uuid.uuid4().hex)
                 if roast and target["count"]>1:
                     record["single_roasts"] = True
-                return task, kind, {"prefab": raw_cap if roast_cap else target["prefab"],
+                portion = raw_cap if roast_cap else "monstermeat" if roast_monster else target["prefab"]
+                return task, kind, {"prefab": portion,
                                    "total_count": 1 if roast else target["count"] - len(record.get("side_meals", ())),
                                    "task_key": record["transfer_key"],
                                    **({"container_guid": target["container_guid"]} if kind in STORAGE_TARGETS else {}),
@@ -2459,7 +2463,21 @@ class CompanionTasks:
                 visible = [r for r in observed.get("nearby", ()) if _nearby_matches(r, target)]
                 workable = [r for r in observed.get("work_targets", ()) if _work_matches(r, target)]
                 def accessible(r):
-                    return not self.search.shore_check(r.get("x"), r.get("z"))
+                    shore = self.search.shore_check(r.get("x"), r.get("z"))
+                    if not shore:
+                        return True
+                    # A coastal cell centre may be wet while a drop at the
+                    # player's feet is on land. Only attempt that native pickup.
+                    if (shore != "blocked_destination" or r.get("kind") != "pickup"
+                            or r.get("can_take") is not True or not r.get("guid")
+                            or r["guid"] in (observed.get("_team_claimed_guids") or ())
+                            or any(r.get(k) for k in ("container_guid","owner","owner_guid","private","reserved"))
+                            or target["prefab"] in (observed.get("_unsafe_products") or ())
+                            or observed.get("escape") or not number(r.get("distance")) or not 0 <= r["distance"] <= 2.5):
+                        return False
+                    pos = observed["buddy"].get("position") or {}
+                    return (all(number(v.get(k)) for v in (pos, r) for k in ("x", "z"))
+                            and math.hypot(pos["x"] - r["x"], pos["z"] - r["z"]) <= 2.5)
                 candidates = [r for r in visible if accessible(r)]
                 works = [r for r in workable if accessible(r)]
                 key = _drop_retry_key(target)

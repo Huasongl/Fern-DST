@@ -130,6 +130,48 @@ class SoloKitchen(unittest.TestCase):
             args=action(target)
             self.assertEqual((args["prefab"],args["total_count"],args.get("roast_nearby")),("monstermeat",1,True))
 
+    def test_cooked_monster_meat_uses_one_raw_portion_or_existing_meal(self):
+        self.o["capabilities"].append("eat")
+        for item in ("monstermeat", "cookedmonstermeat"):
+            self.bag.clear()
+            self.bag[item] = 2
+            self.o["foods"] = [dict(prefab=item,count=2,hunger_delta=18.75,health_delta=-3,sanity_delta=-10)]
+            c = CompanionTasks()
+            plan = dict(goal="烤熟吃", tasks=[dict(id="food",priority=1,title="熟肉",
+                        target=dict(type="eat",prefab="cookedmonstermeat",count=2))])
+            c.adopt(validate_plan(plan,self.f.row),self.o)
+            _,op,args = c.next_action(self.o)
+            self.assertEqual((op,args["prefab"]),("eat",item))
+            self.assertEqual(bool(args.get("roast_nearby")),item == "monstermeat")
+            self.assertEqual(args["total_count"],1 if item == "monstermeat" else 2)
+
+    def test_shoreline_pickup_is_only_for_unclaimed_drops_at_feet(self):
+        self.b.update(position=dict(x=308.15,z=21.34))
+        for extra in ({},dict(distance=6),dict(owner_guid=2),dict(x=317),dict(can_take=False)):
+            row = dict(guid=116910,kind="pickup",x=310.2,z=20.4,distance=2.26,
+                       prefab="meat",product="meat",can_take=True)
+            row.update(extra)
+            self.o["nearby"] = [row]
+            c = CompanionTasks()
+            plan = dict(goal="收肉",tasks=[dict(id="loot",priority=1,title="收肉",
+                        target=dict(type="inventory",prefab="meat",count=1,allow_search=False,pickup_guid=116910))])
+            c.adopt(validate_plan(plan,self.f.row),self.o)
+            c.search.shore_check = Mock(return_value="blocked_destination")
+            _,op,args = c.next_action(self.o)
+            self.assertEqual(op=="collect",not extra, (op,args,extra))
+
+    def test_explicit_manure_refuel(self):
+        self.o["capabilities"].append("refuel")
+        self.o["places"]["buildings"][1]["arrived"] = True
+        for fuel in ("poop","guano"):
+            self.bag[fuel] = 2
+            c = CompanionTasks()
+            plan = dict(goal="续火",tasks=[dict(id="fuel",priority=1,title="续火",
+                        target=dict(type="refuel",building_id="building:11",fuel_prefab=fuel,count=2))])
+            c.adopt(validate_plan(plan,self.f.row),self.o)
+            _,op,args = c.next_action(self.o)
+            self.assertEqual((op,args.get("fuel_prefab")),("refuel",fuel))
+
     def test_leafy_meat_can_use_nearby_fire_without_requiring_one(self):
         self.o["capabilities"] += ["eat","hunger"]
         self.b.update(hunger=5)

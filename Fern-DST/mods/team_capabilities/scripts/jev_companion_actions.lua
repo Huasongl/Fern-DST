@@ -17,7 +17,7 @@ local function is_burnt(e) return e:HasTag("burnt") and not HEARTH_PREFABS[e.pre
 local DEPLOYABLES={dug_grass=true,dug_sapling=true,dug_berrybush=true,dug_berrybush2=true,dug_berrybush_juicy=true,pinecone=true,acorn=true,twiggy_nut=true}
 local FERTILIZERS={spoiled_food=true,poop=true,guano=true,compost=true,glommerfuel=true}
 local DRYABLE_MEATS={meat=true,smallmeat=true,monstermeat=true,drumstick=true,froglegs=true,fishmeat=true,fishmeat_small=true}
-local FUEL_PREFABS={log=true,charcoal=true,pinecone=true,twiggy_nut=true,twigs=true,cutgrass=true,nitre=true}
+local FUEL_PREFABS={log=true,charcoal=true,pinecone=true,twiggy_nut=true,twigs=true,cutgrass=true,nitre=true,poop=true,guano=true}
 local SAFE_MEALS={
     meatballs=true,ratatouille=true,perogies=true,baconeggs=true,bonestew=true,
     honeyham=true,honeynuggets=true,taffy=true,trailmix=true,dragonpie=true,
@@ -709,6 +709,11 @@ function M.new(G,E)
                     return push(a,q,cook)
                 end
             end
+        end
+        -- A raw monster meat fallback costs health and sanity. An order to
+        -- roast must not silently eat it if the cooker disappears.
+        if args.roast_nearby and item.prefab=="monstermeat" then
+            return false,"need_lit_fire"
         end
         -- The planner already chose this meal. At starvation, a missing
         -- cooker must not make a fresh, edible portion impossible to eat.

@@ -333,6 +333,12 @@ local function optional_meal(raw,cooked,lit)
     meat.prefab=raw
     a._jev_cooking_fire=lit and 7 or nil
     c.hunger.current=0
+    if not lit and raw=="monstermeat" then
+        local before=#pushed
+        local ok,reason=B.start(a,job,host)
+        assert(not ok and reason=="need_lit_fire" and before==#pushed)
+        return
+    end
     assert(B.start(a,job,host))
     if lit then
         local cook=pushed[#pushed]
