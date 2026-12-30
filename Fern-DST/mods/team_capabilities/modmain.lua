@@ -12,6 +12,7 @@ local Skills=require("jev_skill_command")
 local Pairing=require("jev_bridge_pairing")
 local MOD_DIR=type(MODROOT)=="string" and MODROOT or ""
 local NS="jev_ai_companion"
+require("jev_farm_grid").install(G,AddAction,AddStategraphActionHandler)
 Assets={
     Asset("ANIM","anim/skin_deepseek.zip"),
     Asset("ANIM","anim/skin_gemini.zip"),
@@ -103,6 +104,7 @@ local function install_server(world)
     local auto=(GetModConfigData("buddy_start") or "auto")=="auto"
     local opts={
         host_wicker=team=="host_wicker_squad" and auto,
+        duo_wicker=team=="host_duo_wicker" and auto,
         solo_wicker=team=="host_wicker" and auto,
         host_wendy=(team=="host_wendy" or team=="host_duo" or team=="host_duo_wicker") and auto,
         scan_radius=mod_number("scan_radius",20,10,25),

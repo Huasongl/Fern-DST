@@ -26,10 +26,26 @@ function M.attach(bell)
     end
 end
 
+-- Klei also registers spawned player prefabs in AllPlayers. Permit only
+-- our own managed NPCs alongside the host, never another human or unknown bot.
+function M.host_party(G,a)
+    local found=false
+    for _,p in ipairs(G.AllPlayers or {}) do
+        if p==a then
+            found=true
+        elseif not a.userid or a.userid=="" or (p.userid and p.userid~="")
+            or not p._jev_companion_slot or p._jev_companion_slot.host_manager
+            or p._jev_companion_owner~=a.userid or p._jev_companion_created_for~=a.userid then
+            return false
+        end
+    end
+    return found
+end
+
 function M.new(G,E,push)
     local B={}
-    local function solo(a)
-        return a.userid and G.AllPlayers and #G.AllPlayers==1 and G.AllPlayers[1]==a
+    local function managed(a)
+        return a.userid and a.userid~="" and M.host_party(G,a)
             and E.is_host_manager and E.is_host_manager(a) and G.TheSim
             and G.ACTIONS.USEITEMON and G.ACTIONS.STOPUSINGITEM
     end
@@ -100,7 +116,7 @@ function M.new(G,E,push)
     end
 
     function B.scan(a,entities)
-        if not solo(a) then return end
+        if not managed(a) then return end
         local bell,linked,other=bells(a)
         local rows={}
         local info={radius=radius(),animals=rows,other_bond=other or false,
@@ -129,11 +145,11 @@ function M.new(G,E,push)
         local args=q.args
         local e=G.Ents[args.target_guid]
         local bind=args.bell_action=="bind"
-        if not solo(a) or not visible(a,e) then return false,"beefalo_unavailable" end
+        if not managed(a) or not visible(a,e) then return false,"beefalo_unavailable" end
         if not bind and args.bell_action~="release" then return false,"invalid_bell_action" end
         local bell=bells(a)
         local function valid()
-            if not solo(a) or not visible(a,e) then return false end
+            if not managed(a) or not visible(a,e) then return false end
             local current,linked=bells(a)
             return current==bell and (bind and not linked and can_bind(e) or not bind and linked==e)
         end

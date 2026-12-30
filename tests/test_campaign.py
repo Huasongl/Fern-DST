@@ -370,6 +370,21 @@ class Campaign(unittest.TestCase):
                          dict(type="move_to",x=226,z=32,arrival_radius=4))
         self.assertEqual(approach_deposit(o,ore,48),approach_deposit(o,ore,78))
 
+    def test_strategy_rebuilds_on_join_and_leave_without_losing_geography(self):
+        rows = crew()
+        for r in rows.values():
+            r["interaction"]["enabled"] = False
+        director = Director()
+        for size in (2, 3, 4, 3):
+            group = dict(list(rows.items())[:size])
+            self.assertTrue(director.update(group, 10, None, None))
+            self.assertEqual(set(director.current["actors"]), set(group))
+            self.assertIsNone(director.sid)
+            director.sid = "previous-roster"
+        self.assertTrue(list(director.survey.resource_sites("goldnugget")))
+        self.assertFalse(director.update({"buddy1":rows["buddy1"]}, 11, None, None))
+        self.assertIsNone(director.sid)
+
     def test_rejoin_keeps_survey_but_not_commands_and_new_world_clears(self):
         d=Director()
         rows=crew()

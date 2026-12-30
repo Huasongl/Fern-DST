@@ -55,7 +55,7 @@ for _,name in ipairs({"host_wendy","host_duo","host_duo_wicker","duo","squad","f
     assert(choices[name],name)
 end
 local function check_roster(preset,size,owner)
-    local team=Start.new{team=preset,mode=opts.buddy_start,goal="survive"}
+    local team=Start.new{team=preset,mode=opts.buddy_start,goal="survive",host_prefab=owner==2 and "wickerbottom" or "wendy"}
     local c={control={revision=0},deleting={},children={},summon_queue={},roster={}}
     function c:fetch_roster(cb) cb(true) end
     local names={"肥鱼","小克","阿吉","小妮"}
@@ -77,6 +77,7 @@ end
 check_roster(opts.buddy_team,4,2)
 check_roster("host_duo",2,1)
 check_roster("host_duo_wicker",2,1)
+check_roster("host_duo_wicker",2,2)
 check_roster("host_wendy",1,1)
 check_roster("squad",4,5)
 local warned=false
@@ -94,6 +95,10 @@ local hostenv={ThePlayer=owner,TheNet={GetIsHosting=yes,IsDedicated=no},TheWorld
 local W=require("jev_companion_world")
 local manager=W.new(hostenv,nil,nil,nil,nil,{host_wicker=true})
 assert(manager.is_host_manager(owner))
+local dual=W.new(hostenv,nil,nil,nil,nil,{duo_wicker=true,host_wendy=true})
+assert(dual.is_host_manager(owner) and not dual.wicker_squad)
+assert(not dual.is_host_manager({userid="guest",prefab="wickerbottom"}))
+assert(Start.host(hostenv,function(k) if k=="buddy_team" then return "host_duo_wicker" end return opts[k] end,error))
 assert(not manager.is_host_manager({userid="guest",prefab="wickerbottom"}))
 assert(not W.new(hostenv,nil,nil,nil,nil,{host_manager=true}).is_host_manager(owner))
 local tick=assert(Start.host(hostenv,function(k) return opts[k] end,error))
@@ -238,4 +243,23 @@ E.valid_point=function(_,x,z) return x>0 end
 assert(B.candidates(G,E,a,"cookpot",0,0,6)[1].x>0)
 G.TheWorld.Map.GetTileAtPoint=function() return 55 end
 assert(#B.candidates(G,E,a,"cookpot",0,0,6)==0 and #R.sites(area,"dug_grass")==0)
+do
+    local host={userid="owner",components={inventory={FindItems=function() return {} end}}}
+    local env={AllPlayers={host},TheSim={},TheWorld={state={}},ACTIONS={USEITEMON={},STOPUSINGITEM={}}}
+    local bell=require("jev_beefalo_bell").new(env,{is_host_manager=function(a) return a==host end})
+    assert(bell.scan(host,{}))
+    for i=1,4 do
+        local npc={_jev_companion_slot={},_jev_companion_owner=host.userid,_jev_companion_created_for=host.userid}
+        table.insert(env.AllPlayers,npc)
+        assert(bell.scan(host,{}))
+        assert(not bell.scan(npc,{}))
+        npc._jev_companion_created_for="other"
+        assert(not bell.scan(host,{}))
+        npc._jev_companion_created_for=host.userid
+    end
+    table.insert(env.AllPlayers,{userid="another"})
+    assert(not bell.scan(host,{}))
+    env.AllPlayers={host,{}}
+    assert(not bell.scan(host,{}))
+end
 print("duo and layout checks passed")

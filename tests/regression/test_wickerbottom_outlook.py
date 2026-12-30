@@ -51,9 +51,9 @@ class WickerbottomOutlookTests(unittest.TestCase):
         self.assertNotIn("按随身首锅缺炭",camp_facts(dict(observation=obs))["制炭复查"])
         self.assertEqual(sanity_check(obs)["园艺量产复查"]["抵消一次园艺书尚缺理智"], 0)
 
-    def test_wickerbottom_guide_fits_window_and_covers_core_lessons(self):
+    def test_wickerbottom_guide_covers_core_lessons(self):
         guide = solo_guide(Path(".agents/skills/play-dst"), "wickerbottom")
-        self.assertLessEqual(len(guide), 6000)
+        self.assertIn("联机无鼠标验收", guide)
         for phrase in (
             "我不能睡觉",
             "薇克巴顿",
@@ -78,12 +78,12 @@ class WickerbottomOutlookTests(unittest.TestCase):
             "trial_only",
             "book_horticulture",
             "农耕验收",
-            "D2 备种",
-            "D3 开田",
-            "D4 首播 4 株",
-            "D6 前养护",
-            "D8 首收+备笼捕鸟",
-            "D10 定向留种复种",
+            "顺路备种",
+            "有余力开田",
+            "首播 4 株前",
+            "出苗后养护",
+            "首收与备笼捕鸟",
+            "定向留种复种",
             "bookstation",
             "green_cap_cooked",
             "blue_cap_cooked",

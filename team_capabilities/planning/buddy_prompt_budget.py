@@ -13,8 +13,6 @@ import re
 import threading
 from typing import Any
 
-# Budget defaults aligned with buddy_config.py (guide_max_chars = 6000).
-DEFAULT_GUIDE_MAX_CHARS = 6000
 DEFAULT_PROMPT_MAX_CHARS = 4500
 DEFAULT_VITAL_THRESHOLD = 3.0
 DEFAULT_POSITION_MOVE_THRESHOLD = 8.0
@@ -85,6 +83,23 @@ def _rows(records):
     return {"columns": keys, "rows": [[row.get(k) for k in keys] for row in records]}
 
 
+def _uniform_rows(rows):
+    """Only collapse repeated keys when every record has the exact same fields."""
+    if not isinstance(rows, list) or len(rows) < 3 or not isinstance(rows[0], dict):
+        return rows
+    keys = rows[0].keys()
+    return _rows(rows) if all(isinstance(r, dict) and r.keys() == keys for r in rows) else rows
+
+
+def pack_project_recipes(facts):
+    """Keep live costs and feasibility on every turn. Only the wire representation changes."""
+    projects = facts.get("单件配方")
+    if not isinstance(projects, dict) or len(projects) < 3:
+        return facts
+    table = _rows([dict(prefab=name, **entry) for name, entry in projects.items()])
+    return {**facts, "单件配方": table}
+
+
 def _recipe_index(recipes):
     supported = {k: r for k, r in recipes.items() if _as_dict(r).get("supported")}
     return {
@@ -120,6 +135,9 @@ def compact_planning_context(context: dict) -> dict:
             if shared:
                 row.pop("household")
             view = {k: v for k, v in obs.items() if k not in ("token", "sampled_at", "revision")}
+            buddy = obs.get("buddy")
+            if isinstance(buddy, dict) and "items" in buddy:
+                view["buddy"] = dict(buddy, items=_uniform_rows(buddy["items"]))
             if isinstance(actor.get("supported_capabilities"), list):
                 view.pop("capabilities", None)
             if isinstance(obs.get("recipes"), dict):
@@ -134,6 +152,13 @@ def compact_planning_context(context: dict) -> dict:
                 if key in view:
                     view[key] = _rows(view[key])
             jobs = dict(board)
+            if "tasks" in board:
+                jobs["tasks"] = _uniform_rows(board["tasks"])
+            if isinstance(actor.get("role_history"), list):
+                row["role_history"] = [
+                    dict(r, tasks=_uniform_rows(r["tasks"])) if isinstance(r, dict) and "tasks" in r else r
+                    for r in actor["role_history"]
+                ]
         else:
             # Peers are context only. Keep handoff, danger and map information,
             # never private orders, history, catalogs or action transcripts.
@@ -993,7 +1018,6 @@ __all__ = [
     "CRITICAL_SANITY_PCT",
     "CRITICAL_TEMP_HIGH",
     "CRITICAL_TEMP_LOW",
-    "DEFAULT_GUIDE_MAX_CHARS",
     "DEFAULT_POSITION_MOVE_THRESHOLD",
     "DEFAULT_PROMPT_MAX_CHARS",
     "DEFAULT_VITAL_THRESHOLD",

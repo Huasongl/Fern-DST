@@ -1,6 +1,5 @@
 {
   "guide_file": "生存分工.txt",
-  "guide_max_chars": 6000,
   "shared_codex_planner": false,
   "local_routines": true,
   "team_strategy": false,

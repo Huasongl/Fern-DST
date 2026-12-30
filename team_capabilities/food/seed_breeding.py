@@ -101,7 +101,8 @@ def prepare(row, fixtures, home):
         t = craft("hammer" if f.get("need_hammer") else "shovel")
         if t:
             return t
-    if seeds and not f.get("hoe_equipped") and not f.get("empty_mounds") and tile.get("plants",0)<8:
+    if f.get("need_hoe") or (not f.get("grid") and seeds and not f.get("hoe_equipped")
+                              and not f.get("empty_mounds") and tile.get("plants",0)<8):
         t = craft("farm_hoe")
         if t:
             return t

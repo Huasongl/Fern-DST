@@ -809,7 +809,7 @@ def validate_target(target, *, supported=CAPABILITIES):
         return {"type": kind, "recipe_id": rid}
     if kind == "farm_plot":
         key = target.get("plot_id")
-        if not isinstance(key, str) or not re.fullmatch(r"(?:(?:pick|water|tend|fill|weed|split|gather|bird(?:loot|tomato|potato|asparagus|garlic|onion|seeds|check|bait|store|set))_[0-9]{1,16}|feed_[0-9]{1,16}_[a-z_]{1,22}|sow_[0-9]{1,16}_(?:[a-z]{1,20}_)?seeds|(?:plow|till)_-?[0-9]{1,6}_-?[0-9]{1,6})", key):
+        if not isinstance(key, str) or not re.fullmatch(r"(?:(?:pick|water|tend|fill|weed|level|split|gather|bird(?:loot|tomato|potato|asparagus|garlic|onion|seeds|check|bait|store|set))_[0-9]{1,16}|feed_[0-9]{1,16}_[a-z_]{1,22}|sow_[0-9]{1,16}_(?:[a-z]{1,20}_)?seeds|(?:plow|till)_-?[0-9]{1,6}_-?[0-9]{1,6})", key):
             raise ValueError("Expected one observed farm plot option")
         return {"type":kind,"plot_id":key}
     if kind == "pond_fish":
@@ -1669,7 +1669,7 @@ class CompanionTasks:
                 record["fish_done"] = True
                 return True
         if record and task and task["target"]["type"] == "farm_plot":
-            if action["status"]=="completed" and action.get("reason") in {"water_refilled","weed_removed","giant_split","farm_loot_stored","giant_on_ground","tended","fertilized_soil","watered","plow_deployed","tilled","sown","produce_in_inventory"}:
+            if action["status"]=="completed" and action.get("reason") in {"water_refilled","weed_removed","mound_levelled","giant_split","farm_loot_stored","giant_on_ground","tended","fertilized_soil","watered","plow_deployed","tilled","sown","produce_in_inventory"}:
                 record["farm_done"]=True
                 return True
         if record and task and task["target"]["type"] == "dry_meat" and action["status"] == "completed":

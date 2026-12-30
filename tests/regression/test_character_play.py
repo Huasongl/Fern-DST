@@ -34,8 +34,9 @@ class CharacterPlay(TestCase):
                    interaction=self.first["interaction"],long_term_goal="test")
         with patch("team_capabilities.planning.buddy_advisor_bridge.emit_spectator_lines"):
             prompt = self.backend._build_companion_prompt(ctx,session)
+        self.assertIn("duration uses game days", prompt)
         key, value = self.backend.local.pending_guide_hash
-        self.backend._guide_hashes[key] = value
+        self.backend._guide_hashes[key] = (session or "existing", value)
         data, _ = json.JSONDecoder().raw_decode(prompt[prompt.index('{"分工原则"'):])
         for stale in ("肥鱼东","饱食≥50%且","向西逐段","优先派温蒂去沙漠"):
             self.assertNotIn(stale,prompt)
@@ -43,6 +44,116 @@ class CharacterPlay(TestCase):
             self.assertNotIn(stale,prompt)
         self.assertNotIn("专家顾问",data["本轮生存建议"]["buddy1"])
         return data
+
+    def test_complete_guide_on_new_session_and_change_only(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "guide.md"
+            self.backend.local.cfg.update(guide_file=str(path), guide_max_chars=6000)
+            body = "前文" * 5100 + "\n> 本局目标：双田试种\n末尾也重要"
+            path.write_text(body, encoding="utf8")
+            guide = self.prompt()["自主生存指南"]
+            self.assertTrue(guide.endswith(body))
+            self.assertEqual(guide.count("## 开荒与装备"), 1)
+            resumed = self.prompt("existing")
+            self.assertNotIn("自主生存指南", resumed)
+            self.assertEqual(resumed["本局要点"], ["本局目标：双田试种"])
+            self.assertIn("末尾也重要", self.backend.local.full_prompt)
+            self.assertIn("自主生存指南", self.prompt("another"))
+            path.write_text(body + "新线索", encoding="utf8")
+            self.assertTrue(self.prompt("another")["自主生存指南"].endswith("新线索"))
+            self.assertNotIn("自主生存指南", self.prompt("another"))
+            self.assertIn("自主生存指南", self.prompt())
+
+    def test_roundtrip_compact_items_and_task_status(self):
+        from team_capabilities.planning.buddy_prompt_budget import _uniform_rows
+        records = [dict(id=i, target={"name":"含 空格"}, done=False) for i in range(5)]
+        packed = _uniform_rows(records)
+        self.assertEqual([dict(zip(packed["columns"], row)) for row in packed["rows"]], records)
+        records[-1]["urgent"] = True
+        self.assertIs(_uniform_rows(records), records)
+
+    def test_compact_recipes_preserve_live_flags_and_costs(self):
+        from team_capabilities.planning.buddy_prompt_budget import pack_project_recipes
+        recipes = {k: dict(known=True, ready=False, can_prototype=False, 折算后还缺={"log":i})
+                   for i,k in enumerate(["farm_plow_item","heatrock","cookpot"])}
+        before = json.dumps(recipes)
+        result = pack_project_recipes({"单件配方":recipes})["单件配方"]
+        decoded = [dict(zip(result["columns"],row)) for row in result["rows"]]
+        self.assertEqual({r.pop("prefab"):r for r in decoded},recipes)
+        self.assertEqual(json.dumps(recipes),before)
+
+    def test_guide_survives_join_leave_and_character_change(self):
+        self.actor["prefab"] = "wickerbottom"
+        self.prompt()
+        away = self.rows.pop("buddy4")
+        for prefab in ("wickerbottom", "wendy", "wilson"):
+            self.actor["prefab"] = prefab
+            plan = self.prompt("existing")
+            guide = plan["自主生存指南"]
+            self.assertEqual(guide.count("## 开荒与装备"), 1)
+            self.assertEqual("薇克巴顿的园艺量产循环" in guide, prefab == "wickerbottom")
+            self.assertEqual("温蒂的营地复盘" in guide, prefab == "wendy")
+            self.assertEqual(set(plan["开荒与交接"]), set(self.rows))
+            self.assertNotIn("自主生存指南", self.prompt("existing"))
+        self.rows["buddy4"] = away
+        self.assertIn("自主生存指南", self.prompt("existing"))
+        self.rows = {"buddy1": self.first}
+        solo = self.prompt("existing")
+        self.assertIn("开荒与装备", solo["自主生存指南"])
+        self.assertNotIn("队伍独立决策", solo["自主生存指南"])
+        self.assertNotIn("开荒与交接", solo)
+
+    def test_surplus_is_verified_and_capped_at_need_and_inventory(self):
+        from team_capabilities.planning.solo_build import expedition_facts
+        rows = {k: self.rows[k] for k in ("buddy1","buddy2","buddy3")}
+        self.actor["inventory"] = {}
+        self.first["observation"]["recipes"] = {"farm_hoe":dict(supported=True,
+            ingredients=[dict(prefab="flint",count=2)])}
+        for k in ("buddy2", "buddy3"):
+            rows[k]["observation"]["buddy"]["inventory"] = dict(flint=1)
+        accounts = {k: dict(verified=k=="buddy2", available=dict(flint=6)) for k in rows}
+        def offers():
+            return expedition_facts(rows, dict(members=accounts))["buddy1"]["单件可补未交接"]["farm_hoe"]
+        self.assertEqual(offers(), {"buddy2":{"flint":1}})
+        accounts["buddy3"]["verified"] = True
+        self.assertEqual(offers(), {"buddy2":{"flint":1},"buddy3":{"flint":1}})
+        self.assertEqual(self.actor["inventory"], {})
+
+    def test_duo_farm_in_both_persistent_views(self):
+        self.rows = {k:self.rows[k] for k in ("buddy1","buddy2")}
+        a,b = (row["observation"] for row in self.rows.values())
+        a["buddy"].update(prefab="wickerbottom", inventory=dict(seeds=7,cutgrass=5))
+        b["buddy"].update(prefab="wendy", inventory=dict(seeds=1,cutgrass=4))
+        a.update(capabilities=["farm_plot"],farm=dict(fields=0,field_view="full",near_home=True),
+                 recipes=dict(farm_plow_item=dict(supported=True,ingredients=[dict(prefab="cutgrass",count=6)])))
+        self.backend.local.cfg.update(duo_wendy=True,duo_host="buddy1")
+        data = self.prompt()
+        review = data["建家核对"]["农耕验收"]
+        self.assertNotIn("到期未核实", review)
+        self.assertNotIn("下个检查", review)
+        self.assertEqual(review["队友另持未交接"]["seeds"],1)
+        self.assertEqual(review["育种"]["tomato"]["整批双田缺种"],8)
+        self.assertEqual(data["队伍农田"]["buddy1"]["如需开田"]["耕作者再做一台缺"],dict(cutgrass=1))
+        self.first["observation"], self.rows["buddy2"]["observation"] = b,a
+        a["farm"].update(field_view="none",verified=dict(last_seen_fields=0,last_seen_day=4))
+        a["buddy"]["inventory"]["farm_plow_item"]=1
+        self.backend.local.cfg.update(duo_host="buddy2")
+        swapped = self.prompt("existing")
+        other = swapped["队伍农田"]["buddy2"]
+        self.assertEqual(other["耕作者"],"buddy2")
+        self.assertEqual(other["耕地机"],"已携带")
+        self.assertNotIn("如需开田",other)
+        self.assertEqual(swapped["开荒与交接"]["buddy1"]["随身种子"]["seeds"],1)
+        self.assertEqual(other["上次目视"]["田块"],0)
+        self.assertNotEqual(other["当前田块"],0)
+        a["farm"].update(field_view="partial",plants=1,dry=1,verified=dict(
+            last_seen_day=5,last_seen_fields=1,last_seen_counts={"onion":1,"dragonfruit":1}))
+        partial=self.prompt("existing")["队伍农田"]["buddy2"]
+        self.assertEqual(partial["仅可见部分"]["plants"],1)
+        self.assertEqual(partial["上次目视"]["品种"]["onion"],1)
+        self.assertNotIn("田况",partial)
 
     def test_wickerbottom_solo_current_facts_follow_character(self):
         from team_capabilities.execution.buddy_action_validator import validate_action
@@ -65,16 +176,22 @@ class CharacterPlay(TestCase):
         self.assertFalse(validate_action(act,slot="buddy1",obs=dict(o,buddy=dict(prefab="wendy")))["ok"])
         data = self.prompt()
         self.assertIn("薇克巴顿",data["自主生存指南"])
+        self.assertIn("我的说话节奏",data["自主生存指南"])
+        self.assertIn("（不说话）",data["角色玩法"]["buddy1"]["说话节奏"])
         self.assertNotIn("阿比盖尔",data["自主生存指南"])
         facts = data["建家核对"]
         self.assertEqual(facts["建设试算"]["若一起建"],dict(cookpot=1))
-        self.assertEqual(facts["单件配方"]["book_horticulture"]["折算后还缺"]["cutreeds"],2)
+        table = facts["单件配方"]
+        entries = [dict(zip(table["columns"], row)) for row in table["rows"]]
+        book = next(r for r in entries if r["prefab"] == "book_horticulture")
+        self.assertEqual(book["折算后还缺"]["cutreeds"], 2)
         self.assertEqual(facts["田间操作"]["options"][0]["id"],"pick_31")
         self.assertEqual(facts["移栽复查"]["成熟"],2)
         self.assertEqual(data["我是谁"]["随身可吃"][0]["freshness"],"stale")
         o["farm"]["options"]=[]
         o["library"]["garden"]=dict(candidates=0,settling=True)
-        again = self.prompt("continued")
+        again = self.prompt("existing")
+        self.assertEqual(again["角色玩法"]["buddy1"]["说话节奏"],data["角色玩法"]["buddy1"]["说话节奏"])
         self.assertFalse(again["建家核对"]["田间操作"]["options"])
         self.assertTrue(again["角色玩法"]["buddy1"]["园艺与恢复"]["附近催长候选"]["settling"])
 
@@ -229,7 +346,7 @@ class CharacterPlay(TestCase):
 
     def test_actual_character_and_live_clues_survive_compaction(self):
         initial = self.prompt()
-        self.assertIn("四人独立决策",initial["自主生存指南"])
+        self.assertIn("队伍独立决策",initial["自主生存指南"])
         self.first["observation"]["equipment"] = [dict(prefab="spear_wathgrithr",usable=True)]
         self.first["observation"]["foods"] = [dict(prefab="cookedmeat",count=1,hunger_delta=25)]
         self.actor["inventory"] = dict(cookedmeat=1,carrot=3)

@@ -9,6 +9,7 @@ NOTES = PROJECT_ROOT / "冒险记录"
 
 # Keep ordinary “收到” (received supplies), “原地” (sheltering) and “取消” (breaking off a handoff).
 _INTERNAL = re.compile(
+    r"^[（(]不说话[）)][。！!]*$|"
     r"字段|任务板|任务编号|任务ID|参数错误|校验失败|不受支持的|"
     r"(?a:\b(?:json|schema|validation|[a-z]+_[a-z_]+)\b)|"
     r"(?:原地|进入|保持)待命|等待(?:下一步|新的|玩家)?(?:指令|指示)|"

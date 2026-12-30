@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from common.paths import DATA_DIR
-from common.camp_work import pending_food
+from common.camp_work import pending_food, seed_snack_limit
 from common.task_board import format_board
 from common.task_timing import number
 from common.gather_chain import PACKS, autumn_night_mobile, batch as gather_batch, public_node
@@ -781,7 +781,7 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
             p=f.get("prefab")
             if ratio > .1 and protected[p] and bag.get(p,0)<=protected[p]:continue
             if (not p or not edible(f) or "monster" in p or p.endswith("_seeds")
-                    or p in ("seeds","seeds_cooked") and ratio>.15):continue
+                    or p in ("seeds","seeds_cooked") and ratio>seed_snack_limit(o)):continue
             if p in ROAST_ONLY_MEATS:
                 if not can_roast:continue
             elif f.get("sanity_delta",-1)<0:continue
@@ -789,6 +789,12 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
             # can roast a spare portion immediately, even with a full main bag.
             rank=2 if p=="ice" else int(p in ROAST_ONLY_MEATS or p in ("seeds","seeds_cooked"))
             choices.append((rank,-f["hunger_delta"],p))
+        if (can_roast and o.get("can_roast_acorn") is True and not o.get("_nut_reserved")
+                and bag.get("acorn",0)>protected["acorn"]
+                and not any((t.get("target") or {}).get("prefab")=="acorn" for t in live)):
+            # Native cook first. Prefer a spare nut over planting stock and ice.
+            choices.append((1,0,"acorn"))
+            choices = [(3,y,p) if p in ("seeds","seeds_cooked") else (x,y,p) for x,y,p in choices]
         if choices:return "eat",min(choices)[2]
     if ores is None:
         ores = _trail_ores(o,tasks)
@@ -936,7 +942,8 @@ def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False):
             f.get("hunger_delta",0)>0 and f.get("health_delta",-1)>=0 and f.get("sanity_delta",-1)>=0
             and not f.get("container_guid") and bag.get(f.get("prefab")) for f in foods):
         foods=eligible  # last-resort bite, not a standing exception for all low hunger
-    choice=trail_stop(dict(o,foods=foods,_meal_filtered=bool(need)),None,[],ores=())
+    nut_reserved = "acorn" in reserved or (need["acorn"] > 0 and bag.get("acorn",0) <= need["acorn"])
+    choice=trail_stop(dict(o,foods=foods,_meal_filtered=bool(need),_nut_reserved=nut_reserved),None,[],ores=())
     if choice and choice[0]=="eat":
         p=choice[1]
     else:
@@ -970,7 +977,7 @@ def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False):
                     return "place",dict(recipe_id="campfire",x=pos["x"],z=pos["z"],radius=2.5)
             return
     args=dict(prefab=p,total_count=1,task_key=uuid.uuid4().hex)
-    if p in ROAST_ONLY_MEATS:args["roast_nearby"]=True
+    if p in ROAST_ONLY_MEATS or p=="acorn":args["roast_nearby"]=True
     return "eat",args
 
 
@@ -1483,7 +1490,7 @@ class ActorRunner:
                         "one_item_transferred", "one_item_dropped", "inventory_increased", "equipped", "unequipped",
                         "work_progressed", "work_finished", "new_structure_observed", "arrived", "building_arrived",
                         "target_killed", "combat_progressed", "rabbit_trap_set", "pot_loaded", "pot_started", "tree_ignited",
-                        "water_refilled","weed_removed","giant_split","farm_loot_stored","giant_on_ground","tended","fertilized_soil","watered","plow_deployed", "tilled", "sown", "produce_in_inventory", "food_eaten", "healed", "fuel_added"}
+                        "water_refilled","weed_removed","mound_levelled","giant_split","farm_loot_stored","giant_on_ground","tended","fertilized_soil","watered","plow_deployed", "tilled", "sown", "produce_in_inventory", "food_eaten", "healed", "fuel_added"}
                         or str(action.get("reason") or "").startswith("meal_harvested:")):
                     self.failures = 0  # Only real progress breaks a consecutive failure streak.
             # The result may arrive after the observation read at the start of this cycle.
@@ -1691,7 +1698,7 @@ class ActorRunner:
                     else:
                         label="trail_flower" if value=="petals" else "emergency_meal"
                         args={"prefab":value,"total_count":1,"task_key":uuid.uuid4().hex}
-                        if value in ROAST_ONLY_MEATS:
+                        if value in ROAST_ONLY_MEATS or value=="acorn":
                             args["roast_nearby"]=True
                     if op=="collect" and any(r.get("guid")==value and r.get("product") in ores
                                              for r in observed.get("nearby") or ()):

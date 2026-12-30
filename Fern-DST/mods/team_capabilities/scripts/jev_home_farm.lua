@@ -1,6 +1,8 @@
 local M = {ops={farm_tend=true,farm_water=true,farm_feed=true,farm_plow=true,farm_till=true, farm_sow=true, farm_pick=true}}
 local Breed=require("jev_seed_breeding")
 local Care=require("jev_farm_care")
+local Grid=require("jev_farm_grid")
+M.ops.farm_level=true
 local Space=require("jev_layout/space")
 local Plots=require("jev_layout/planting/plots")
 local BinSave=require("jev_bin_save")
@@ -414,6 +416,16 @@ function M.new(G,E,push)
         local e=G.Ents[id]
         if not safe(e) or E.distance(a,e)>radius then return false,"invalid_target" end
         q.fx,q.fz=E.position(e)
+        if q.op=="farm_level" then
+            return Grid.start(G,a,q,e,push,function(doer,target)
+                if doer~=a or target~=e or E.dead(a) or E.distance(a,e)>3 then return false end
+                local latest=F.scan(a)
+                for _,v in ipairs(latest and latest.options or {}) do
+                    if v.action=="farm_level" and v.target_guid==e.GUID then return true end
+                end
+                return false
+            end)
+        end
         if Care.ops[q.op] then return care.start(a,q,e) end
         if q.op=="farm_tend" then
             if not e:HasTag("tendable_farmplant") then return false,"already_tended" end
@@ -455,6 +467,12 @@ function M.new(G,E,push)
         if not q.native_succeeded then return end
         if q.op:match("^farm_bird") then
             return Breed.progress(E,a,q)
+        end
+        if q.op=="farm_level" then
+            if q.level_action and q.level_action.jev_levelled and not Grid.mound(G.Ents[q.args.target_guid]) then
+                return "completed","mound_levelled"
+            end
+            return "failed","level_unverified"
         end
         if Care.ops[q.op] then return care.progress(a,q) end
         if q.op=="farm_tend" then
@@ -684,8 +702,6 @@ function M.new(G,E,push)
                 if e:HasTag("tendable_farmplant") then tending=tending+1 end
             end
         end
-        local stock=0
-        for seed in pairs(seeds) do stock=stock+E.count(a,seed) end
         local seed,supplies=actor_bins(a)
         local report={site_blocked=(near and plow and not candidate and not plowing and G.TheWorld.state.isday and fields==0) or false,fields=fields,plants=total,untended=tending,dry=dry,
                       seed_bin=visible_bin(a,seed),supplies_bin=visible_bin(a,supplies),
@@ -745,14 +761,15 @@ function M.new(G,E,push)
         -- On return, a different, already wet tile needing conversation
         -- must not hide the dry crop that triggered the water trip.
         if report.water_trip=="filled" and charged and dry_plant then ref,best_score=dry_plant,4 end
+        local ready=Grid.inspect(G,E,a,field_centres,field_entities,radius,inside,report,safe)
         local chosen=nil
         for _,guid in ipairs(soil) do
             local e=G.Ents[guid]
-            local b=bucket(e)
-            if b.count<10 and (not chosen or b.count>bucket(chosen).count) then chosen=e end
+            if ready[guid] and e and (not chosen or bucket(e).count>bucket(chosen).count
+                or (bucket(e).count==bucket(chosen).count and ready[chosen.GUID]==5 and ready[guid]~=5)) then chosen=e end
         end
         if chosen and best_score<1 then ref=chosen end
-        if candidate and fields<2 and (fields==0 or (total>=6 and stock>=4 and tending==0 and dry==0 and not chosen)) then
+        if candidate and fields<2 then
             opts[#opts+1]=candidate
         end
         if ref and G.TheWorld.components.farming_manager then
@@ -809,50 +826,9 @@ function M.new(G,E,push)
         report.seed_types=choices
         report.empty_mounds=#soil
         if chosen and bucket(chosen)==bucket(ref) then
-            if fields==2 then
-                local x,z=E.position(chosen)
-                for i,c in ipairs(field_centres) do
-                    for _,pt in ipairs(M.paired_points(c,field_centres[3-i]) or {}) do
-                        if seeds[pt.crop.."_seeds"] and (x-pt.x)^2+(z-pt.z)^2<.04 then report.suggested_crop=pt.crop end
-                    end
-                end
-            end
             for _,seed in ipairs(choices) do
                 opts[#opts+1]={id="sow_"..chosen.GUID.."_"..seed,action="farm_sow",seed=seed,target_guid=chosen.GUID}
             end
-        elseif not chosen and can_till and #choices>0 and not plowing then
-            -- Offer compatible seed bands on paired tiles, with a fallback
-            -- for existing irregular rows and single plots.
-            local best,score
-            local function candidate_at(x,z,penalty,crop)
-                local ix,iz=m:GetTileCoordsAtPoint(x,0,z)
-                local b=bins[ix.."_"..iz]
-                if b and b.count>=10 then return end
-                local cost=penalty+(x-ax)^2+(z-az)^2-(b and b.count or 0)*200
-                if (not score or cost<score) and inside(x,z) and m:CanTillSoilAtPoint(x,0,z,false)
-                        and not find(x,z,"farm_soil") then
-                    local id="till_"..math.floor(10*x+.5).."_"..math.floor(10*z+.5)
-                    best,score={id=id,action="farm_till",x=x,z=z,suggested_crop=crop},cost
-                end
-            end
-            if fields==2 then
-                for i,c in ipairs(field_centres) do
-                    for _,pt in ipairs(M.paired_points(c,field_centres[3-i]) or {}) do
-                        if seeds[pt.crop.."_seeds"] then candidate_at(pt.x,pt.z,-3000,pt.crop) end
-                    end
-                end
-            end
-            for _,c in ipairs(field_centres) do
-                for i=-1,1 do for j=-1,1 do
-                    candidate_at(c.x+1.3*i,c.z+1.3*j,(i==0 and j==0) and 100 or 0)
-                end end
-            end
-            if not best then
-                for _,c in ipairs(field_centres) do
-                    for i=-3,3 do for j=-3,3 do candidate_at(c.x+.5*i,c.z+.5*j,0) end end
-                end
-            end
-            if best then opts[#opts+1]=best end
         end
         report.verified=record(a)
         report.ripe=#picks
@@ -881,7 +857,7 @@ function M.new(G,E,push)
         end
         local counts={}
         for _,e in ipairs(field_entities) do
-            if safe(e) and (e.prefab=="farm_soil" or e.prefab=="farm_soil_debris"
+            if safe(e) and (Grid.mound(e) or e.prefab=="farm_soil_debris"
                     or e:HasTag("farm_plant") or e:HasTag("weed")) then
                 local x,z=E.position(e)
                 local cx,_,cz=m:GetTileCenterPoint(x,0,z)

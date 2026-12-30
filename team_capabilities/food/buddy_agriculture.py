@@ -91,7 +91,7 @@ def _field(row, bank_busy, fixtures):
         if action == "farm_plow" and _start_plot(row,opt,fixtures):
             return target
         if action in ("farm_pick", "farm_split", "farm_gather", "farm_feed",
-                      "farm_weed", "farm_tend", "farm_water", "farm_fill"):
+                      "farm_weed", "farm_level", "farm_tend", "farm_water", "farm_fill"):
             return target
         if not last_days and action in ("farm_sow", "farm_till") and farm.get("fields", 0):
             return target

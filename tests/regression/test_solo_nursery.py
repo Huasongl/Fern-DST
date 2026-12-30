@@ -111,6 +111,33 @@ class SoloNursery(unittest.TestCase):
         obs["owner"] = {"guid": 9999}
         self.assertFalse(for_roster(DEFAULT_CONFIG, rows).get("duo_wendy"))
 
+    def test_duo_wicker_host_routes_skills_by_prefab_and_checks_ownership(self):
+        from copy import deepcopy
+        from team_capabilities.runtime.buddy_config import DEFAULT_CONFIG, for_roster
+        from team_capabilities.planning.model_backend import duo_guide, BASE
+        rows = {key:deepcopy(self.f.f.row) for key in ("buddy1", "buddy2")}
+        for i, (key, prefab) in enumerate(zip(rows, ("wendy", "wickerbottom")), 1):
+            obs = rows[key]["observation"]
+            obs.update(buddy_id=key, host_manager=i==2, owner={"guid":2})
+            obs["buddy"].update(prefab=prefab, guid=i, name="same")
+        cfg = for_roster(DEFAULT_CONFIG, rows)
+        self.assertEqual(cfg["duo_host"], "buddy2")
+        self.assertEqual(cfg["buddies"]["buddy1"]["character"], "wendy")
+        self.assertEqual(cfg["buddies"]["buddy2"]["character"], "wickerbottom")
+        ctx = dict(members=rows, request_ids=["buddy2"])
+        self.assertIn("薇克巴顿", duo_guide(ctx, BASE))
+        self.assertNotIn("# 温蒂与阿比盖尔", duo_guide(ctx, BASE))
+        ctx["request_ids"] = ["buddy1"]
+        self.assertIn("阿比盖尔", duo_guide(ctx, BASE))
+        obs = rows["buddy1"]["observation"]
+        obs["owner"]["guid"] = 100
+        self.assertFalse(for_roster(DEFAULT_CONFIG, rows).get("duo_wendy"))
+        obs["owner"]["guid"] = 2
+        obs["host_manager"] = True
+        self.assertFalse(for_roster(DEFAULT_CONFIG, rows).get("duo_wendy"))
+        obs["buddy"]["prefab"] = "wilson"
+        self.assertEqual(duo_guide(ctx, BASE), "")
+
     def test_duo_host_plants_after_pot_and_yields_to_peer(self):
         from copy import deepcopy
         from team_capabilities.runtime.buddy_config import DEFAULT_CONFIG, for_roster

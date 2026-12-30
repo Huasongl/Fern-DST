@@ -445,7 +445,7 @@ class ExternalAgentBackend:
         )
         return header + "\nCurrent game planning event JSON:\n" + json.dumps(
             slim_planning_context(context, include_supported_recipes=True),
-            ensure_ascii=False,
+            ensure_ascii=False, separators=(",", ":"),
         )
 
     def _write_temp_file(self, prefix: str, suffix: str, content: str) -> Path:

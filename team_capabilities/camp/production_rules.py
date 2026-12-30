@@ -552,9 +552,11 @@ def evaluate_seeding(
     carried = _carried_prefabs(obs)
     has_hoe = "farm_hoe" in carried or bool(field.get("hoe_equipped"))
     need_withdraw = bag_viable == 0 and bank_viable > 0 and chest is not None
+    tillable = (any(tile.get("phase") == "till" for tile in field["grid"])
+                if field.get("grid") else empty_mounds == 0)
     return {
-        "allow_till": not need_withdraw and empty_mounds == 0,
-        "need_hoe": not has_hoe and empty_mounds == 0,
+        "allow_till": not need_withdraw and tillable,
+        "need_hoe": not has_hoe and tillable,
         "need_withdraw_from_chest": need_withdraw,
         "bag_viable": bag_viable,
         "bank_viable": bank_viable,

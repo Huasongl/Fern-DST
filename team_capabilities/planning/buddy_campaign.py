@@ -17,17 +17,17 @@ BUILD_FOCUS = (
 )
 
 BRIEF = BUILD_FOCUS + """
-为饥荒联机版四人定下一阶段持续分工。nursery 是移栽进度，carried 为背包苗，planted 为营地实种数，barren 为其中待施肥数，未观测时先核实。用 local 或 camp 衔接现场移栽。
+根据本轮实际成员安排下一阶段分工。各自带光、路粮和装备开荒，共用一个家，按实有条件发展生产。nursery 是移栽进度，carried 为背包苗，planted 为营地实种数，barren 为其中待施肥数，未观测时先核实。用 local 或 camp 衔接现场移栽。
 一本解锁后优先合做首锅，备齐石砖、木炭、树枝和填料。能做肉丸先做菜，没锅找火烤熟，一次一份，缺火先用安全口粮。
 needs 为按已建项目扣除随身物资的估缺，首金可就近交接。粮食天数只估计本人随身可吃的量。
 无工具选local走原有补工具流程。区域只引导路线。未经确认不能认定物资已到手。仅输出JSON，不使用工具。
 historical_mines 是本局旧线索。根据实际角色与装备选择探矿、觅食、备炭或其他建设机会。点火交给现场防火检查。
-每人一项，jobs键恰好覆盖四位。job只能选""" + ','.join(JOBS) + """。area是当前areas中的id或null。
+每人一项，jobs键恰好覆盖当前actors。job只能选""" + ','.join(JOBS) + """。area是当前areas中的id或null。
 同时写 dialogue 数组，可选一个有新情况的队员，遇险时可优先求救或提醒队友，用第一人称说句生动自然的中文，最好十八字内。
-每项含 speaker（与 jobs 同一套角色键）和 text（纯台词）。肥鱼细腻，小克爱接梗，阿吉务实，小妮爽快。
+每项含 speaker（与 jobs 同一套角色键）和 text（纯台词）。按实际角色和眼前处境说话。
 根据刚发现的猎场、包里变化、困难或分工取舍说具体的事，别复述任务表、念坐标、套用开场白或把打算当成果。
 偶尔让另一个安全队员顺着第一句接梗或补充线索，最多两人两句。不为聊天派任务。没合适的事可留空。
-输出含 jobs 和 dialogue 的对象，黄昏可选 fireside。jobs 格式 {"buddy1":{"job":"silk","area":null},"buddy2":{"job":"camp","area":null},"buddy3":{"job":"mine","area":null},"buddy4":{"job":"hunt","area":null}}
+输出含 jobs 和 dialogue 的对象，黄昏可选 fireside。jobs 的每个成员对应一项，例如 {"job":"silk","area":null}。
 possible_nest_areas 仅为见过高脚鸟的找巢线索，没看到巢不能说找到巢。
 夜里结合 day_notes 聊当天实际遇到的事和明天的打算。黄昏有 day_notes 时可另附 fireside 数组，格式同 dialogue，
 预写一段等今晚在火边再聊的回忆，用过去时，别虚构成果或承诺未来库存。
@@ -95,6 +95,7 @@ class Director:
         self.world=None
         self.survey=Survey()
         self.jobs={}
+        self.roster=None
         self.owners={}
         self.prev=None
         self.current=None
@@ -149,17 +150,22 @@ class Director:
         return accepted
 
     def update(self, rows, now, fn, spec):
-        # Only one world, one matching Codex backend and four autonomous slots.
+        # A shared plan belongs to one world and the exact set of observed actors.
         for row in rows.values():
             row.pop('_strategy', None)
         worlds={identity(r)[0] for r in rows.values() if identity(r)[0]}
-        if len(worlds)!=1 or set(rows)!=set(SLOTS) or not all(identity(r)[0] for r in rows.values()):
+        if len(worlds)!=1 or len(rows)<2 or not set(rows).issubset(SLOTS) or not all(identity(r)[0] for r in rows.values()):
             self.suspend()
             return False
         world=next(iter(worlds))
         if world!=self.world:
             self.reset()
             self.world=world
+        roster = {k: (identity(r)[1], ((r.get("observation") or {}).get("buddy") or {}).get("prefab"))
+                  for k,r in rows.items()}
+        if self.roster is not None and self.roster != roster:
+            self.suspend()
+        self.roster = roster
         if self.pending and self.pending.done():
             state,owners,started=self.requested
             done,self.pending=self.pending,None
@@ -238,8 +244,9 @@ def use_team(cfg, rows, backend):
     from team_capabilities.runtime.buddy_config import backend_for,backend_signature
     from team_capabilities.camp.buddy_foundation import survival_goal
     if (cfg.get("team_strategy",True) is not True or not cfg.get("shared_codex_planner")
-            or set(rows)!=set(SLOTS) or not callable(getattr(backend,"team_strategy",None))):return
-    specs=[backend_for(k,cfg) for k in SLOTS]
+            or len(rows)<2 or not set(rows).issubset(SLOTS) or not callable(getattr(backend,"team_strategy",None))):return
+    if not set(rows).issubset(cfg.get("buddies") or {}):return
+    specs=[backend_for(k,cfg) for k in rows]
     if (any(s.get('type')!='codex' or s.get('session_mode','persistent')!='persistent'
             for s in specs) or len({backend_signature(s) for s in specs})!=1):return
     # A player message reserves its actor. Keep the team memory and the

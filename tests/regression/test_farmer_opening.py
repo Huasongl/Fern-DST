@@ -32,6 +32,19 @@ class FarmerOpening(unittest.TestCase):
         self.dispatch = CampDispatch()
         self.day(1)
 
+    def test_old_mounds_need_shovel_then_till_even_without_seeds(self):
+        from team_capabilities.food.buddy_fields import field_plan
+        self.farm.update(fields=1,empty_mounds=3,grid=[dict(phase="level")],need_shovel=True)
+        self.obs["equipment"]=[dict(prefab="shovel",guid=98,usable=True,equipped=False)]
+        self.assertEqual(field_plan(self.obs,{})["下一步"],dict(type="equip",prefab="shovel"))
+        self.farm.update(need_shovel=False,options=[dict(action="farm_level",id="level_314")])
+        target=field_plan(self.obs,{})["下一步"]
+        self.assertEqual(target,dict(type="farm_plot",plot_id="level_314"))
+        validate_target(target)
+        self.bag.pop("seeds")
+        self.farm.update(grid=[dict(phase="till",aligned=3)],options=[dict(action="farm_till",id="till_13_13")])
+        self.assertEqual(field_plan(self.obs,{})["下一步"]["plot_id"],"till_13_13")
+
     def day(self, day):
         self.now = day * 480
         for row in self.rows.values():
@@ -96,7 +109,11 @@ class FarmerOpening(unittest.TestCase):
         self.obs["equipment"] = [dict(prefab="farm_hoe", guid=99, usable=True, equipped=False)]
         self.accept(type="equip", prefab="farm_hoe")
         self.obs["equipment"][0]["equipped"] = True
-        self.farm.update(hoe_equipped=True, options=[dict(id="till_60_20", action="farm_till", x=6, z=2)])
-        self.accept(type="farm_plot", plot_id="till_60_20")
-        self.farm.update(empty_mounds=1, options=[dict(id="sow_3_seeds", action="farm_sow", seed="seeds")])
+        for n in range(9):
+            key = f"till_{60+13*(n%3-1)}_{20+13*(n//3-1)}"
+            self.farm.update(hoe_equipped=True, empty_mounds=n,grid=[dict(phase="till",aligned=n)],
+                             options=[dict(id=key, action="farm_till", x=6+1.3*(n%3-1),z=2+1.3*(n//3-1))])
+            self.accept(type="farm_plot", plot_id=key)
+        self.farm.update(empty_mounds=9, grid=[dict(phase="ready",aligned=9)],
+                         options=[dict(id="sow_3_seeds", action="farm_sow", seed="seeds")])
         self.accept(type="farm_plot", plot_id="sow_3_seeds")

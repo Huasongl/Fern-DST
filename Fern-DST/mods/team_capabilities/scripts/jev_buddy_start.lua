@@ -19,6 +19,9 @@ function M.new(options)
     local solo=options.team=="host_wendy"
     local pair=options.team=="host_duo" or options.team=="host_duo_wicker"
     local host_id=(solo or pair) and "buddy1" or wicker and "buddy2" or nil
+    if options.team=="host_duo_wicker" and options.host_prefab==librarian.prefab then
+        host_id=librarian.id
+    end
     local size=(wicker or options.team=="squad") and 4 or (pair or options.team=="duo") and 2 or (solo or options.team=="feiyu") and 1 or 0
     local expected={}
     local roster=roles
@@ -143,8 +146,14 @@ function M.host(G,get,notice)
     local mode=get("buddy_start") or "auto"
     if mode=="off" then return end
     local team=get("buddy_team") or "host_wicker_squad"
-    local wicker=team=="host_wicker_squad" or team=="host_wicker"
-    local wendy=team=="host_wendy" or team=="host_duo" or team=="host_duo_wicker"
+    local selected=G.ThePlayer and G.ThePlayer.prefab
+    local pair=team=="host_duo_wicker"
+    if pair and (mode~="auto" or (selected~=roles[1].prefab and selected~=librarian.prefab)) then
+        notice("双人托管请选择温蒂或薇克巴顿，并启用召唤并自主生存。未额外召唤。")
+        return
+    end
+    local wicker=team=="host_wicker_squad" or team=="host_wicker" or (pair and selected==librarian.prefab)
+    local wendy=team=="host_wendy" or team=="host_duo" or (pair and selected==roles[1].prefab)
     if not (wendy or wicker or team=="squad" or team=="duo" or team=="feiyu") then
         notice("该队伍选项已移除，请在模组设置中重新选择。四人托管请选房主小克（薇克巴顿）。")
         return
@@ -160,7 +169,7 @@ function M.host(G,get,notice)
             notice("房主肥鱼需要选温蒂和召唤并自主生存。未托管，未额外召唤。")
             return
         end
-        if team=="host_duo" or team=="host_duo_wicker" then
+        if team=="host_duo" then
             goal=goal.."肥鱼和小克双人协作，肥鱼优先采集狩猎，小克优先建家、种植和做饭。根据库存和距离互相补位，避免重复施工。"
         elseif team=="host_wendy" then
             goal="温蒂独立生存，依次采集、制作工具、建科学机器、烧炭、建锅做饭，储备过冬。独自完成，每次专注一项任务。"
@@ -168,7 +177,9 @@ function M.host(G,get,notice)
     end
     if team=="host_wicker" then
         goal="薇克巴顿单人建家，按现场条件安排三餐、作物育种与稳定理智来源，独立备冬。"
-    elseif wicker then
+    elseif pair then
+        goal=goal.."薇克巴顿侧重种田、育种和做饭，温蒂侧重探索、采集和狩猎。根据库存和距离互相补位。"
+    elseif team=="host_wicker_squad" then
         goal=goal.."肥鱼优先供肉起锅，小克并行建家育种，阿吉采集移栽，小妮先采矿备装、狩猎供肉，吃上锅料理后再护卫。共用营地，按需补位。"
     elseif team=="squad" then
         goal=goal.."肥鱼觅食，小克建家，阿吉移栽，小妮先备装和狩猎，供餐稳定后再护卫。"
@@ -179,11 +190,11 @@ function M.host(G,get,notice)
         notice("自动启动未配对，请运行 Windows 安装包的 Install.cmd。仍可手动启动。")
         return
     end
-    local flow=M.new({mode=mode,team=team,goal=goal})
+    local flow=M.new({mode=mode,team=team,goal=goal,host_prefab=selected})
     if (team=="host_duo_wicker" or team=="host_duo" or team=="host_wicker") and get("duo_review")==true then
         local session=net.GetSessionIdentifier and net:GetSessionIdentifier()
         require("jev_daily_review").install(G,{session=session,days=20},notice)
-    elseif wicker or team=="host_wendy" then
+    elseif team=="host_wicker_squad" or team=="host_wendy" then
         local enabled,settings=G.pcall(require,"jev_local_review_settings")
         if enabled then require("jev_daily_review").install(G,settings,notice) end
     end

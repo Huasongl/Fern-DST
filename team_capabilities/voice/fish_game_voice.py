@@ -33,7 +33,7 @@ def identities(snapshot):
         if k not in SLOTS or row.get('is_self') or obs.get('is_self'):return {}
         if not (row.get('interaction') or {}).get('enabled') or (obs.get('buddy') or {}).get('dead'):continue
         world=(obs.get('world') or {}).get('world_id') or snapshot.get('session_id')
-        if row.get('intent_version'):ids[k]=(world,row['intent_version'])
+        if row.get('intent_version'):ids[k]=(world,row['intent_version'],(obs.get('buddy') or {}).get('prefab'))
     return ids
 def line(raw):
     s=' '.join(str(raw or '').split())
@@ -63,7 +63,7 @@ class Speech:
                 if self.rows.get(k)!=rows.get(k):
                     self.pending.pop(k,None);self.last.pop(k,None);self.generation[k]+=1
             self.rows=rows;self.seen=time.monotonic()
-    def push(self,k,raw):
+    def push(self,k,raw,*,urgent=False):
         if os.environ.get("TEAM_CAPABILITIES_TEXT_ONLY")=="1":return
         s=line(raw)
         with self.cv:
@@ -71,8 +71,15 @@ class Speech:
             if self.closed or k not in self.rows or not s:return
             old,when=self.last.get(k,('',0))
             if old==s and now-when<15:return
-            self.last[k]=(s,now);self.generation[k]+=1
-            self.pending[k]=(k,s,now,self.generation[k])
+            character=self.rows[k][2]
+            # Keep the current thought audible. Only the latest follow-up waits.
+            if character=="wickerbottom" and not urgent:
+                waiting=self.pending.get(k)
+                if waiting and waiting[-1]:return
+            else:
+                self.generation[k]+=1
+            self.last[k]=(s,now)
+            self.pending[k]=(k,s,now,self.generation[k],character,urgent)
             self.cv.notify_all()
     def valid(self,k,n):
         return not self.closed and k in self.rows and self.generation[k]==n and time.monotonic()-self.seen<4
@@ -81,7 +88,7 @@ class Speech:
             with self.cv:
                 self.cv.wait_for(lambda:self.closed or slot in self.pending)
                 if self.closed:return
-                k,s,stamp,n=self.pending.pop(slot)
+                k,s,stamp,n,character,urgent=self.pending.pop(slot)
             if not self.valid(k,n) or time.monotonic()-stamp>3.5:
                 log.info('expired %s',k)
                 print('千问语音',SLOTS[k],'已失效，跳过',flush=True)
@@ -93,7 +100,8 @@ class Speech:
                 def charge(usage):
                     reported.append(True)
                     self.meter.record(k,world,usage)
-                ok=asyncio.run(cloud.play(s,v,valid=lambda:self.valid(k,n),gate=self.gate,on_usage=charge,max_wait=7.8-(time.monotonic()-stamp)))
+                ok=asyncio.run(cloud.play(s,v,valid=lambda:self.valid(k,n),gate=self.gate,on_usage=charge,
+                    max_wait=7.8-(time.monotonic()-stamp),character=character,urgent=urgent))
                 if not reported:self.meter.record(k,world,None)
                 log.info('%s %s voice=%s elapsed=%.2f','played' if ok else 'cancelled',k,v,time.monotonic()-stamp)
                 print('千问语音',SLOTS.get(k,k),v,'已播放' if ok else '过期或取消',flush=True)
@@ -117,7 +125,9 @@ class Speech:
                     continue
                 k=item["slot"]
                 world=self.meter.world
+                identity=self.rows.get(k)
                 asyncio.run(cloud.play(text,cloud.selected(k),gate=self.gate,
+                    character=identity[2] if identity else None,urgent=table.category(text,None)=="danger",
                     valid=lambda: not self.closed and time.time()-item["stamp"]<12,
                     on_usage=lambda usage:self.meter.record(k,world,usage),max_wait=7.8))
             except Exception as exc:
@@ -210,7 +220,7 @@ def with_speech(base):
                 from team_capabilities.observability.dialogue import remember, file_for
                 remember(file_for(getattr(self.context,'world_id',None)),SLOTS[k]+'说，'+text)
                 log.info('queued %s source=%s',k,'strategy' if planned else 'planner')
-                self.audio.push(k,text)
+                self.audio.push(k,text,urgent=table.category(text,kw.get("outcome"))=="danger")
             return data
         def close(self):
             self.audio.stop()

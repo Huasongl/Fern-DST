@@ -95,10 +95,10 @@ def field_plan(o,peer):
     paired = (n and season in ('a','s') and not soon and on_tile == sum(count[c] for c in pair)
               and all(count[c] <= 4 and count[c]+bag[c+'_seeds']+bank[c+'_seeds'] >= 4 for c in pair))
     trio = {"potato": 4, "pumpkin": 4, "garlic": 2}
-    mixed = (n == 2 and season in ('a','w') and not (soon and season == 'w')
+    mixed = (not f.get('grid') and n == 2 and season in ('a','w') and not (soon and season == 'w')
              and all(v <= trio.get(k, 0) for k,v in count.items())
              and all(count[k]+bag[k+'_seeds']+bank[k+'_seeds'] >= v for k,v in trio.items()))
-    band = f.get('suggested_crop')
+    band = None if f.get('grid') else f.get('suggested_crop')
     if mixed or band in trio:
         paired = False
         plan['策略']='相邻两田各四土豆四南瓜两蒜，蒜靠交界，同类成组，逐株复查'
@@ -127,11 +127,14 @@ def field_plan(o,peer):
     opts=f.get('options') or []
     def get(kind):return next((r for r in opts if r.get('action')==kind),None)
     pick=(get('farm_gather') or get('farm_pick') or get('farm_split') or get('farm_water')
-          or get('farm_fill') or get('farm_feed') or get('farm_weed') or get('farm_tend'))
+          or get('farm_fill') or get('farm_feed') or get('farm_weed') or get('farm_level') or get('farm_tend'))
     if f.get('empty_can') and not get('farm_fill'):
         plan['水源']='家附近没有可用淡水，暂缓浇水，不反复造壶或去海边'
     if f.get('hazardous_weed'):plan['避险']='绕开危险杂草，不靠近硬挖'
-    tools=[name for flag,name in [('need_hammer','hammer'),('need_shovel','shovel')] if f.get(flag)]
+    tools=[name for flag,name in [('need_hammer','hammer'),('need_shovel','shovel'),('need_hoe','farm_hoe')] if f.get(flag)]
+    if f.get('grid'):
+        plan['整地']=f['grid']
+        if not pick:pick=get('farm_till')
     if tools:plan['补工具']=tools
     if not pick and w.get('phase')=='day' and not o.get('enemies') and 'equip' in o.get('capabilities',[]):
         if not any(t.get('equipped') and t.get('prefab') in ('torch','lantern') for t in o.get('equipment',[])):
@@ -166,7 +169,7 @@ def field_plan(o,peer):
         plan['优先播种']=pick['seed']
     if not pick and n<target and not f.get('plowing'):pick=get('farm_plow')
     if not pick and viable and spare_to_sow and on_tile<10:pick=get('farm_till')
-    if breeding and not pick and n and spare_to_sow and viable and not f.get('empty_mounds') and not f.get('hoe_equipped') and not f.get('plowing'):
+    if not f.get('grid') and breeding and not pick and n and spare_to_sow and viable and not f.get('empty_mounds') and not f.get('hoe_equipped') and not f.get('plowing'):
         if any(t.get('prefab')=='farm_hoe' and t.get('usable',True) for t in o.get('equipment') or ()):
             plan.setdefault('下一步',dict(type='equip',prefab='farm_hoe'))
     if not pick and opts and all('action' not in item for item in opts):pick=opts[0]

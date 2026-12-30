@@ -98,6 +98,16 @@ def loaded(row):
     return Counter(item["prefab"] for item in row.get("items", []) for _ in range(item["count"]))
 
 
+def seed_snack_limit(state):
+    """Automatic snacks only. Keep planting stock unless hunger is critical."""
+    bag = (state.get("buddy") or {}).get("inventory") or {}
+    farm = state.get("farm") or {}
+    planting = (bag.get("farm_plow_item") or farm.get("plowing") or
+                ("farm_plot" in (state.get("capabilities") or ()) and
+                 (farm.get("fields") or (farm.get("verified") or {}).get("last_seen_fields"))))
+    return .10 if planting else .15
+
+
 def pending_food(state, tasks):
     """Reserve only unfilled pot slots. Never reserve a meal twice after starting."""
     need = Counter()

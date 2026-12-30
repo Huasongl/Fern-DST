@@ -307,6 +307,7 @@ COMPACT_FORMAT = (
     'A team outcome is optional (default working). For tasks, omit kind, schema, day, goal and title. '
     'Put type and its arguments directly on each task, with optional priority, focus, depends_on, '
     'start_at, duration, end_at, reason and search budgets on the same object. Default priority is 3, or 1 for a timed return. '
+    'duration uses game days (0 < duration <= 7), never seconds. One-shot refuel omits duration; maintenance requires at_least. '
     'Use inventory for crafting with recipe_id and collect for raw collection. Both counts mean total carried stock. '
     'Only when the active player request or autonomous goal specifies returning at night, use a timed return such as {"type":"return_owner","at":"night"}. '
     'at may be a phase string for the next onset, or {day,phase} / {day,progress} for an explicit arrival. Reuse the pending return ID on reviews. '

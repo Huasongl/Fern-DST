@@ -56,7 +56,7 @@ configuration_options =
         hover="托管人数含房主。按所选组合匹配房主角色。手动房主只额外召唤伙伴。",
         options={{description="四人·房主小克（薇克巴顿）",data="host_wicker_squad"},
                  {description="双人·温蒂＋威尔逊",data="host_duo"},
-                 {description="双人·肥鱼温蒂＋小克薇克巴顿",data="host_duo_wicker"},
+                 {description="双人·温蒂＋薇克巴顿（任选房主）",data="host_duo_wicker"},
                  {description="手动房主·另召唤四名伙伴",data="squad"},
                  {description="单人·房主肥鱼（温蒂）",data="host_wendy"},
                  {description="单人·房主小克（薇克巴顿）",data="host_wicker"},

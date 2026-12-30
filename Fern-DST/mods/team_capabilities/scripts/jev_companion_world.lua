@@ -67,7 +67,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         resource_radius=math.min(20,scan_radius),
         scan_radius=scan_radius,action_delay_ms=action_delay_ms,wicker_squad=options.host_wicker==true}
     function E.is_host_manager(player)
-        if not player or not player.userid or not (((options.host_wicker or options.solo_wicker) and player.prefab=="wickerbottom")
+        if not player or not player.userid or not (((options.host_wicker or options.solo_wicker or options.duo_wicker) and player.prefab=="wickerbottom")
             or (options.host_wendy and player.prefab=="wendy")) then return false end
         if G.ThePlayer==player and G.TheNet:GetIsHosting() then return true end
         return G.TheNet.GetIsServerOwner and G.TheNet:GetIsServerOwner(player.userid)==true or false

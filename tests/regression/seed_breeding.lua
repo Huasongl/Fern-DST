@@ -212,6 +212,96 @@ objects={junk}
 assert(farm.scan(a).need_shovel)
 local nutrients={20,20,20}
 G.TheWorld.components.farming_manager={GetTileNutrients=function() return unpack(nutrients) end,IsSoilMoistAtPoint=yes}
+-- A newly ploughed tile must pass cleanup and nine distinct verified cells.
+do
+    local Grid=require("jev_farm_grid")
+    local oldhand,oldaction=inv.GetEquippedItem,G.ActionHandler
+    local dig=entity(1300,"shovel")
+    local spent=0
+    dig.components.tool={CanDoAction=function(_,act) return act==G.ACTIONS.DIG end}
+    dig.components.finiteuses={GetUses=function() return 10-spent end,
+        OnUsedAsItem=function(_,act) assert(act==G.ACTIONS.DIG);spent=spent+1 end}
+    local hand=dig
+    inv.GetEquippedItem=function() return hand end
+    G.TheWorld.ismastersim=true
+    G.ActionHandler=function(act,state) assert(state=="dig_start");return act end
+    Grid.install(G,function(id,_,fn) G.ACTIONS[id]={fn=fn};return G.ACTIONS[id] end,
+        function(sg) assert(sg=="wilson") end)
+    local function soil(id,x,z)
+        local e=entity(id,"farm_soil")
+        e.x,e.z=x,z
+        function e:HasTag(tag) return tag=="soil" and not self.gone end
+        function e:PushEvent(name) assert(name=="collapsesoil");self.gone=true end
+        G.Ents[id]=e
+        table.insert(objects,e)
+        return e
+    end
+    local function opt(r,op)
+        for _,v in ipairs(r.options) do if v.action==op then return v end end
+    end
+    occupied={}
+    objects={junk}
+    local off=soil(1301,-.77,1.18)
+    local middle=soil(1302,0,0)
+    local r=farm.scan(a)
+    assert(r.grid[1].phase=="clear_debris" and opt(r,"farm_weed") and not opt(r,"farm_sow"))
+    table.remove(objects,1)
+    hand=bag.farm_hoe
+    r=farm.scan(a)
+    assert(r.need_shovel and not opt(r,"farm_till") and not opt(r,"farm_sow"))
+    hand=dig
+    for _,e in ipairs({middle,off}) do
+        local row=opt(farm.scan(a),"farm_level")
+        assert(row and row.target_guid==e.GUID)
+        local q={args={plot_id=row.id}}
+        assert(farm.run(a,q))
+        local act=q.job.level_action
+        act.doer,act.invobject=a,dig
+        hand=bag.farm_hoe
+        assert(not act.action.fn(act))
+        hand=dig
+        assert(act.action.fn(act) and not act.action.fn(act))
+        assert(farm.progress(a,q.job)=="completed")
+        assert(not farm.run(a,{args={plot_id=row.id}}))
+    end
+    assert(spent==2 and farm.scan(a).need_hoe)
+    hand=bag.farm_hoe
+    local seen={}
+    for i=1,9 do
+        r=farm.scan(a)
+        local t=opt(r,"farm_till")
+        assert(t and not opt(r,"farm_sow") and not opt(r,"farm_level"))
+        assert(r.grid[1].aligned==i-1 and not seen[t.id])
+        seen[t.id]=true
+        local q={args={plot_id=t.id}}
+        assert(farm.run(a,q))
+        soil(1310+i,t.x,t.z)
+        assert(farm.progress(a,q.job)=="completed")
+        if i==4 then
+            a.x=7
+            local away=farm.scan(a)
+            assert(not opt(away,"farm_sow") and not opt(away,"farm_till"))
+            a.x=0
+            farm=require("jev_home_farm").new(G,E,push)
+        end
+    end
+    r=farm.scan(a)
+    local sow=opt(r,"farm_sow")
+    assert(sow and r.grid[1].aligned==9 and not opt(r,"farm_till"))
+    local crop=G.Ents[sow.target_guid]
+    crop.prefab="farm_plant_randomseed"
+    crop.plant_def={is_randomseed=true}
+    function crop:HasTag(tag) return tag=="farm_plant" end
+    r=farm.scan(a)
+    assert(r.grid[1].crops==1 and opt(r,"farm_sow") and not opt(r,"farm_level"))
+    crop.x=crop.x+.22
+    r=farm.scan(a)
+    assert(r.grid[1].phase=="wait_harvest" and not opt(r,"farm_sow") and not opt(r,"farm_level"))
+    for _,v in ipairs(objects) do G.Ents[v.GUID]=nil end
+    G.ActionHandler=oldaction
+    inv.GetEquippedItem=oldhand
+    objects,occupied={},{}
+end
 objects=plants
 plants[1].plant_def={product="potato",nutrient_consumption={0,0,4}}
 plants[2].plant_def={product="tomato",nutrient_consumption={2,2,0}}

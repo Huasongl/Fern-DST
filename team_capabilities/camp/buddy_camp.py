@@ -3,7 +3,7 @@ from collections import Counter
 from team_capabilities.food.buddy_fields import field_plan
 from team_capabilities.perception.buddy_household import planning_sites
 import math
-from common.camp_work import SAFE_MEALS, pending_food
+from common.camp_work import SAFE_MEALS, pending_food, seed_snack_limit
 from common.game_rules import SAFE_FOOD_PREFABS
 from common.gather_chain import PACKS, ground_pack
 
@@ -81,7 +81,7 @@ def reserved(tasks, obs=None):
 
 def seed_allowed(o):
     # One emergency bite, only when even the best non-seed option is unavailable.
-    if ratios(o).get('hunger',1)>.15:return False
+    if ratios(o).get('hunger',1)>seed_snack_limit(o):return False
     return not any(f.get('prefab') not in ('seeds','seeds_cooked') and
         f.get('hunger_delta',0)>0 and f.get('health_delta',-1)>=0 and
         f.get('sanity_delta',-1)>=0 and f.get('count',1)>0 for f in (o.get('foods') or []))
@@ -283,7 +283,7 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
             plan.insert(plan.index('meatrack'),'spear')
     if home and 'has_field' in field and not field.get('plowing'):
         if not field['has_field'] or growing['目标田块']>growing['当前田块']:plan.insert(2,'farm_plow_item')
-        elif not field.get('empty_mounds') and field.get('plants',0)<9*growing['当前田块']:plan.insert(2,'farm_hoe')
+        elif field.get('need_hoe') or (not field.get('grid') and not field.get('empty_mounds') and field.get('plants',0)<9*growing['当前田块']):plan.insert(2,'farm_hoe')
         if field.get('dry') and 'premiumwateringcan' not in equip and not inv.get('premiumwateringcan'):plan.insert(2,'wateringcan')
     if field.get('need_hammer'):plan.insert(1,'hammer')
     if late:plan=['firepit','researchlab','researchlab2','heatrock','earmuffshat','winterhat','sewing_kit']+plan

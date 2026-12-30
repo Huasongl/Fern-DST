@@ -445,21 +445,8 @@ function M.new(G,E)
         end
         return kinds
     end
-    -- Klei also registers spawned player prefabs in AllPlayers. Permit only
-    -- our own managed NPCs alongside the host, never another human or unknown bot.
-    local function host_party(a)
-        local found=false
-        for _,p in ipairs(G.AllPlayers or {}) do
-            if p==a then
-                found=true
-            elseif not a.userid or a.userid=="" or (p.userid and p.userid~="")
-                or not p._jev_companion_slot or p._jev_companion_slot.host_manager
-                or p._jev_companion_owner~=a.userid or p._jev_companion_created_for~=a.userid then
-                return false
-            end
-        end
-        return found
-    end
+    local Bell=require("jev_beefalo_bell")
+    local function host_party(a) return Bell.host_party(G,a) end
     -- Offer only remote, isolated pig houses or pig heads to the managed host.
     -- Never infer permission to dismantle from a general request for materials.
     local function field_house(a,e)
@@ -630,7 +617,7 @@ function M.new(G,E)
         a.components.locomotor:PushAction(action,true)
         return true
     end
-    local bell=require("jev_beefalo_bell").new(G,E,push)
+    local bell=Bell.new(G,E,push)
     A.bell_scan=bell.scan
     local sister=require("jev_sister_commands").new(G,E,push,combat_target_valid)
     A.sister_scan=sister.scan

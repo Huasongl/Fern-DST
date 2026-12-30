@@ -523,11 +523,11 @@ class Household:
             if avoid:
                 blocked[slot] = avoid
         if not has_home:
-            goal = "确认出生门，建立常驻设施并设家"
+            goal = "沿途探图、备光备粮，核实营址与资源后再设家"
         elif not productive:
-            goal = "建立第一处持续食物来源，移栽与开田择可行项"
+            goal = "能带着口粮和装备独立往返后，按地利选择狩猎、移栽或开田，已有作物及时照料"
         elif not camp_counts["cookpot"] and "cookpot" not in structures:
-            goal = "照料作物，推进第一锅，缺炭先晾晒或移栽"
+            goal = "核对口粮、炭和锅料，照料已有作物，按现场决定制炭、做饭或补给"
         else:
             goal = "备餐、留种和复种，补充过冬储备"
         for slot, row in team.items():

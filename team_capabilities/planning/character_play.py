@@ -31,7 +31,7 @@ PROFILES = {
         "花在包里不代表姐姐已参战。灵体药剂和技能效果要看实物、解锁和可用动作。",
     ),
     "wickerbottom": CharacterProfile(
-        "薇克巴顿", "发挥科技和书籍优势，发展可持续种植和无需睡眠的理智补给。",
+        "薇克巴顿", "用科技优势独自探图、找矿找牛、准备护甲武器和路粮，能自给再发展农田与理智补给。",
         "薇克巴顿不能靠睡觉恢复。考虑摘花、烤绿蘑菇或烤蓝蘑菇等理智来源，结合生命代价与新鲜度，"
         "拒吃腐坏食物。个人科学加成一级，就算营地没一本，也值得先查锅、铲子或耕地机配方，队友不共享加成。"
         "种子、纸张、肥料和农具有条件时可形成长期供给，缺条件时比较其他建设机会。",
@@ -62,6 +62,11 @@ def character_play(row):
     result["可用装备"] = sorted({e["prefab"] for e in o.get("equipment") or ()
                                   if e.get("prefab") and e.get("usable")})
     if who == "wickerbottom":
+        result["说话节奏"] = (
+            "第一人称，温和、略好胜，遇到转折可以马上接话。试之前小声打赌，忙时留白，"
+            "结果核实后才惊喜或一本正经地自嘲。一次选一拍，别按顺序套话。"
+            "自主任务没新话时 reply 填（不说话），玩家提问和危险提醒直接说。"
+        )
         library = o.get("library") or {}
         result["园艺与恢复"] = dict(
             可用物品动作="use_inventory_item" in (o.get("capabilities") or ()),

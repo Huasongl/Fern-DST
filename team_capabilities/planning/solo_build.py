@@ -23,16 +23,26 @@ def skill_root(base):
     return local
 
 
-def solo_guide(skill, role):
+def common_guide(skill):
+    """One set of field lessons for every planner, including unfamiliar characters."""
+    body = (skill / "SKILL.md").read_text(encoding="utf-8-sig")
+    start = body.index("## 每次派单")
+    return body[start:body.index("## 暂停复盘", start)].strip() + "\n\n" + body[body.index("## 营地的耕作复盘"):].strip()
+
+
+def role_guide(skill, role):
     if role not in {"wendy", "wathgrithr", "wickerbottom"}:
+        return ""
+    refs = skill / "references"
+    names = [role] + (["wendy-camp"] if role == "wendy" else [])
+    return "\n".join((refs / (name + ".md")).read_text(encoding="utf-8-sig") for name in names)
+
+
+def solo_guide(skill, role):
+    character = role_guide(skill, role)
+    if not character:
         raise ValueError("Unknown role")
-    guide = (skill / "SKILL.md").read_text(encoding="utf8").split("\n---\n", 1)[1]
-    guide = guide[:guide.index("先确认实际人物")] + guide[guide.index("## 每次派单"):]
-    guide = guide.split("## 暂停复盘")[0].strip()
-    character = (skill / "references" / (role + ".md")).read_text(encoding="utf8")
-    if role == "wendy":
-        character += "\n" + (skill / "references/wendy-camp.md").read_text(encoding="utf8")
-    return character + "\n" + guide
+    return common_guide(skill) + "\n" + character
 
 
 def _budget(obs, tasks, stock):
@@ -265,15 +275,58 @@ def serving_facts(obs, tasks=()):
                      for f in obs.get("foods") or () if edible(f)
                      and all(isinstance(f.get(k), (float, int)) and f[k] >= 0
                              for k in ("health_delta","sanity_delta"))][:6],
-        "原料另计": {k:stock[k] for k in ("froglegs","monstermeat","meat","smallmeat","ice","green_cap","blue_cap")
+        "原料另计": {k:stock[k] for k in ("froglegs","monstermeat","meat","smallmeat","ice","green_cap","blue_cap","acorn")
                       if stock.get(k)},
+        **({"桦栗果": "不可生吃，有可用营火时可逐颗烤食，留意已预留的锅料"}
+           if stock.get("acorn") and obs.get("can_roast_acorn") and not obs.get("is_self") else {}),
         "附近已燃火源": [fields(t, "building_id distance fuel_percent")
                          for t in (obs.get("refueling") or {}).get("targets") or ()
                          if t.get("lit") and not t.get("is_cold")][:3],
     }
 
 
-def camp_facts(row, *, peer=None):
+def expedition_facts(members, household):
+    """Available surplus is a possible handoff, never a recipient's inventory."""
+    from team_capabilities.camp.buddy_camp import materials
+    from team_capabilities.food.buddy_fields import SEEDS
+    facts = {}
+    for slot, row in members.items():
+        obs = row.get("observation") or {}
+        actor = obs.get("buddy") or {}
+        if not actor:
+            continue
+        bag = actor.get("inventory") or {}
+        tasks = (row.get("current_task_board") or {}).get("tasks") or ()
+        food = serving_facts(obs, tasks)
+        entry = {k: food[k] for k in ("未分配即食", "可补饱食", "原料另计")}
+        entry["随身种子"] = {k:n for k,n in bag.items() if k in SEEDS and n}
+        entry["装备"] = [{k:e[k] for k in ("prefab","equipped","armor_percent","uses_percent") if k in e}
+                           for e in obs.get("equipment") or () if e.get("prefab") and not e.get("container_guid")]
+        account = ((household or {}).get("members") or {}).get(slot) or {}
+        if account.get("verified") is True and not (actor.get("dead") or actor.get("is_ghost")):
+            entry["可交余料"] = dict(Counter(account.get("available") or {}) & Counter(bag))
+        facts[slot] = entry
+    for slot, entry in facts.items():
+        obs = members[slot]["observation"]
+        recipes = obs.get("recipes") or {}
+        bag = obs["buddy"].get("inventory") or {}
+        for item in ("farm_plow_item","farm_hoe","shovel","pickaxe","hammer","footballhat",
+                     "spear","hambat","beef_bell","cookpot"):
+            recipe = recipes.get(item) or {}
+            if bag.get(item) or not recipe.get("supported") or recipe.get("buffered") or not recipe.get("ingredients"):
+                continue
+            missing = Counter(materials(recipe, recipes, bag))
+            for donor, supply in facts.items():
+                if donor == slot or not missing:
+                    continue
+                overlap = missing & Counter(supply.get("可交余料") or {})
+                if overlap:
+                    entry.setdefault("单件可补未交接", {}).setdefault(item, {})[donor] = dict(overlap)
+                    missing -= overlap
+    return facts
+
+
+def camp_facts(row, *, peer=None, peers=()):
     """Use live recipes and stock before prompt compaction."""
     from team_capabilities.camp.buddy_camp import materials, menu
 
@@ -282,10 +335,11 @@ def camp_facts(row, *, peer=None):
     recipes = obs.get("recipes") or {}
     projects = {}
     wicker = (obs.get("buddy") or {}).get("prefab") == "wickerbottom"
-    extras = ("shovel", "farm_hoe", "wateringcan", "papyrus", "book_horticulture",
-              "book_horticulture_upgraded", "bookstation", "birdtrap", "birdcage") if wicker else ()
-    if (obs.get("buddy") or {}).get("prefab") == "wendy":
-        extras = ("beef_bell", "footballhat", "hambat", "hammer", "sewing_kit", "spear", "treasurechest")
+    extras = ("hammer", "spear", "footballhat", "hambat", "beef_bell", "pickaxe",
+              "shovel", "farm_hoe", "wateringcan", "papyrus", "birdtrap", "birdcage",
+              "sewing_kit", "treasurechest")
+    if wicker:
+        extras += ("book_horticulture", "book_horticulture_upgraded", "bookstation")
     for key in ("researchlab", "cookpot", "cutstone", "firepit", "researchlab2",
                 "boards", "transistor", "rope", "heatrock", "winterhat", "beefalohat",
                 "earmuffshat", "tent", "icebox", "meatrack", "trap", "farm_plow_item",
@@ -373,7 +427,10 @@ def camp_facts(row, *, peer=None):
             facts["移栽复查"] = survey
     if wicker:
         from team_capabilities.planning.wickerbottom_outlook import outlook
-        facts["出门核对"] = outlook(obs, row.get("current_task_board") or {}, peer)
+        facts["出门核对"] = outlook(obs, row.get("current_task_board") or {}, peer or (peers[0] if len(peers)==1 else None))
+        if len(peers) > 1:
+            meals = facts["出门核对"]["分食与口粮"]
+            meals["本人配菜库存"] = meals.pop("单人配菜库存")
         from team_capabilities.planning.autumn_review import review
         facts["秋末复查"] = review(row, facts["随身分餐"], facts["出门核对"]["返营与风控"])
     if (obs.get("buddy") or {}).get("prefab") == "wendy":
@@ -399,13 +456,13 @@ def camp_facts(row, *, peer=None):
                 for b in [*(obs.get("structures") or ()), *((obs.get("places") or {}).get("buildings") or ()),
                           *(work.get("fixtures") or ())]):
                 facts["制炭复查"]["按随身首锅缺炭"] = needed
-        review = garden_review(obs, peer)
+        review = garden_review(obs, peer, peers=peers)
         if review:
             facts["农耕验收"] = review
         farm = obs.get("farm") or {}
         if "farm_plot" in (obs.get("capabilities") or ()):
             field = {k: farm[k] for k in ("near_home","plowing","fields","plants","dry","untended",
-                                         "hoe_equipped","hazardous_weed","field_view","need_shovel") if k in farm}
+                                         "hoe_equipped","hazardous_weed","field_view","need_shovel","need_hoe","grid") if k in farm}
             verified = farm.get("verified") or {}
             if verified.get("last_plots"):
                 field["各田最近完整观察（格号从1至9）"] = verified["last_plots"]

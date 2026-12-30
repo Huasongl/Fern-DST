@@ -190,8 +190,9 @@ def with_foraging(base, *, persist_goals=False):
                 owners = {k:decision_owner(r,answer_ready=ready_answer and self.versions.get(k)==r.get("version")
                                              and k in self.versions) for k,r in local.items()}
                 squad=cfg.get("independent_squad") and set(local)==SLOTS
-                solo_ai = (cfg.get("solo_wendy") and set(local)=={"buddy1"}
-                           and (brain is not None or getattr(self,"companion_model",None) is not None))
+                has_planner = brain is not None or getattr(self,"companion_model",None) is not None
+                solo_ai = has_planner and cfg.get("solo_wendy") and set(local)=={"buddy1"}
+                duo_ai = has_planner and cfg.get("duo_wendy") and set(local)=={"buddy1","buddy2"}
                 review=set()
                 if self.local_routines and not self.pending and now >= self.retry_at:
                     for k,r in local.items():
@@ -201,7 +202,7 @@ def with_foraging(base, *, persist_goals=False):
                         changed = self.marker(r)!=self.handled.get(k)
                         if not changed and not (k in self.blocked_until and now >= self.blocked_until[k]):
                             continue
-                        idle = (squad or solo_ai) and decision_point(r)
+                        idle = (squad or solo_ai or duo_ai) and decision_point(r)
                         # Completed work is a fresh choice even inside the retry
                         # cooldown. Unchanged blocked boards still back off.
                         previous = None if idle and changed else self.review_after.get(k)
@@ -222,7 +223,7 @@ def with_foraging(base, *, persist_goals=False):
                                 and self.finished.get(k)!=r.get("intent_version")
                                 and self.marker(r)!=self.handled.get(k)):
                             handoff_only.add(k)
-                if squad and self.pending:
+                if (squad or duo_ai) and self.pending:
                     # Reserve both outstanding requests and peers finishing a
                     # job while someone else's inference is still in flight.
                     handoff_only.update(k for k,r in local.items()
@@ -264,10 +265,11 @@ def with_foraging(base, *, persist_goals=False):
                 if squad:
                     for k in handoff_only & local.keys():
                         local[k]["_ai_turn"]=True
-                if solo_ai:
+                if solo_ai or duo_ai:
                     # Use the same emergency-only gate between plans and while
                     # waiting. Local errands must not invalidate a pending answer.
-                    local["buddy1"]["_ai_turn"]=True
+                    for row in local.values():
+                        row["_ai_turn"]=True
                 managers = set(camp_manager_slots(cfg))
                 if cfg.get("duo_wendy") and set(local)=={"buddy1","buddy2"}:
                     # Wendy manages the first pot locally and also needs live recipes.

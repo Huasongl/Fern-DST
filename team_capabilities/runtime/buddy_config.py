@@ -74,7 +74,6 @@ DEFAULT_BUDDY4: dict = {
 
 DEFAULT_CONFIG: dict = {
     "guide_file": "生存分工.txt",
-    "guide_max_chars": 6000,
     "port": 8766,
     "default_backend": {
         "type": "codex",
@@ -224,18 +223,25 @@ def for_roster(cfg: dict, members: dict) -> dict:
                 roster["buddy2"] = {**roster["buddy2"], "character":peer["prefab"]}
             cfg["buddies"] = roster
         return cfg
-    if (set(members or {}) == {"buddy1", "buddy2"}
-            and set(members) <= set(cfg.get("buddies") or {})
-            and is_wendy_host(members["buddy1"] or {}, "buddy1")):
-        peer = members["buddy2"] or {}
-        obs = peer.get("observation") or {}
-        actor = obs.get("buddy") or {}
-        host = members["buddy1"]["observation"]["buddy"]
-        if (not peer.get("is_self") and not obs.get("is_self") and not obs.get("host_manager")
-                and actor.get("prefab") in ("wilson","wickerbottom") and actor.get("guid")
-                and actor["guid"] != host["guid"] and (obs.get("owner") or {}).get("guid") == host["guid"]):
-            return {**cfg, "buddies": {"buddy1":_wendy_capabilities(cfg), "buddy2":{**cfg["buddies"]["buddy2"], "character":actor["prefab"]}},
-                    "shared_codex_planner": False, "team_strategy": False, "duo_wendy": True}
+    if set(members or {}) == {"buddy1", "buddy2"} and set(members) <= set(cfg.get("buddies") or {}):
+        for host_id, character, peer_id, allowed in (
+                ("buddy1", "wendy", "buddy2", ("wilson", "wickerbottom")),
+                ("buddy2", "wickerbottom", "buddy1", ("wendy",))):
+            if not _managed_host(members[host_id] or {}, character):
+                continue
+            host = members[host_id]["observation"]["buddy"]
+            peer = members[peer_id] or {}
+            obs = peer.get("observation") or {}
+            actor = obs.get("buddy") or {}
+            if (not peer.get("is_self") and not obs.get("is_self") and not obs.get("host_manager")
+                    and actor.get("prefab") in allowed and actor.get("guid")
+                    and actor["guid"] != host["guid"] and (obs.get("owner") or {}).get("guid") == host["guid"]):
+                partner = members["buddy2"]["observation"]["buddy"]["prefab"]
+                return {**cfg, "buddies": {
+                            "buddy1": {**_wendy_capabilities(cfg), "character": "wendy"},
+                            "buddy2": {**cfg["buddies"]["buddy2"], "character": partner}},
+                        "shared_codex_planner": False, "team_strategy": False,
+                        "duo_wendy": True, "duo_host": host_id}
     if (set(members or {}) != {"buddy1"} or "buddy1" not in cfg.get("buddies", {})
             or not is_wendy_host(members["buddy1"] or {}, "buddy1")):
         return cfg
@@ -342,16 +348,14 @@ def backend_signature(spec: dict) -> tuple:
     )
 
 
-def guide_spec(cfg: dict | None = None, base: Path | None = None) -> tuple[Path, int]:
+def guide_path(cfg: dict | None = None, base: Path | None = None) -> Path:
     data = cfg or load_config()
     root = Path(base) if base is not None else BASE
     rel = str(data.get("guide_file") or "生存分工.txt")
     path = Path(rel)
     if not path.is_absolute():
         path = root / path
-    limit = data.get("guide_max_chars", 6000)
-    limit = int(limit) if isinstance(limit, int) and limit > 0 else 6000
-    return path, limit
+    return path
 
 
 def is_valid_provider(name: object) -> bool:

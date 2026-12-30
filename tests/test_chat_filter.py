@@ -81,6 +81,14 @@ class ChatDispatch(unittest.IsolatedAsyncioTestCase):
         await c.rpc("send_planning_reply", buddy_id="buddy1", text="肚子叫了，去烤蛙腿。")
         self.assertEqual(c.calls[-1][0], "send_planning_reply")
 
+    async def test_silent_intent_keeps_action_without_chat_or_speech(self):
+        for voice in (False, True):
+            c = client(voice)
+            plan = dict(kind="task_board", tasks=[dict(id="t", type="stay")], reply="（不说话）")
+            await c._apply({"buddy1": {"intent_version": 1}}, {"buddy1": plan})
+            self.assertEqual([n for n, _ in c.calls], ["submit_task_board", "get_planning_state"])
+            c.audio.push.assert_not_called()
+
     async def test_strategy_and_voice_are_quiet_before_recording(self):
         c = client(voice=True)
         with patch("team_capabilities.observability.dialogue.remember") as remember:

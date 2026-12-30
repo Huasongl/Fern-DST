@@ -94,7 +94,34 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
     return round(sorted_vals[idx], 1)
 
 
-def summarize(path: Path | None = None, *, world_id: str | None = None) -> dict[str, Any]:
+def _turns(records):
+    """Convert persistent Codex CLI counters to individual calls without editing history."""
+    previous = {}
+    for row in records:
+        if row.get("backend") != "codex" or row.get("session_mode") != "persistent":
+            yield row
+            continue
+        key = (row.get("world_id"), row.get("lane"), tuple(row.get("slots") or ()), row.get("model"))
+        prior = previous.get(key)
+        if not row.get("resumed"):
+            previous.pop(key, None)
+        current = _clean_usage(row.get("usage"))
+        if "input_tokens" not in current:
+            yield row
+            continue
+        previous[key] = current
+        if not row.get("resumed"):
+            yield row
+            continue
+        # A partial log or a counter reset does not establish a single-turn cost.
+        if not prior or current["input_tokens"] <= prior["input_tokens"] or any(
+                current[k] < prior[k] for k in current.keys() & prior.keys()):
+            yield dict(row, usage={})
+            continue
+        yield dict(row, usage={k: v - prior[k] for k, v in current.items() if k in prior})
+
+
+def summarize(path: Path | None = None, *, world_id: str | None = None, since: str | None = None) -> dict[str, Any]:
     target = Path(path) if path is not None else DEFAULT_LOG
     if not target.is_file():
         return {"world_id": world_id, "total_calls": 0, "by_slot": {}, "by_model": {}}
@@ -118,6 +145,13 @@ def summarize(path: Path | None = None, *, world_id: str | None = None) -> dict[
     except OSError:
         return {"world_id": world_id, "total_calls": 0, "by_slot": {}, "by_model": {}}
 
+    records = list(_turns(records))
+    if since:
+        start = datetime.datetime.fromisoformat(since)
+        if start.tzinfo is None:
+            raise ValueError("起点须带时区")
+        records = [r for r in records if r.get("utc") and datetime.datetime.fromisoformat(r["utc"]) >= start]
+
     def _agg(grouped: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         for key, items in sorted(grouped.items()):
@@ -136,7 +170,12 @@ def summarize(path: Path | None = None, *, world_id: str | None = None) -> dict[
                             tok[k] += u[k]
                 if not x.get("ok") and x.get("error_type"):
                     errors[str(x["error_type"])] += 1
+            uncached = [u["input_tokens"] - u["cache_read_tokens"] for x in items
+                        if isinstance((u := x.get("usage")), dict)
+                        and type(u.get("input_tokens")) is int and type(u.get("cache_read_tokens")) is int
+                        and 0 <= u["cache_read_tokens"] <= u["input_tokens"]]
             out[key] = {
+                "uncached_input_tokens": sum(uncached) if uncached else None,
                 "calls": len(items),
                 "ok": ok_n,
                 "failed": len(items) - ok_n,
@@ -179,6 +218,14 @@ def format_markdown(summary: dict[str, Any]) -> str:
                 f"| {label}: `{k}` | {v['calls']} | {v['ok']} | {v['failed']} | {v['resumed']} | "
                 f"{v['avg_ms']} | {v['p95_ms']} | {v['tokens_reported_calls']} |"
             )
+    lines += ["", "## 分角色用量", "",
+              "| 角色 | 输入（含缓存） | 缓存命中 | 未缓存输入 | 输出 |",
+              "|---|---:|---:|---:|---:|"]
+    for slot, data in summary["by_slot"].items():
+        usage = data["tokens"]
+        fresh = data["uncached_input_tokens"]
+        lines.append(f"| {slot} | {usage.get('input_tokens', '未知')} | {usage.get('cache_read_tokens', '未知')} | "
+                     f"{fresh if fresh is not None else '未知'} | {usage.get('output_tokens', '未知')} |")
     return "\n".join(lines) + "\n"
 
 
@@ -188,9 +235,10 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--log", type=Path, default=DEFAULT_LOG)
     p.add_argument("--world", help="Filter by world_id")
+    p.add_argument("--since", help="Include calls since this ISO timestamp with timezone")
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
-    rep = summarize(args.log, world_id=args.world)
+    rep = summarize(args.log, world_id=args.world, since=args.since)
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
     else:

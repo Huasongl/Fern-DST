@@ -251,7 +251,7 @@ class WendyOutlook(unittest.TestCase):
             finally:
                 db.conn.close()
 
-    def test_guide_fits_default_window(self):
+    def test_guide_includes_camp_notes(self):
         guide=solo_guide(Path(".agents/skills/play-dst"),"wendy")
         self.assertIn("hammer_guid",guide)
-        self.assertLessEqual(len(guide),6000)
+        self.assertIn("温蒂的营地复盘",guide)

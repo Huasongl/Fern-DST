@@ -731,7 +731,7 @@ def farm_status(obs: dict[str, Any]) -> dict[str, Any]:
 
     out = _fields(
         farm,
-        "near_home plowing fields plants dry untended empty_mounds weeds_or_rot "
+        "near_home plowing fields plants dry untended empty_mounds weeds_or_rot need_hoe grid "
         "need_shovel need_hammer hazardous_weed empty_can need_water_refill water_trip "
         "hoe_equipped site_blocked trial_only demand cage bird_trap bird_held "
         "seed_types seed_bin supplies_bin",
@@ -814,13 +814,14 @@ def farm_status(obs: dict[str, Any]) -> dict[str, Any]:
         blockers.append("尚未开田，需先做耕地机(farm_plow_item)于白天开地")
     if farm.get("site_blocked"):
         blockers.append("开田点被占用，需清理营地周边空地")
-    if fields >= 1 and carried_seeds and not empty_mounds and not farm.get("hoe_equipped") and not farm.get("plowing"):
+    if farm.get("need_hoe") or (not farm.get("grid") and fields >= 1 and carried_seeds and not empty_mounds
+                               and not farm.get("hoe_equipped") and not farm.get("plowing")):
         if held_tools.get("farm_hoe"):
             blockers.append("需先equip园艺锄(farm_hoe)才能翻土出till选项")
         else:
             blockers.append("需先做并装备园艺锄(farm_hoe)才能翻土开坑")
     if farm.get("need_shovel"):
-        blockers.append("有杂草/残骸需装备铲子(shovel)执行farm_weed")
+        blockers.append("装备铲子(shovel)，farm_weed 清杂、farm_level 铲旧空坑，按当前选项逐个确认")
     if farm.get("need_hammer"):
         blockers.append("有巨型作物需装备锤子(hammer)执行farm_split后拾取")
     if farm.get("hazardous_weed"):

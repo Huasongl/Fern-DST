@@ -1222,6 +1222,8 @@ def evaluate_harvest_cycle(
         and seed_plan["bag_viable"].get(r["seed"], 0) > 0
         and r["seed"] not in seed_plan["season_transition_skipped"]
     ]
+    if farm.get("grid") and not sow_opts:
+        empty_mounds = 0  # Scattered mounds and unfinished grids cannot be sown.
     has_immediate_sow = bool(seed_plan["can_sow"] and (sow_opts or (empty_mounds > 0 and seed_plan["bag_viable_total"] > 0)))
     should_bank = bool(
         can_storage
@@ -1256,6 +1258,8 @@ def evaluate_harvest_cycle(
     # 6. Replant-next stage: sow/withdraw/till balanced seasonal seeds when room & spare seeds exist.
     has_room = fields_n > 0 and plants < 9 * fields_n
     needs_replant = has_room and (empty_mounds > 0 or plants < 4 * fields_n or bool(sow_opts) or bool(get_opt("farm_till")))
+    if farm.get("grid") and not sow_opts and not get_opt("farm_till") and not farm.get("need_hoe"):
+        needs_replant = False
     if needs_replant and seed_plan["can_sow"]:
         rank_order = {row["seed"]: idx for idx, row in enumerate(seed_plan["recommended_sow"])}
         if sow_opts:
@@ -1315,7 +1319,7 @@ def evaluate_harvest_cycle(
         )
 
     # 7. Wait-growth stage (crops growing in field; surface native tending/watering/feeding/weeding).
-    care_opt = get_opt("farm_water") or get_opt("farm_fill") or get_opt("farm_feed") or get_opt("farm_weed") or get_opt("farm_tend")
+    care_opt = get_opt("farm_water") or get_opt("farm_fill") or get_opt("farm_feed") or get_opt("farm_weed") or get_opt("farm_level") or get_opt("farm_tend")
     missing_nutrients = _missing_nutrient_details(tile)
     dry_count = _pos_int(farm.get("dry"))
     untended_count = _pos_int(farm.get("untended"))

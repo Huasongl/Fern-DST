@@ -16,11 +16,44 @@ BIRD = {
 }
 
 
-def garden_review(obs, peer=None):
+def team_gardens(members):
+    """Share sightings by observer, without exposing anyone else's plot handles."""
+    return {slot: _garden_view(slot, obs)
+            for slot, row in members.items() if (obs := row.get("observation"))
+            and (obs.get("farm") or "farm_plot" in (obs.get("capabilities") or ()))}
+
+
+def _garden_view(slot, obs):
+    from team_capabilities.camp.buddy_camp import materials
+    bag = (obs.get("buddy") or {}).get("inventory") or {}
+    farm = obs.get("farm") or {}
+    verified = farm.get("verified") or {}
+    visible = farm.get("field_view") == "full"
+    partial = farm.get("field_view") == "partial"
+    result = {"耕作者": slot, "当前田块": farm.get("fields") if visible else ("局部可见" if partial else "离田待复查")}
+    if not visible and "last_seen_fields" in verified:
+        result["上次目视"] = dict(天=verified.get("last_seen_day"), 田块=verified["last_seen_fields"])
+        if isinstance(verified.get("last_seen_counts"), dict):
+            result["上次目视"]["品种"] = verified["last_seen_counts"]
+    if visible or partial:
+        result["田况" if visible else "仅可见部分"] = {k:farm[k] for k in
+            ("plants","ripe","dry","untended","need_shovel","empty_can","water_trip","grid","need_hoe") if k in farm}
+    if farm.get("plowing") or bag.get("farm_plow_item") or visible and (farm.get("fields") or 0) >= 2:
+        result["耕地机"] = "开垦中" if farm.get("plowing") else ("已携带" if bag.get("farm_plow_item") else "双田已见")
+        return result
+    recipes = obs.get("recipes") or {}
+    recipe = recipes.get("farm_plow_item") or {}
+    if recipe.get("supported") and recipe.get("ingredients"):
+        missing = materials(recipe, recipes, bag)
+        result["如需开田"] = {"耕作者再做一台缺": dict(missing)}
+    return result
+
+
+def garden_review(obs, peer=None, *, peers=()):
     """Both planners see the same milestones. Only the actor sees its legal moves."""
     from team_capabilities.camp.buddy_camp import materials
 
-    members = [v for v in (obs, peer) if v and v.get("buddy")]
+    members = [v for v in (obs, peer, *peers) if v and v.get("buddy")]
     if not members:
         return {}
     # Wickerbottom can operate the birdcage. Fall back to a confirmed plot capability.
@@ -52,7 +85,10 @@ def garden_review(obs, peer=None):
     seeds = carried + bank
     crops = {name: seeds[name + "_seeds"] for name in BREEDS}
     at_hand = {name: inv[name] for name in BREEDS if inv[name]}
-    peer_bag = (other.get("buddy") or {}).get("inventory") or {}
+    peer_bag = Counter()
+    for v in members:
+        if v is not farmer:
+            peer_bag.update(v["buddy"].get("inventory") or {})
     team_items = {k: n for k, n in peer_bag.items() if k in SEEDS or k in
                   (*BREEDS, "ice", "cutreeds", "silk", "papyrus", "log", "boards",
                    "rope", "cutgrass", "flint", "goldnugget", "twigs", "poop", "spoiled_food")}
@@ -205,6 +241,9 @@ def garden_review(obs, peer=None):
             ("未见" if cage else "未核实"), "活鸟在手": sheet.get("bird_held"),
         "笼旁掉落待拾": sheet.get("bird_drops") or {},
     }
+    if sheet.get("grid"):
+        result["九宫格整地"] = sheet["grid"]
+        result["播种条件"] = "逐田清杂、铲除旧散坑、锄齐九格再播，已种格计入占位。旧田有偏位作物待收后重整。不猜地块编号。"
     if visible:
         checks = sheet.get("giant_checks") or []
         if checks:
@@ -212,7 +251,7 @@ def garden_review(obs, peer=None):
         # A harvested vegetable, a seed on the ground and a sown plant are
         # distinct. Count only proven portable seeds towards the next sowing.
         breeding = {}
-        for name, target in (("potato", 8), ("pumpkin", 8), ("garlic", 4)):
+        for name, target in (("potato", 8), ("tomato", 8), ("pumpkin", 8), ("garlic", 4)):
             group = [v for v in checks if v.get("crop") == name]
             seed = name + "_seeds"
             available = seeds[seed]

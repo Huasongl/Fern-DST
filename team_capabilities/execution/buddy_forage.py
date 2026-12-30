@@ -539,7 +539,7 @@ def idle_farm(row, live):
     option=next((v for v in farm["options"] if v.get("id")==target["plot_id"]),None)
     if option and option.get("action") in {
         "farm_fill","farm_water","farm_feed","farm_tend","farm_gather",
-        "farm_split","farm_weed","farm_pick","farm_sow","farm_till"
+        "farm_split","farm_weed","farm_level","farm_pick","farm_sow","farm_till"
     }:return target
 
 

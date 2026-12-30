@@ -54,6 +54,8 @@ TASK_ALIASES: dict[str, str] = {
     "mining": "mine",
     "dig": "dig",
     "digging": "dig",
+    "farm_level": "dig",
+    "farm_weed": "dig",
     "hammer": "hammer",
     "hammering": "hammer",
     "farm_till": "farm_till",

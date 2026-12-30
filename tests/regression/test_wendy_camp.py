@@ -26,6 +26,29 @@ class WendyCamp(TestCase):
     def auto(self):
         return field_meal(self.o,[self.task],100,None,0)
 
+    def test_planting_reserve_and_fire_meal(self):
+        from team_capabilities.camp.buddy_camp import seed_allowed
+        self.b.update(prefab="wickerbottom",hunger=21,inventory=dict(farm_plow_item=1,seeds=5,acorn=4))
+        self.o.update(foods=[dict(prefab="seeds",count=5,hunger_delta=4.68,health_delta=0,sanity_delta=0)])
+        def snack():
+            return field_meal(self.o,[],100,None,0,has_teammates=True)
+        self.assertFalse(seed_allowed(self.o))
+        self.assertIsNone(snack())
+        self.o["can_roast_acorn"]=True
+        self.assertEqual(snack()[1]["prefab"],"acorn")
+        self.assertTrue(snack()[1]["roast_nearby"])
+        self.o["refueling"]["targets"][0]["lit"]=False
+        self.assertIsNone(snack())
+        self.b["hunger"]=12
+        self.assertTrue(seed_allowed(self.o))
+        self.assertEqual(snack()[1]["prefab"],"seeds")
+        self.b["hunger"]=21
+        self.b["inventory"].pop("farm_plow_item")
+        self.assertEqual(snack()[1]["prefab"],"seeds")
+        self.o.update(farm=dict(verified=dict(last_seen_fields=1)))
+        self.o["capabilities"].append("farm_plot")
+        self.assertIsNone(snack())
+
     def test_duo_host_keeps_meat_for_team_except_in_emergency(self):
         self.assertEqual(field_meal(self.o, [], 100, None, 0)[1]["prefab"], "froglegs")
         self.assertIsNone(field_meal(self.o, [], 100, None, 0, has_teammates=True))
