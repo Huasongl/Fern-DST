@@ -1,6 +1,15 @@
 -- Local one-hit counterattack. Never changes combat stats, target brain or cooldowns.
 local Duel = {}
 
+local function is_wigfrid_active_hunt(a,t)
+    if not a or a.prefab~="wathgrithr" then return false end
+    local slot=a._jev_companion_slot
+    local owners=slot and slot.engine and slot.engine.owners
+    local r=owners and owners[a._jev_companion_owner]
+    return r and r.active and r.active.op=="attack" and r.active.attack_target==t
+        and not r.guard_enemy or false
+end
+
 function Duel.clear(a)
     local s=a and a._jev_bird_duel
     if not s then return end
@@ -8,6 +17,7 @@ function Duel.clear(a)
     a:RemoveEventCallback("onmissother",s.onmiss)
     a:RemoveEventCallback("newstate",s.onwindup,s.target)
     a._jev_bird_duel=nil
+    if s.started and (s.mode=="open" or s.mode=="strike") then a:ClearBufferedAction() end
     local c=a.components.combat
     if c and c.target==s.target then c:SetTarget(nil) end
 end
@@ -50,6 +60,33 @@ function Duel.fresh_bat(item)
     return c and c.equippable and c.perishable and c.perishable:GetPercent()>=.7 or false
 end
 
+local function armor_intact(c)
+    return not c.armor or (c.armor.condition or 0)>0
+end
+
+local function usable_weapon(item)
+    local c=item.components
+    return c and c.weapon and (not c.finiteuses or c.finiteuses.GetUses and c.finiteuses:GetUses()>0)
+        and armor_intact(c)
+end
+
+local function hunt_kit(G,inv,daylight)
+    local hand=inv and inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)
+    if not hand then return false end
+    local spear=hand.prefab=="spear_wathgrithr" or hand.prefab=="spear_wathgrithr_lightning"
+    if spear then
+        -- Older inventory snapshots only supplied the spear prefab.
+        if hand.components and not usable_weapon(hand) then return false end
+        if daylight then return true end
+    elseif not (Duel.fresh_bat(hand) or hand.prefab=="wathgrithr_shield" and usable_weapon(hand)) then
+        return false
+    end
+    local head=inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)
+    if not head or (head.prefab~="wathgrithrhat" and head.prefab~="wathgrithr_improvedhat") then return false end
+    local c=head.components
+    return not c or c.equippable~=nil and armor_intact(c)
+end
+
 function Duel.safe(G,E,a,target,guard)
     local hunt=not guard and a.prefab=="wathgrithr" and a._jev_companion_owner and G.TheWorld.state.isday
     if G.TheWorld.state.isnight or E.health_ratio(a)<(hunt and .25 or .4) or
@@ -63,9 +100,11 @@ function Duel.safe(G,E,a,target,guard)
                 return i.prefab==prefab and i.components.equippable~=nil
             end)
         end
-        local bat=inv and Duel.fresh_bat(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
-        local spear=ready(G.EQUIPSLOTS.HANDS,"spear_wathgrithr")
-        if not (bat or spear) or not (hunt and spear or ready(G.EQUIPSLOTS.HEAD,"wathgrithrhat")) then return false end
+        if guard then
+            local bat=inv and Duel.fresh_bat(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
+            local spear=ready(G.EQUIPSLOTS.HANDS,"spear_wathgrithr")
+            if not (bat or spear) or not ready(G.EQUIPSLOTS.HEAD,"wathgrithrhat") then return false end
+        elseif not hunt_kit(G,inv,hunt) then return false end
         if not clear_area(G,E,a,target) then return false end
     elseif a.prefab=="wendy" then
         local bond=a.components.ghostlybond
@@ -121,6 +160,16 @@ local function retreat(E,a,t,s,now)
     return false
 end
 
+local function can_swing(a)
+    return not a.components.combat:InCooldown() and not (a.sg and a.sg:HasStateTag("busy"))
+end
+
+local function swing(G,a,t,s,mode)
+    s.mode=mode
+    a.components.combat:SetTarget(t)
+    a.components.locomotor:PushAction(G.BufferedAction(a,t,G.ACTIONS.ATTACK),true)
+end
+
 function Duel.step(G,E,a,t,now)
     local s=a._jev_bird_duel
     if not s or s.target~=t then
@@ -130,7 +179,13 @@ function Duel.step(G,E,a,t,now)
         local function resolve(inst,data,hit)
             if inst._jev_bird_duel~=s or not data or data.target~=t then return end
             s.spent=true
-            if hit and (data.damageresolved or data.damage or 0)>0 then s.hits=s.hits+1 end
+            if hit and (data.damageresolved or data.damage or 0)>0 then
+                s.hits=s.hits+1
+                if is_wigfrid_active_hunt(inst,t) then
+                    s.last_hit_at=G.GetTime()
+                    if s.mode=="open" then s.open_hit=true end
+                end
+            end
         end
         s.onhit=function(i,d) resolve(i,d,true) end
         s.onmiss=function(i,d) resolve(i,d,false) end
@@ -150,9 +205,27 @@ function Duel.step(G,E,a,t,now)
     local range=E.distance(a,t)
     local winding=t.sg and t.sg:HasStateTag("attack")
     local cooldown=c:GetCooldown()
+    -- The first safety probe runs before the server assigns attack_target.
+    local hunt=is_wigfrid_active_hunt(a,t)
+    local moving=false
+    if hunt then
+        s.started=s.started or now
+        s.last_hit_at=s.last_hit_at or now
+        -- Only actual closing distance or a successful dodge buys more time.
+        moving=s.last_range and (
+            ((s.mode=="bait" or s.mode=="open" or s.mode=="strike") and range<s.last_range-.05)
+            or (s.mode=="out" and range>s.last_range+.05))
+        s.last_range=range
+        local dodging=winding and range<4.5 and (s.mode~="out" or now<s.next_move)
+        if now-(s.last_hit_at or s.started)>=18 and not moving and not dodging then
+            Duel.clear(a)
+            return false
+        end
+    end
     if s.cycle~=c.laststartattacktime then
         s.cycle=c.laststartattacktime
         s.spent=false
+        s.open_hit=nil
     end
     -- A committed peck is stationary. Get clear before frame 12, then
     -- allow just one strike in the remaining window. Never count a queue as a hit.
@@ -162,15 +235,27 @@ function Duel.step(G,E,a,t,now)
         return true
     end
     if cooldown>=.6 then
-        if s.mode~="strike" and not a.components.combat:InCooldown()
-                and not (a.sg and a.sg:HasStateTag("busy")) then
-            s.mode="strike"
-            a.components.combat:SetTarget(t)
-            a.components.locomotor:PushAction(G.BufferedAction(a,t,G.ACTIONS.ATTACK),true)
+        if s.mode~="strike" and can_swing(a) then swing(G,a,t,s,"strike") end
+    elseif hunt and c.target==nil then
+        -- ATTACK walks into range. Leave it buffered across polls, even at zero bird cooldown.
+        local approaching=s.mode=="open" and moving
+        if not approaching and not s.open_hit and now>=(s.next_open or 0) and can_swing(a) then
+            s.next_open=now+2
+            s.spent=false
+            swing(G,a,t,s,"open")
+        -- StartAttack begins cooldown before the hit frame.
+        elseif s.mode=="open" and (s.spent or
+            (not (a.sg and a.sg:HasStateTag("attack")) and a.components.combat:InCooldown())) then
+            E.stop(a);s.mode="wait"
         end
-    elseif range>3.6 and (c.target~=a or range>6) then
+    elseif hunt and c.target~=a and s.mode=="open" then
+        -- The bird acquired someone else while our opener was still buffered.
+        E.stop(a);s.mode="wait"
+        if a.components.combat.target==t then a.components.combat:SetTarget(nil) end
+    elseif (hunt and c.target==a and range>2.7) or (range>3.6 and (c.target~=a or range>6)) then
         if now>=s.next_move then
             local x,z=E.position(t)
+            if s.mode=="open" then a:ClearBufferedAction() end
             E.move(a,x,z)
             s.mode="bait";s.next_move=now+.2
         end
