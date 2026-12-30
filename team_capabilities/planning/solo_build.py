@@ -374,6 +374,8 @@ def camp_facts(row, *, peer=None):
     if wicker:
         from team_capabilities.planning.wickerbottom_outlook import outlook
         facts["出门核对"] = outlook(obs, row.get("current_task_board") or {}, peer)
+        from team_capabilities.planning.autumn_review import review
+        facts["秋末复查"] = review(row, facts["随身分餐"], facts["出门核对"]["返营与风控"])
     if (obs.get("buddy") or {}).get("prefab") == "wendy":
         _wendy_facts(facts, obs, tasks, stock, row.get("current_task_board") or {})
     if wicker or (obs.get("buddy") or {}).get("prefab") == "wendy":

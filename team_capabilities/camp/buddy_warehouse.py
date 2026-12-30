@@ -387,10 +387,10 @@ def check_storage(plan,row):
         return
     from common.companion_transfer import container_guid_for
     from team_capabilities.food.buddy_fields import field_plan
+    if len(moves) > 1:
+        raise BinRefusal("one_transfer_per_observation")
     g=moves[0]
     if (o.get("farm") or {}).get("solo_keeper") and g.get("type") in ("deposit", "withdraw"):
-        if len(moves) != 1:
-            raise BinRefusal("one_transfer_per_observation")
         options = keeper_moves(o)
         if not options or container_guid_for(g, o.get("places")) != options["container_guid"]:
             raise BinRefusal("recheck_owned_bin_range_or_contents")

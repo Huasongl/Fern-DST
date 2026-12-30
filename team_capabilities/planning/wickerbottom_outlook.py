@@ -932,10 +932,11 @@ def return_safety(obs: dict[str, Any], board: dict[str, Any] | None = None) -> d
     home_dist = _dist(actor_xy, home_xy)
 
     phase = world.get("phase")
-    rem = float(world["remaining_seconds_in_phase"]) if _num(world.get("remaining_seconds_in_phase")) else None
+    rem = next((float(world[k]) for k in ("seconds_until_next_phase", "remaining_seconds_in_phase")
+                if _num(world.get(k)) and world[k] >= 0), None)
 
     torches = [
-        _fields(e, "guid equipped usable fuel_percent")
+        _fields(e, "guid equipped usable fuel_percent burn_seconds")
         for e in equip
         if e.get("prefab") == "torch"
     ]
@@ -980,12 +981,38 @@ def return_safety(obs: dict[str, Any], board: dict[str, Any] | None = None) -> d
     if _num(actor.get("health")) and float(actor["health"]) < 65.0:
         pressures.append("低生命需避战回营")
 
+    # Old clients expose only a percentage. DST default dry torch lasts 75s.
+    usable = [t for t in torches if t.get("usable") is not False]
+    def seconds(t):
+        if _num(t.get("burn_seconds")):
+            return max(0, t["burn_seconds"])
+        return max(0, t["fuel_percent"] * 75) if _num(t.get("fuel_percent")) else 0
+
+    hand = sum(seconds(t) for t in usable if t.get("equipped"))
+    reserve = sum(seconds(t) for t in usable if not t.get("equipped"))
+    # Concurrent sources burn together. Never add the fire to active torch time.
+    nearby_fire = max((f["burn_seconds"] for f in (obs.get("refueling") or {}).get("targets") or ()
+                       if isinstance(f, dict) and f.get("lit") and _num(f.get("burn_seconds"))
+                       and _num(f.get("distance")) and f["distance"] <= 3), default=0)
+    lit = actor.get("in_light")
+    coverage = max(hand, nearby_fire if lit is True else 0) + reserve
+    required = rem + 10 if phase == "night" and rem is not None and not world.get("isfullmoon") else None
+    deficit = math.ceil(max(0, required - coverage)) if required is not None else None
+    if required is not None:
+        lighting_depletion_risk = bool(deficit) or lit is False
+        if deficit:
+            pressures.append("已知光源不足以覆盖剩余夜晚和换装余量")
+        if lit is False:
+            pressures.append("脚下无光")
     blocked = _blocking_non_essential_deps(board)
     return {
         "距营地": home_dist,
         "昼夜相位": phase,
         "当前相位剩余秒": round(rem, 1) if rem is not None else None,
         "火把余量合计": round(usable_torch_fuel, 3),
+        "照明秒数估算": {"脚下有光": lit, "手持": int(hand), "备用": int(reserve),
+                       "近火": int(nearby_fire), "含换装余量缺秒": deficit,
+                       "部分按晴天估计": any(not _num(t.get("burn_seconds")) for t in usable)},
         "可合备用火把(2枝2草)": can_craft_backup_torch,
         "照明防耗尽预警": lighting_depletion_risk,
         "建锅留枝预警": cookpot_breaks_torch_reserve,
@@ -993,6 +1020,26 @@ def return_safety(obs: dict[str, Any], board: dict[str, Any] | None = None) -> d
         "返营压力": pressures,
         "非必要采集阻塞返营或进食": blocked,
     }
+
+
+def engagement(enemies, hats):
+    threats = [e for e in enemies if e.get("targeting_buddy") or e.get("targeting_owner")
+               or e.get("hostile") or e.get("prefab") in HIGH_THREATS]
+    pursued = [e for e in threats if e.get("targeting_buddy") or e.get("targeting_owner")]
+    rows = []
+    for e in threats:
+        if e.get("prefab") not in {"knight", "knight_nightmare", "hound", "icehound", "firehound"}:
+            continue
+        near = [other for other in threats if e is not other and
+                (dist := _dist(_xy(e), _xy(other))) is not None and dist <= 12]
+        rows.append({**_fields(e, "guid prefab distance health x z"), "周边12单位其他威胁": len(near)})
+    worn = next((h for h in hats if h.get("equipped")), {})
+    spare = max((h for h in hats if not h.get("equipped") and _num(h.get("armor_percent"))),
+                key=lambda h: h["armor_percent"], default={})
+    return {"同时锁定": len(pursued), "可见目标": rows[:8],
+            "当前盔耐久": worn.get("armor_percent"), "最好备用盔": _fields(spare, "guid armor_percent"),
+            "检查退路": len(pursued) > 1 or any(r["周边12单位其他威胁"] for r in rows)
+                         or (_num(worn.get("armor_percent")) and worn["armor_percent"] < .3)}
 
 
 def combat_review(obs: dict[str, Any]) -> dict[str, Any]:
@@ -1014,7 +1061,8 @@ def combat_review(obs: dict[str, Any]) -> dict[str, Any]:
     health, maximum = buddy.get("health"), buddy.get("health_max")
     armor = [i["armor_percent"] for i in hats if _num(i.get("armor_percent"))]
     return {
-        "猪皮帽": [_fields(i, "equipped armor armor_percent") for i in hats],
+        "猪皮帽": [_fields(i, "guid equipped armor armor_percent") for i in hats],
+        "接战复查": engagement(enemies, hats),
         "备帽提示": "检查备用头盔和材料" if armor and max(armor) < .3 else None,
         "可用武器": _fields(weapon, "prefab equipped damage"),
         "猎犬": dogs,

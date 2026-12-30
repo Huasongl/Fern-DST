@@ -177,6 +177,16 @@ function M.new(G,E,push)
                 for _,v in ipairs(p.cells) do
                     if type(v)=="string" and #v<=80 and #row.cells<20 then table.insert(row.cells,v) end
                 end
+                for _,k in ipairs({"dry_cells","tend_cells","clear_cells"}) do
+                    if type(p[k])=="table" then
+                        row[k]={}
+                        for _,v in ipairs(p[k]) do
+                            if number(v) and v%1==0 and v>=1 and v<=9 and #row[k]<9 then
+                                table.insert(row[k],v)
+                            end
+                        end
+                    end
+                end
                 table.insert(out,row)
             end
         end
@@ -864,7 +874,7 @@ function M.new(G,E,push)
             local k=key(c.x,c.z)
             local p=previous[k]
             if full then
-                p={x=c.x,z=c.z,day=number(cycles) and cycles+1 or nil,cells={}}
+                p={x=c.x,z=c.z,day=number(cycles) and cycles+1 or nil,cells={},dry_cells={},tend_cells={},clear_cells={}}
                 by_key[k]=p
             else observed_field=false end
             if p then table.insert(plots,p) end
@@ -886,6 +896,13 @@ function M.new(G,E,push)
                             counts[crop]=(counts[crop] or 0)+1
                             name=crop..(ripe and ":ripe" or (e.is_oversized and ":giant" or ":growing"))
                         end
+                    end
+                    if e.prefab=="farm_soil_debris" or e:HasTag("weed") or e:HasTag("farm_plant_killjoy") then
+                        table.insert(p.clear_cells,idx)
+                    elseif e:HasTag("farm_plant") and not e.is_oversized then
+                        local _,wet=soil_at(x,z)
+                        if wet==false then table.insert(p.dry_cells,idx) end
+                        if e:HasTag("tendable_farmplant") then table.insert(p.tend_cells,idx) end
                     end
                     table.insert(p.cells,idx..":"..name)
                 end

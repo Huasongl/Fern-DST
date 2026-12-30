@@ -105,7 +105,7 @@ def brief(row):
     return dict(
         **subset(
             b,
-            "prefab position health health_max hunger hunger_max sanity sanity_max temperature dead inventory free_slots pack_free_slots "
+            "prefab position health health_max hunger hunger_max sanity sanity_max temperature dead in_light inventory free_slots pack_free_slots "
             "sister_summoned sister_health sister_health_max sister_target sister_combat_hits sister_distance sister_active",
         ),
         tasks=[dict(subset(t, "id target status depends_on blocked_reason"),
@@ -170,7 +170,7 @@ class Router:
             return
         fresh = {v["guid"]: (now, subset(v, "product x z guid can_take")) for v in view
                  if located(v) and v.get("kind")=="pickup" and v.get("guid")
-                 and v.get("product") in ("horn","beefalowool","meat","houndstooth")}
+                 and v.get("product") in ("horn","beefalowool","meat","houndstooth","gears","monstermeat","silk","pigskin")}
         saved = self.drops.setdefault(slot, {})
         for uid,(stamp,v) in list(saved.items()):
             if now-stamp>120 or now<stamp or math.hypot(v["x"]-pos["x"],v["z"]-pos["z"])<=3:
@@ -386,7 +386,7 @@ class Router:
             if self.drops.get(slot):
                 current = {v.get("guid") for v in o.get("nearby") or () if isinstance(v,dict)}
                 obs["camp_facts"]["战后掉落（离视野只记位置）"] = [
-                    dict(subset(v, "product x z"), 现场可拾=uid in current and bool(v.get("can_take"))
+                    dict(subset(v, "product x z guid"), 现场可拾=uid in current and bool(v.get("can_take"))
                          and v["product"] not in row.get("unsafe_products", ())
                          and not o.get("escape") and not o.get("guarding"))
                     for uid,(_,v) in self.drops[slot].items()]

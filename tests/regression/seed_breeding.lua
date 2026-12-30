@@ -195,6 +195,7 @@ do
     objects={junk}
     assert(farm.scan(a).need_shovel)
     local full=farm.scan(a)
+    assert(full.verified.last_plots[1].clear_cells[1]==7)
     assert(full.field_view=="full" and full.verified.last_plots[1].cells[1]:find("farm_soil_debris"))
     a.x=-83
     assert(farm.scan(a).field_view=="partial")

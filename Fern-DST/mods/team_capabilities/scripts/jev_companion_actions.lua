@@ -816,6 +816,13 @@ function M.new(G,E)
         end
         return entities
     end
+    -- Snapshot at the current burn rate. Weather and equipment can change it.
+    local function burn_seconds(f)
+        if not f or type(f.currentfuel)~="number" then return nil end
+        local mods=f.rate_modifiers
+        local rate=(f.rate or 1)*(mods and mods.Get and mods:Get() or 1)
+        if rate>0 then return math.max(0,math.floor(f.currentfuel/rate)) end
+    end
     function A.refueling(a,entities)
         local targets={}
         for _,e in ipairs(entities or {}) do
@@ -828,7 +835,7 @@ function M.new(G,E)
                 targets[#targets+1]={building_id="building:"..tostring(e.GUID),guid=e.GUID,prefab=e.prefab,
                     x=fx,z=fz,
                     distance=E.distance(a,e),is_cold=(e.prefab=="coldfire" or e.prefab=="coldfirepit"),
-                    lit=lit,fuel_percent=percent,fire_section=section,fire_data_source="server_fueled"}
+                    lit=lit,fuel_percent=percent,burn_seconds=burn_seconds(fueled),fire_section=section,fire_data_source="server_fueled"}
             end
         end
         return {available=true,ratio_available=true,targets=targets}
@@ -1772,6 +1779,7 @@ function M.new(G,E)
             wp=type(wp)=="number" and wp or 0
             equipment[#equipment+1]={guid=item.GUID,prefab=item.prefab,slot=item.components.equippable.equipslot,
                 equipped=equipped,can_unequip=can_unequip,unequip_reason=unequip_reason,usable=healthy(item),
+                burn_seconds=item.prefab=="torch" and burn_seconds(item.components.fueled) or nil,
                 fuel_percent=item.prefab=="torch" and item.components.fueled and item.components.fueled:GetPercent() or nil,
                 tools=tools,damage=dmg>0 and dmg or nil,armor=arm>0 and arm or nil,
                 armor_percent=arm>0 and item.components.armor.GetPercent and item.components.armor:GetPercent() or nil,
