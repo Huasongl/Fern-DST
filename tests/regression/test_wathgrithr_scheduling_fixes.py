@@ -45,8 +45,17 @@ class ReturnHomeEnemyTargetingTests(unittest.TestCase):
         self.assertFalse(supply_route_blocked(self._control(), obs, task, record, self._action(), 105.0))
         self.assertFalse(supply_route_blocked(self._control(), obs, task, record, self._action(), 145.0))
 
-    def test_return_home_with_dependency_not_deferred(self):
-        task = dict(id="retreat_dep", target=dict(type="return_home"), depends_on=["other"])
+    def test_move_to_with_completed_local_depends_on_still_defers(self):
+        task = dict(id="scout_east_quarry_day3_01", target=dict(type="move_to", x=233, z=-127),
+                    depends_on=["equip_spear_day3_01"])
+        record = {}
+        obs = dict(is_self=False)
+        self.assertFalse(supply_route_blocked(self._control(), obs, task, record, self._action(), 100.0))
+        self.assertFalse(supply_route_blocked(self._control(), obs, task, record, self._action(), 105.0))
+        self.assertTrue(supply_route_blocked(self._control(), obs, task, record, self._action(), 110.0))
+
+    def test_return_home_with_team_dependency_not_deferred(self):
+        task = dict(id="retreat_dep", target=dict(type="return_home"), team_depends_on=["buddy2:camp"])
         record = {}
         obs = dict(is_self=False)
         for t in (100.0, 105.0, 110.0):
