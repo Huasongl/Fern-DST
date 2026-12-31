@@ -148,7 +148,7 @@ def supply_route_blocked(control, observed, task, record, action, now):
             or not control.get("enabled") or control.get("mode")!="autonomous"
             or control.get("messages") or control.get("instruction") or observed.get("is_self")
             or not any(k in (control.get("goal") or "") for k in ("生存","过冬","建家","survive"))
-            or any(task.get(k) for k in ("at","deadline","depends_on","team_depends_on","depends_on_team"))
+            or any(task.get(k) for k in ("at","deadline","team_depends_on","depends_on_team"))
             or (task.get("target") or {}).get("type") not in ("inventory","explore","move_to","visit_building","return_home")):
         return False
     recent=[t for t in previous if 0<=now-t<=30]
