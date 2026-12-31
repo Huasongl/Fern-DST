@@ -254,6 +254,68 @@ c.target={};t.x=4
 assert(step(1.1) and not queued and not combat.target and moves==0)
 """)
 
+    def test_other_target_preempts_counter_and_approach(self):
+        for cd, distance in ((1, 3), (0, 6)):
+            with self.subTest(cd=cd, distance=distance):
+                self.lua(f"""
+c.target={{}};c.cd={cd};t.x={distance}
+assert(step(0) and pushes==0 and queued==nil and moves==0)
+assert(state().mode=="wait" and stops==1 and not combat.target)
+""")
+
+    def test_other_target_cancels_opener_and_strike_during_cooldown(self):
+        for mode, cd in (("open", 0), ("strike", 1)):
+            with self.subTest(mode=mode):
+                self.lua(f"""
+c.cd={cd}
+assert(step(0) and state().mode=="{mode}" and queued and combat.target==t)
+c.target={{}};c.cd=1
+assert(step(.1) and pushes==1 and queued==nil and not combat.target)
+assert(state().mode=="wait" and stops==1 and moves==0)
+""")
+
+    def test_other_target_clears_late_attack_while_waiting(self):
+        self.lua("""
+c.target={}
+assert(step(0) and state().mode=="wait")
+function a:GetBufferedAction() return queued end
+queued=G.BufferedAction(a,t,G.ACTIONS.ATTACK)
+combat.target=t
+assert(step(.1) and not queued and not combat.target and stops==1)
+local other=bird(2)
+combat.target=other
+function a.sg:HasStateTag(tag) return tag=="moving" end
+assert(step(.2) and stops==2 and combat.target==other)
+""")
+
+    def test_first_probe_waits_for_other_target_without_starting_hunt(self):
+        for cd, distance in ((1, 3), (0, 6)):
+            with self.subTest(cd=cd, distance=distance):
+                self.lua(f"""
+r.active=nil
+c.target={{}};c.cd={cd};t.x={distance}
+assert(safe() and step(0) and pushes==0 and not queued and moves==0)
+assert(state().mode=="wait" and not state().started)
+r.active={{op="attack",attack_target=t}}
+assert(step(.1) and state().started==.1 and pushes==0 and moves==0)
+""")
+
+    def test_other_target_still_dodges_close_peck(self):
+        self.lua("""
+c.target={};c.cd=1;t.x=4.4;t.sg.winding=true
+assert(step(0) and state().mode=="out" and moves==1 and destination.x<0)
+t.x=4.5
+assert(step(.1) and state().mode=="wait" and moves==1 and pushes==0)
+""")
+
+    def test_waiting_for_other_target_does_not_extend_hunt_timeout(self):
+        self.lua("""
+c.target={};c.cd=1
+assert(step(0) and step(17.9) and state().last_hit_at==0)
+assert(not step(18) and pushes==0 and moves==0)
+cleared()
+""")
+
     def test_windup_event_and_poll_dodge_then_counter_once(self):
         self.lua("""
 assert(step(0) and queued and events.newstate.source==t)
@@ -346,20 +408,25 @@ cleared()
 assert(step(40,other) and state().started==40 and pushes==3)
 """)
 
-    def test_scope_exclusions_keep_old_wait_and_counter(self):
-        cases = {
+    @staticmethod
+    def legacy_cases():
+        return {
             "wendy": """a.prefab="wendy"
                 a.components.ghostlybond={summoned=true,ghost={IsValid=function() return true end,components={}}}""",
             "wickerbottom": 'a.prefab="wickerbottom"',
             "other": 'a.prefab="wilson"',
             "guard": "r.guard_enemy=t",
-            "inactive": "r.active=nil",
+            "guard_without_active": "r.active=nil;r.guard_enemy=t",
             "different_op": 'r.active.op="follow"',
             "different_target": "r.active.attack_target=bird(2)",
             "missing_slot": "a._jev_companion_slot=nil",
             "missing_engine": "a._jev_companion_slot.engine=nil",
             "different_owner": 'a._jev_companion_owner="stranger"',
         }
+
+    def test_scope_exclusions_keep_old_wait_and_counter(self):
+        cases = self.legacy_cases()
+        cases["inactive"] = "r.active=nil"
         for label, setup in cases.items():
             with self.subTest(label=label):
                 self.lua(setup + """
@@ -370,6 +437,18 @@ assert(step(20) and state().mode=="wait" and not state().started)
 assert(moves==0 and pushes==0 and not combat.target)
 c.cd=1
 assert(step(21) and pushes==1 and state().mode=="strike")
+""")
+
+    def test_other_target_keeps_legacy_counter_and_approach_outside_hunt(self):
+        for label, setup in self.legacy_cases().items():
+            with self.subTest(label=label):
+                self.lua(setup + """
+c.target={};c.cd=1;t.x=3
+assert(step(0) and pushes==1 and queued.target==t and state().mode=="strike")
+""")
+                self.lua(setup + """
+c.target={};c.cd=0;t.x=6
+assert(step(0) and moves==1 and destination.x==t.x and state().mode=="bait")
 """)
 
     def test_first_probe_does_not_cache_inactive_role(self):

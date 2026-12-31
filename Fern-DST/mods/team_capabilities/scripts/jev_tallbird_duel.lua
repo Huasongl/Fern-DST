@@ -6,8 +6,12 @@ local function is_wigfrid_active_hunt(a,t)
     local slot=a._jev_companion_slot
     local owners=slot and slot.engine and slot.engine.owners
     local r=owners and owners[a._jev_companion_owner]
-    return r and r.active and r.active.op=="attack" and r.active.attack_target==t
-        and not r.guard_enemy or false
+    if r and not r.guard_enemy then
+        -- Before dispatch assigns r.active, only the wait rule applies.
+        local probe=r.active==nil
+        return not probe and r.active.op=="attack" and r.active.attack_target==t,probe
+    end
+    return false
 end
 
 function Duel.clear(a)
@@ -204,19 +208,19 @@ function Duel.step(G,E,a,t,now)
     local c=t.components.combat
     local range=E.distance(a,t)
     local winding=t.sg and t.sg:HasStateTag("attack")
+    local close_peck=winding and range<4.5
     local cooldown=c:GetCooldown()
-    -- The first safety probe runs before the server assigns attack_target.
-    local hunt=is_wigfrid_active_hunt(a,t)
+    local hunt,probe=is_wigfrid_active_hunt(a,t)
     local moving=false
     if hunt then
         s.started=s.started or now
         s.last_hit_at=s.last_hit_at or now
-        -- Only actual closing distance or a successful dodge buys more time.
+        -- Waiting for the bird to drop another target still counts toward the timeout.
         moving=s.last_range and (
             ((s.mode=="bait" or s.mode=="open" or s.mode=="strike") and range<s.last_range-.05)
             or (s.mode=="out" and range>s.last_range+.05))
         s.last_range=range
-        local dodging=winding and range<4.5 and (s.mode~="out" or now<s.next_move)
+        local dodging=close_peck and (s.mode~="out" or now<s.next_move)
         if now-(s.last_hit_at or s.started)>=18 and not moving and not dodging then
             Duel.clear(a)
             return false
@@ -226,6 +230,18 @@ function Duel.step(G,E,a,t,now)
         s.cycle=c.laststartattacktime
         s.spent=false
         s.open_hit=nil
+    end
+    if (hunt or probe) and c.target~=nil and c.target~=a and not close_peck then
+        local pending=a.GetBufferedAction and a:GetBufferedAction()
+        if s.mode=="open" or s.mode=="strike" or (pending and pending.action==G.ACTIONS.ATTACK) then
+            a:ClearBufferedAction()
+        end
+        local combat=a.components.combat
+        if combat.target==t then combat:SetTarget(nil) end
+        if s.mode~="wait" or (a.sg and a.sg:HasStateTag("moving")) then
+            E.stop(a);s.mode="wait"
+        end
+        return true
     end
     -- A committed peck is stationary. Get clear before frame 12, then
     -- allow just one strike in the remaining window. Never count a queue as a hit.
@@ -248,10 +264,6 @@ function Duel.step(G,E,a,t,now)
             (not (a.sg and a.sg:HasStateTag("attack")) and a.components.combat:InCooldown())) then
             E.stop(a);s.mode="wait"
         end
-    elseif hunt and c.target~=a and s.mode=="open" then
-        -- The bird acquired someone else while our opener was still buffered.
-        E.stop(a);s.mode="wait"
-        if a.components.combat.target==t then a.components.combat:SetTarget(nil) end
     elseif (hunt and c.target==a and range>2.7) or (range>3.6 and (c.target~=a or range>6)) then
         if now>=s.next_move then
             local x,z=E.position(t)
