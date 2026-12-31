@@ -502,7 +502,7 @@ function M.new(G,E)
             wild_ready=kind=="DIG" and Nursery.wild(e) or nil}
     end
     local WATHGRITHR_RECIPES={
-        "tent","spear_wathgrithr","wathgrithrhat","birdcage",
+        "tent","spear_wathgrithr","wathgrithrhat","birdcage","papyrus","featherpencil",
         "wathgrithr_improvedhat","wathgrithr_shield","spear_wathgrithr_lightning","saddle_wathgrithr",
         "battlesong_container","battlesong_durability","battlesong_healthgain","battlesong_sanitygain",
         "battlesong_sanityaura","battlesong_instant_taunt","battlesong_instant_panic",

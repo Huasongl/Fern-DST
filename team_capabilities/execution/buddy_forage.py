@@ -804,7 +804,10 @@ class Forager:
                 and now>=max(self.voice_until,self.cooldown,self.dodge_until,getattr(self,"hunt_retry_at",0))):
             from team_capabilities.combat.buddy_hunts import blocked_hunt_step
             previous=[p for until,p in getattr(self,"hunt_steps",[]) if until>now]
+            detours=[t for t in getattr(self,"hunt_detours",()) if 0<=now-t<=90]
             target=blocked_hunt_step(row,live,restricted,previous)
+            if target and target.get("type")=="move_to" and len(detours)>=3:
+                target=None
             # A stalled local approach can finish in attack range. Require
             # a fresh legal target, never use an old waypoint as permission.
             if (not target and len(live)==1 and live[0].get("id","").startswith(PREFIX)
@@ -1947,10 +1950,11 @@ class Forager:
                         if title=="补野炊材料":
                             self.resupply_after=now+4
                         if title=="核实猎场" and r.get("review_reason")=="search_or_prerequisite_blocked":
-                            self.hunt_retry_at=now+5
+                            self.hunt_detours=[t for t in getattr(self,"hunt_detours",()) if 0<=now-t<=90]+[now]
+                            self.hunt_retry_at=now+(90 if len(self.hunt_detours)>=3 else 5)
                             self.hunt_steps=[(until,p) for until,p in getattr(self,"hunt_steps",[]) if until>now]
                             origin = dict(r["observation"]["buddy"].get("position") or {})
-                            self.hunt_steps.extend([(now+30,tgt),(now+30,origin)])
+                            self.hunt_steps.extend([(now+90,tgt),(now+90,origin)])
                         print("hunt",self.slot,title,tgt["type"],tgt.get("prefab","-"),flush=True)
                         self.hunt_after=now+(4 if title=="外出找猎场" else 2)
                         if title=="外出找猎场":self.hunt_trips+=1
