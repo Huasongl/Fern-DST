@@ -316,37 +316,114 @@ def _camp_deliveries(rows):
     return result
 
 
-def _duo_transfer(g, row):
-    """Independent players may transfer materials to one verified home bin."""
-    from team_capabilities.camp.buddy_stockpile import SOLO_STORES, supplies_chest
+def storage_view(members, slot, cfg):
+    """Resolve teammate registration from the current roster, never from a plan."""
+    row = members[slot]
+    if not cfg.get("duo_wendy") or set(members) != {"buddy1", "buddy2"}:
+        return row
+    other = members["buddy2" if slot == "buddy1" else "buddy1"]
+    peer = other.get("observation") or {}
+    obs = row.get("observation") or {}
+    world = (obs.get("world") or {}).get("world_id")
+    owner = (obs.get("owner") or {}).get("guid")
+    if (not world or (peer.get("world") or {}).get("world_id") != world
+            or not owner or (peer.get("owner") or {}).get("guid") != owner):
+        return row
+    return dict(row, _duo_storage_peer=peer)
+
+
+def _duo_chest(row):
+    """Only the acting player's live, usable chest can authorize an operation."""
+    from team_capabilities.camp.buddy_stockpile import supplies_chest
     o = row["observation"]
     peer = row.get("_duo_storage_peer")
-    kind, name = g.get("type"), g.get("prefab")
-    uid, n = g.get("container_guid"), g.get("count", 1)
-    if (not peer or "storage" not in (o.get("capabilities") or ())
-            or name not in SOLO_STORES or kind not in ("deposit", "withdraw")
-            or type(n) is not int or n <= 0 or type(uid) is not int
-            or not (o.get("owner") or {}).get("guid")
-            or (peer.get("owner") or {}).get("guid") != (o.get("owner") or {}).get("guid")):
-        return False
-    field = o.get("farm") or {}
-    other = peer.get("farm") or {}
+    owner = (o.get("owner") or {}).get("guid")
+    if (not peer or not owner or (peer.get("owner") or {}).get("guid") != owner
+            or "storage" not in (o.get("capabilities") or ())):
+        return None
+    field, other = o.get("farm") or {}, peer.get("farm") or {}
     if field.get("near_home") is not True or field.get("team_storage") is not True:
-        return False
-    # Earlier saves register the supplies bin with its builder only.
-    # Require a live build tag from this owner and the actor's own view of the same chest.
-    if not any(f.get("has_supplies_bin") is True and f.get("supplies_bin") == uid
-               for f in (field, other)) or uid in (field.get("seed_bin"), other.get("seed_bin")):
-        return False
+        return None
+    # Older saves may register the materials chest with the builder alone.
+    uid = next((f.get("supplies_bin") for f in (field, other)
+                if f.get("has_supplies_bin") is True and type(f.get("supplies_bin")) is int), None)
+    if uid is None or uid in (field.get("seed_bin"), other.get("seed_bin")):
+        return None
     home = (o.get("places") or {}).get("home")
     local = dict(field, shared_supplies=True, has_supplies_bin=True, supplies_bin=uid)
     chest = supplies_chest(dict(o, farm=local), duo=True)
-    if (not chest or not home or _distance(home, chest) > 10
-            or _distance(home, o["buddy"].get("position")) > 8):
+    if (chest and _distance(home, chest) <= 10
+            and _distance(home, o["buddy"].get("position")) <= 8):
+        return chest
+    return None
+
+
+def _duo_transfer(g, row):
+    from team_capabilities.camp.buddy_stockpile import SOLO_STORES
+    kind, name = g.get("type"), g.get("prefab")
+    uid, n = g.get("container_guid"), g.get("count", 1)
+    if (name not in SOLO_STORES or kind not in ("deposit", "withdraw")
+            or type(n) is not int or n <= 0 or type(uid) is not int):
+        return False
+    chest = _duo_chest(row)
+    if not chest or chest["guid"] != uid:
         return False
     if kind == "deposit":
-        return bool(_qty(chest.get("free_slots")) and _counts(o["buddy"].get("inventory"))[name] >= n)
-    return sum(item["count"] for item in chest["items"] if item["prefab"] == name) >= n
+        bag = _counts(row["observation"]["buddy"].get("inventory"))
+        return bool(_qty(chest.get("free_slots")) and bag[name] >= n)
+    return _stock(chest)[name] >= n
+
+
+def home_storage(row, slot, denied=()):
+    """Offer independent store/retrieve options; no assignments or peer travel."""
+    from team_capabilities.camp.buddy_stockpile import SOLO_STORES
+    from team_capabilities.camp.buddy_camp_pantry import PANTRY_FOODS, allowed_transfer
+    from team_capabilities.perception.buddy_household import inventory_room
+    o = row["observation"]
+    farm = o.get("farm") or {}
+    actor = o.get("buddy") or {}
+    if (not row.get("_duo_storage_peer") or not farm.get("near_home")
+            or "storage" not in (o.get("capabilities") or ())
+            or not o.get("bound") or actor.get("dead") or o.get("escape") or o.get("enemies")
+            or ((o.get("world") or {}).get("phase") == "night" and actor.get("in_light") is not True)
+            or farm.get("solo_keeper") or {"deposit", "withdraw"} <= set(denied)):
+        return {}
+    chest = _duo_chest(row)
+    if not chest:
+        if (farm.get("team_storage") and farm.get("has_supplies_bin") is False
+                and (row["_duo_storage_peer"].get("farm") or {}).get("has_supplies_bin") is False):
+            return {"状态": "双方未登记物资箱，按需建首箱，未建好前随身保管，不等人"}
+        return {}
+    bag, bank = _counts(actor.get("inventory")), _stock(chest)
+    household = row.get("household") or {}
+    account = (household.get("members") or {}).get(slot) or {}
+    available = Counter()
+    if (account.get("verified") and household.get("world_id")
+            and household["world_id"] == (o.get("world") or {}).get("world_id")):
+        available = _counts(account.get("available")) & bag
+    # available already excludes emergency light, food and pending commitments.
+    surplus = available - Counter(WORK)
+    uid = chest["guid"]
+    result = {"container_guid": uid, "箱内实见": dict(bank), "空格": chest.get("free_slots")}
+    for kind, stock in (("deposit", surplus), ("withdraw", bank)):
+        if kind in denied or (kind == "deposit" and not _qty(chest.get("free_slots"))):
+            continue
+        options = {}
+        for name, count in stock.items():
+            if kind == "withdraw" and not inventory_room(actor, name):
+                continue
+            if name in PANTRY_FOODS:
+                # Reuse the normal per-person diet, freshness and reserve checks.
+                for n in range(min(count, 5 if kind == "deposit" else 1), 0, -1):
+                    target = dict(type=kind, prefab=name, count=n, container_guid=uid)
+                    if allowed_transfer(target, row, slot):
+                        options[name] = n
+                        break
+            elif name in SOLO_STORES and not (kind == "deposit" and name == "acorn"):
+                options[name] = min(count, BATCH)
+        if options:
+            result[kind] = options
+    return result
 
 
 class BinRefusal(ValueError):
