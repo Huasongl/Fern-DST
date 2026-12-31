@@ -196,19 +196,25 @@ def _urgent(o, b):
     return None
 
 
+def safe_ration(f):
+    """A carried bite with observed non-negative effects, excluding planting stock."""
+    name = f.get("prefab")
+    return (isinstance(name, str) and bool(name) and name != "acorn" and "seeds" not in name
+            and not f.get("container_guid") and not f.get("stale") and not f.get("spoiled")
+            and f.get("freshness") not in ("stale", "spoiled")
+            and _qty(f.get("count", 1)) > 0
+            and _valid(f.get("hunger_delta")) and f["hunger_delta"] > 0
+            and all(_valid(f.get(k)) and f[k] >= 0 for k in ("health_delta", "sanity_delta")))
+
+
 def _edible(o, inventory):
     # Only observed safe carried food. A planted seed, an unharvested pot and
     # a remembered chest cannot contribute to available hunger points.
     foods = Counter()
     for f in o.get("foods") or []:
         name = f.get("prefab")
-        if not name or not inventory[name] or "seeds" in name:
-            continue
-        value = f.get("hunger_delta")
-        if _valid(value) and value > 0 and all(
-            _valid(f.get(k)) and f[k] >= 0 for k in ("health_delta", "sanity_delta")
-        ):
-            foods[name] = value
+        if safe_ration(f) and inventory[name]:
+            foods[name] = f["hunger_delta"]
     return foods
 
 

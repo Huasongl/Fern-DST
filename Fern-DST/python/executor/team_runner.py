@@ -756,7 +756,7 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
         room=(slots_free+(b.get("pack_free_slots") or 0)>0 if type(slots_free) is int
               else max(len(b.get("items") or ()),len(bag))<12)
         can_roast=(not o.get("is_self") and room
-                   and any(f.get("lit") and f.get("prefab") in ("campfire","firepit")
+                   and any(f.get("lit") and not f.get("is_cold") and f.get("prefab") in ("campfire","firepit")
                            and number(f.get("distance")) and 0<=f["distance"]<=3
                            for f in (o.get("refueling") or {}).get("targets") or ()))
         protected = pending_food(o,tasks)
@@ -780,7 +780,7 @@ def trail_stop(o, slot, tasks, *, ores=None, ore_skip=()):
         for f in foods:
             p=f.get("prefab")
             if ratio > .1 and protected[p] and bag.get(p,0)<=protected[p]:continue
-            if (not p or not edible(f) or "monster" in p or p.endswith("_seeds")
+            if (not p or p == "acorn" or not edible(f) or "monster" in p or p.endswith("_seeds")
                     or p in ("seeds","seeds_cooked") and ratio>seed_snack_limit(o)):continue
             if p in ROAST_ONLY_MEATS:
                 if not can_roast:continue
@@ -909,7 +909,37 @@ def pickup_view(o, tasks):
     return o
 
 
-def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False):
+def _emergency_pick(o, skip):
+    """One public, unclaimed bite within a few steps. Never start a search."""
+    b, w = o["buddy"], o["world"]
+    pos = b.get("position") or {}
+    if (b.get("prefab") not in ("wickerbottom", "wendy", "wilson")
+            or "collect" not in o.get("capabilities", ())
+            or w.get("phase") not in ("day", "dusk")
+            or (w.get("seconds_until_next_phase") or 0) < 12
+            or (o.get("perception") or {}).get("hazards")
+            or not all(number(pos.get(k)) for k in ("x", "z"))):
+        return
+    blocked = set(skip) | set(o.get("_team_claimed_guids") or ()) | exposed_resources(o)
+    avoid = set(o.get("_team_claimed_products") or ()) | set(o.get("_unsafe_products") or ())
+    options = []
+    room = (b.get("free_slots") or 0) + (b.get("pack_free_slots") or 0) > 0
+    for item in o.get("nearby") or ():
+        p = item.get("product")
+        if (p not in ("carrot", "berries", "berries_juicy") or p in avoid
+                or not public_node(item) or item["guid"] in blocked
+                or item.get("spoiled") or item.get("stale") or item.get("freshness") in ("stale","spoiled")
+                or not number(item.get("distance")) or not 0 <= item["distance"] <= 6
+                or (not room and not (b.get("inventory") or {}).get(p))):
+            continue
+        distance = math.hypot(item["x"] - pos["x"], item["z"] - pos["z"])
+        if distance <= 6:
+            options.append((distance, item["guid"]))
+    if options:
+        return "collect", dict(target_guid=min(options)[1])
+
+
+def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False, skip=()):
     """Interrupt chores for a safe meal, even when the model requested the fire."""
     if now<retry or "eat" not in o.get("capabilities",()):return
     b=o["buddy"]
@@ -918,23 +948,34 @@ def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False):
             and number(f.get("distance")) and 0<=f["distance"]<=3
             for f in (o.get("refueling") or {}).get("targets") or ()):
         o=dict(o,buddy=dict(b,freezing=False))
-    if not _trail_clear(o):return
+    if not _trail_clear(o) or (o.get("action") or {}).get("status") == "running":return
     fires=[f for f in (o.get("refueling") or {}).get("targets") or ()
-           if f.get("lit") and f.get("prefab") in ("campfire","firepit") and number(f.get("distance"))]
+           if f.get("lit") and not f.get("is_cold") and f.get("prefab") in ("campfire","firepit")
+           and number(f.get("distance")) and f["distance"] >= 0]
     near_fire=any(0<=f["distance"]<=3 for f in fires)
     done_fire=(last_build is not None and 0<=now-last_build<15
                and any(t.get("status")=="done" and (t.get("target") or {}).get("type")=="structure"
                        and (t.get("target") or {}).get("prefab") in ("campfire","firepit") for t in tasks))
     recent=(last_build is not None and 0<=now-last_build<6) or done_fire
     solo_roast=bool(not has_teammates and o.get("host_manager") and b.get("prefab")=="wendy" and (done_fire or near_fire))
+    bag = b.get("inventory") or {}
+    urgent = b["hunger"] <= .10 * b["hunger_max"]
+    nut = bool(bag.get("acorn") and o.get("can_roast_acorn") is True)
     if solo_roast:
         if b["hunger"]>=.6*b["hunger_max"]:return
-    elif b["hunger"]>(.4 if recent else .2)*b["hunger_max"]:return
+    elif b["hunger"]>(.4 if recent or (near_fire and nut) else .2)*b["hunger_max"]:return
     live=[t.get("target") or {} for t in tasks if t.get("status") in ("ready","in_progress")]
-    if any(t.get("type") in ("eat","hunger_ratio") for t in live):return
+    # A planned bite that needs an absent delivery or an unlit fire cannot
+    # suppress a real emergency meal. Leave runnable meals to their own receipt.
+    for t in live:
+        if t.get("type") not in ("eat", "hunger_ratio"):
+            continue
+        item = t.get("prefab")
+        if not urgent or t["type"] == "hunger_ratio" or (bag.get(item)
+                and (near_fire or (item != "acorn" and item not in ROAST_ONLY_MEATS))):
+            return
     reserved={t.get("prefab") for t in live if t.get("type") in ("give_owner","give_buddy","deposit","drop_item","drop_item_stack","cook_load")}
     need=pending_food(o,tasks)
-    bag=b.get("inventory") or {}
     eligible=[f for f in o.get("foods") or () if f.get("prefab") not in reserved
               and f.get("freshness") not in ("stale","spoiled")]
     foods=[f for f in eligible if not need[f.get("prefab")] or bag.get(f["prefab"],0)>need[f["prefab"]]]
@@ -951,6 +992,20 @@ def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False):
                 and (b.get("inventory") or {}).get(f["prefab"]) and not f.get("container_guid")
                 and not f.get("spoiled") and not f.get("stale") and f.get("count",1)>0
                 and f.get("hunger_delta",0)>0 and f.get("health_delta",-1)>=0),None)
+        if not p and nut and not nut_reserved:
+            p = "acorn"
+        if urgent and not (p and (near_fire or recent)):
+            pick = _emergency_pick(o, skip)
+            if pick:
+                return pick
+        if p == "acorn" and not near_fire:
+            # A distant fire is not a meal and must not mask a usable local recipe.
+            fires = [f for f in fires if f["distance"] <= 12]
+            if ((o.get("world") or {}).get("phase") == "night"
+                    or (o.get("perception") or {}).get("hazards")):
+                if not recent:
+                    return
+                fires = []  # only the native in-place roast may verify a fresh build
         free_slots=b.get("free_slots")
         no_space=(free_slots+(b.get("pack_free_slots") or 0)<=0 if type(free_slots) is int
                   else max(len(b.get("items") or ()),len(b.get("inventory") or {}))>=12)
@@ -1512,11 +1567,14 @@ class ActorRunner:
                 and any(t in (goal or "") for t in ("生存","过冬","建家","survive"))):
             meal=field_meal(observed,(self.board() or {}).get("tasks") or (),self.task_time(),
                             self.field_built,self.meal_retry,
+                            skip=(g for g,end in self.ore_retry.items() if end > time.monotonic()),
                             has_teammates=bool(self.team_positions_provider and
                                                any(k != self.buddy_id for k in self.team_positions_provider())))
             if meal:
                 op,args=meal
-                self.meal_retry=self.task_time()+3
+                self.meal_retry=self.task_time() + (1 if op == "collect" else 3)
+                if op == "collect":
+                    self.ore_retry[args["target_guid"]] = time.monotonic() + 30
                 resume = _field_meal_task(self.tasks, args) if op == "eat" else None
                 action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
                 if resume:

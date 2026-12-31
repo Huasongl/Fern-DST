@@ -339,10 +339,8 @@ class Router:
                 stage = "evening_check"
                 roster = for_roster(cfg, rows)
                 # Only use the current, authenticated duo snapshot. No mailbox-supplied bin IDs.
-                checked = row
-                if roster.get("duo_wendy") and set(rows) == {"buddy1", "buddy2"}:
-                    peer_slot = "buddy2" if slot == "buddy1" else "buddy1"
-                    checked = dict(row, _duo_storage_peer=rows[peer_slot].get("observation"))
+                from team_capabilities.camp.buddy_warehouse import storage_view
+                checked = storage_view(rows, slot, roster)
                 check_plan(plan, checked)
                 stage = "role_check"
                 blocked_ops = restricted_actions_for(slot, roster)

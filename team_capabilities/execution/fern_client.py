@@ -126,6 +126,10 @@ def with_foraging(base, *, persist_goals=False):
                     if (row.get("interaction") or {}).get("mode") == "instruction"
                 }
                 self.remarks.update(data)
+                rows = data.get("members") or {}
+                if not data.get("paused") and len(rows) > 1:
+                    from team_capabilities.planning.food_handoff import review_meal_waits
+                    review_meal_waits(rows)
             if name == "get_planning_state" and getattr(self, "first_snapshot", False):
                 self.first_snapshot = False
                 rows=data.get("members") or {}

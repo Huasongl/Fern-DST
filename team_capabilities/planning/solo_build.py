@@ -214,6 +214,7 @@ def winter_facts(obs):
 def _free_rations(obs, tasks):
     """Carried portions only. A pending handoff is not a second person's meal."""
     from common.camp_work import pending_food
+    from team_capabilities.perception.buddy_household import safe_ration
     stock = Counter(obs["buddy"].get("inventory") or {})
     held = pending_food(obs, tasks)
     for task in tasks:
@@ -232,11 +233,7 @@ def _free_rations(obs, tasks):
     seen = set()
     for food in obs.get("foods") or ():
         key, guid = food.get("prefab"), food.get("guid")
-        if (not key or not left[key] or food.get("container_guid") or food.get("freshness") == "spoiled"
-                or key == "seeds" or key.endswith("_seeds") or guid is not None and guid in seen):
-            continue
-        if not all(isinstance(food.get(k), (float, int)) and food[k] >= 0
-                   for k in ("health_delta", "sanity_delta", "hunger_delta")) or not food["hunger_delta"]:
+        if not safe_ration(food) or not left[key] or (guid is not None and guid in seen):
             continue
         count = min(left[key], food.get("count", 1))
         if count <= 0:
@@ -265,16 +262,30 @@ def _free_rations(obs, tasks):
 def serving_facts(obs, tasks=()):
     """Separate carried food effects from potential cooked yields."""
     stock = obs["buddy"].get("inventory") or {}
-    def edible(item):
-        return (not item.get("container_guid") and stock.get(item.get("prefab"), 0) > 0
-                and item.get("freshness") != "spoiled" and (item.get("hunger_delta") or 0) > 0)
+    from team_capabilities.perception.buddy_household import _valid, safe_ration
     from team_capabilities.planning.wendy_outlook import fields
+    actor = obs["buddy"]
+    food = _free_rations(obs, tasks)
+    now, cap = actor.get("hunger"), actor.get("hunger_max")
+    if _valid(now) and _valid(cap) and cap > 0:
+        # Advisory points only. A full belly is not a packed return meal.
+        top_up = max(0, cap / 2 - now)
+        reserve = cap / 4
+        food["备餐估算"] = {"补到半饱": round(top_up, 1), "另留路粮": round(reserve, 1),
+                           "缺口": round(max(0, top_up + reserve - food["可补饱食"]), 1)}
+    if stock.get("acorn"):
+        recipe = (obs.get("recipes") or {}).get("campfire") or {}
+        fires = [f["distance"] for f in (obs.get("refueling") or {}).get("targets") or ()
+                 if f.get("lit") and not f.get("is_cold") and f.get("prefab") in ("campfire","firepit")
+                 and _valid(f.get("distance")) and f["distance"] >= 0]
+        food["烤食条件"] = {"最近已燃火距离": min(fires, default=None),
+                          "营火可造": bool("place" in (obs.get("capabilities") or ())
+                                       and recipe.get("supported") and recipe.get("placement") and recipe.get("ready")),
+                          "可烤桦栗果": bool(obs.get("can_roast_acorn") and not obs.get("is_self"))}
     return {
-        **_free_rations(obs, tasks),
+        **food,
         "现状无负收益": [fields(f, "prefab count freshness hunger_delta health_delta sanity_delta")
-                     for f in obs.get("foods") or () if edible(f)
-                     and all(isinstance(f.get(k), (float, int)) and f[k] >= 0
-                             for k in ("health_delta","sanity_delta"))][:6],
+                      for f in obs.get("foods") or () if safe_ration(f) and stock.get(f["prefab"])][:6],
         "原料另计": {k:stock[k] for k in ("froglegs","monstermeat","meat","smallmeat","ice","green_cap","blue_cap","acorn")
                       if stock.get(k)},
         **({"桦栗果": "不可生吃，有可用营火时可逐颗烤食，留意已预留的锅料"}
@@ -298,7 +309,7 @@ def expedition_facts(members, household):
         bag = actor.get("inventory") or {}
         tasks = (row.get("current_task_board") or {}).get("tasks") or ()
         food = serving_facts(obs, tasks)
-        entry = {k: food[k] for k in ("未分配即食", "可补饱食", "原料另计")}
+        entry = {k: food[k] for k in ("未分配即食", "可补饱食", "原料另计", "备餐估算", "烤食条件") if k in food}
         entry["随身种子"] = {k:n for k,n in bag.items() if k in SEEDS and n}
         entry["装备"] = [{k:e[k] for k in ("prefab","equipped","armor_percent","uses_percent") if k in e}
                            for e in obs.get("equipment") or () if e.get("prefab") and not e.get("container_guid")]
@@ -306,7 +317,10 @@ def expedition_facts(members, household):
         if account.get("verified") is True and not (actor.get("dead") or actor.get("is_ghost")):
             entry["可交余料"] = dict(Counter(account.get("available") or {}) & Counter(bag))
         facts[slot] = entry
+    from team_capabilities.planning.food_handoff import meal_offers
     for slot, entry in facts.items():
+        if offers := meal_offers(slot, members, facts, household):
+            entry["近身即食候选"] = offers
         obs = members[slot]["observation"]
         recipes = obs.get("recipes") or {}
         bag = obs["buddy"].get("inventory") or {}

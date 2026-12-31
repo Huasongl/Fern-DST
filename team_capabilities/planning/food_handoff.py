@@ -31,6 +31,112 @@ def _urgent_kept_ration(actor, dest, account, target):
             and actor["health"] > .45 * actor["health_max"])
 
 
+def review_meal_waits(members):
+    """Wake the planner on a stalled meal without editing or completing anyone's tasks."""
+    from team_capabilities.perception.buddy_household import _threat
+
+    for slot, row in members.items():
+        obs = row.get("observation") or {}
+        actor = obs.get("buddy") or {}
+        hunger, cap = actor.get("hunger"), actor.get("hunger_max")
+        control = row.get("interaction") or {}
+        if (not row.get("ready") or row.get("paused") or row.get("active_task_id")
+                or row.get("review_reason") not in (None, "", "idle", "autonomous_waiting")
+                or (obs.get("action") or {}).get("status") == "running"
+                or control.get("mode") != "autonomous" or control.get("instruction") or control.get("messages")
+                or not obs.get("bound") or actor.get("dead") or _threat(obs)
+                or not _valid(hunger) or not _valid(cap) or cap <= 0 or hunger > .35 * cap):
+            continue
+        tasks = (row.get("current_task_board") or {}).get("tasks") or ()
+        for task in tasks:
+            target = task.get("target") or {}
+            if target.get("type") != "eat" or task.get("status") != "blocked":
+                continue
+            reason = task.get("blocked_reason") or ""
+            if not reason.startswith("dependencies: "):
+                continue
+            for dep in reason[len("dependencies: "):].split(","):
+                who, sep, key = dep.strip().partition(":")
+                if not sep or who == slot:
+                    continue
+                peer = members.get(who) or {}
+                other = peer.get("observation") or {}
+                giver = other.get("buddy") or {}
+                pending = (peer.get("current_task_board") or {}).get("tasks") or ()
+                job = next((t for t in pending if t.get("id") == key), {})
+                gift = job.get("target") or {}
+                # A nearby, actionable transfer gets to finish. No chasing a
+                # promised item when the donor hasn't even obtained it yet.
+                if (other.get("bound") and not giver.get("dead") and not _threat(other)
+                        and (obs.get("world") or {}).get("world_id")
+                        and obs["world"]["world_id"] == (other.get("world") or {}).get("world_id")
+                        and dist(actor.get("position"), giver.get("position")) <= HANDOFF_DISTANCE
+                        and (giver.get("inventory") or {}).get(target.get("prefab"))
+                        and job.get("status") in ("ready", "in_progress")
+                        and gift.get("type") == "give_buddy" and gift.get("target_buddy_id") == slot
+                        and gift.get("prefab") == target.get("prefab")):
+                    continue
+                row["review_reason"] = "search_or_prerequisite_blocked"
+                break
+            if row.get("review_reason"):
+                break
+
+
+def meal_offers(slot, members, facts, household):
+    """Advisory single-item alternatives only. Never credit them to the diner."""
+    from team_capabilities.perception.buddy_household import _threat
+
+    def safe(row):
+        obs = row.get("observation") or {}
+        b = obs.get("buddy") or {}
+        return (obs.get("bound") and row.get("ready") is not False and not row.get("paused") and not _threat(obs)
+                and not (b.get("dead") or b.get("is_ghost") or b.get("freezing") or b.get("overheating"))
+                and not (obs.get("perception") or {}).get("hazards")
+                and ((obs.get("world") or {}).get("phase") != "night" or b.get("in_light")))
+
+    dest = members[slot]["observation"]
+    b = dest["buddy"]
+    world = (dest.get("world") or {}).get("world_id")
+    accounts = (household or {}).get("members") or {}
+    pending = {t.get(side) for t in (household or {}).get("transfers") or ()
+               for side in ("sender", "recipient")}
+    if (not world or not safe(members[slot]) or not (accounts.get(slot) or {}).get("verified")
+            or not (facts[slot].get("备餐估算") or {}).get("缺口") or slot in pending):
+        return {}
+    offers = {}
+    for key, supply in facts.items():
+        if key == slot or key in pending or not safe(members[key]):
+            continue
+        obs = members[key]["observation"]
+        actor = obs["buddy"]
+        if ((obs.get("world") or {}).get("world_id") != world
+                or "give_buddy" not in (obs.get("capabilities") or ())
+                or dist(actor.get("position"), b.get("position")) > HANDOFF_DISTANCE
+                or busy_for_sharing(members[key])):
+            continue
+        for item, n in supply["未分配即食"].items():
+            if not n or not (supply.get("可交余料") or {}).get(item):
+                continue
+            # One option per food, never promise away the donor's return ration.
+            cost = max((f["hunger_delta"] for f in obs.get("foods") or ()
+                        if f.get("prefab") == item and _valid(f.get("hunger_delta"))), default=0)
+            budget = supply.get("备餐估算") or {}
+            can_spare = (budget and supply["可补饱食"] - cost >= budget["补到半饱"] + budget["另留路粮"])
+            if not can_spare and not (_valid(actor.get("hunger_max")) and _valid(actor.get("hunger"))
+                                      and actor["hunger"] > .5 * actor["hunger_max"] > 0
+                                      and b["hunger"] <= .2 * b["hunger_max"]):
+                continue
+            if b.get("prefab") == "wathgrithr" and item not in RATIONS:
+                continue
+            if item in RATIONS and busy_for_sharing(members[slot]):
+                continue
+            if (b.get("free_slots") == 0 and not b.get("pack_free_slots")
+                    and not (b.get("inventory") or {}).get(item)):
+                continue
+            offers.setdefault(key, {})[item] = 1
+    return offers
+
+
 def check_sharing(plan, slot, members):
     """Reject a food chase before accepting the board. Ignore reply text completely."""
     row = members[slot]

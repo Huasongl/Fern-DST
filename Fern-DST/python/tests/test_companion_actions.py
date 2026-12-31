@@ -316,6 +316,72 @@ class NativeTaskTests(unittest.TestCase):
         self.assertTrue(runtime.on_result("t0",failed,o))
         self.assertEqual(runtime.next_action(o)[1], "needs_replan")
 
+    def _surplus_board(self):
+        observed = snapshot()
+        observed["world"] = dict(day=1, phase="day", progress=.35)
+        observed["buddy"]["inventory"].update(torch=1, flint=2, twigs=3)
+        observed["recipes"]["axe"]["ingredients"] = [
+            dict(prefab="twigs", count=1), dict(prefab="flint", count=1)]
+        plan = board(dict(type="inventory", prefab="twigs", count=4, allow_search=False),
+                     dict(type="inventory", prefab="axe", recipe_id="axe", count=1),
+                     dict(type="inventory", prefab="log", count=6))
+        return observed, plan
+
+    def test_craft_before_unavailable_surplus_preserves_stock_and_work(self):
+        observed, plan = self._surplus_board()
+        for deferred in (False, True):
+            runtime = CompanionTasks()
+            runtime.adopt(copy.deepcopy(plan), observed)
+            if deferred:
+                runtime.defer_task("t0", "no_nearby_source_for_twigs")
+            selected = runtime.next_action(observed)
+            self.assertEqual(selected[1:], ("craft", {"recipe_id": "axe"}))
+            runtime.note_action(*selected)
+            tasks = {t["id"]: t for t in runtime.view(observed)["tasks"]}
+            self.assertEqual(tasks["t0"]["progress"], {"current": 3, "required": 4})
+            self.assertEqual(tasks["t2"]["status"], "blocked")
+            self.assertEqual(runtime.plan["tasks"][1]["depends_on"], ["t0"])
+            after = copy.deepcopy(observed)
+            after["buddy"]["inventory"].update(axe=1, twigs=2, flint=1)
+            after["recipes"]["axe"]["ready"] = False
+            runtime.on_result("t1", dict(status="completed", reason="inventory_increased"), after)
+            self.assertIn("t2", runtime.view(after)["execution_task_ids"])
+            self.assertFalse(runtime.goals.records["t0"]["done"])
+
+    def test_surplus_craft_needs_inventory_proof(self):
+        o, plan = self._surplus_board()
+        runtime = CompanionTasks()
+        runtime.adopt(plan, o)
+        runtime.note_action(*runtime.next_action(o))
+        runtime.on_result("t1", dict(status="completed", reason="inventory_increased"), o)
+        self.assertNotIn("t2", runtime.view(o)["execution_task_ids"])
+        o["buddy"]["inventory"]["twigs"] = 0
+        self.assertNotIn("t1", runtime.view(o)["execution_task_ids"])
+
+    def test_surplus_never_waives_other_requirements(self):
+        for case in ("missing", "unready", "dark", "light_reserve", "scheduled", "focus",
+                     "shared", "noningredient", "source", "failure", "escape", "other_dependency"):
+            with self.subTest(case=case):
+                o, plan = self._surplus_board()
+                source, craft, work = plan["tasks"]
+                if case == "missing": o["buddy"]["inventory"]["flint"] = 0
+                if case == "unready": o["recipes"]["axe"]["ready"] = False
+                if case == "dark": o["world"]["phase"] = "night"
+                if case == "light_reserve": o["buddy"]["inventory"].update(torch=0, twigs=2, cutgrass=2)
+                if case == "scheduled": source["start_at"] = dict(day=2, progress=.5)
+                if case == "focus": source["focus"] = True
+                if case == "shared": work["depends_on"].append("t0")
+                if case == "noningredient": source["target"]["prefab"] = "log"
+                if case == "source": o["nearby"][0].update(prefab="sapling", product="twigs")
+                if case == "escape": o["escape"] = True
+                if case == "other_dependency":
+                    work["depends_on"] = []
+                    craft["depends_on"].append("t2")
+                runtime = CompanionTasks()
+                runtime.adopt(plan, o)
+                if case == "failure": runtime.defer_task("t0", "action_failed:busy")
+                self.assertNotIn("t1", runtime.view(o)["execution_task_ids"])
+
     def test_replace_broken_axe_resumes_local_log_goal(self):
         observed = snapshot()
         runtime = CompanionTasks()

@@ -484,14 +484,26 @@ def food_and_sharing(obs: dict[str, Any], peer: dict[str, Any] | None = None) ->
     fresh_side_dishes: dict[str, int] = {}
     fresh_food_prefabs: dict[str, int] = {}
 
+    remaining = dict(stock)
+    seen = set()
     for f in foods:
         prefab = f["prefab"]
+        guid = f.get("guid")
+        if f.get("container_guid") or (guid is not None and guid in seen):
+            continue
+        if guid is not None:
+            seen.add(guid)
         cnt = int(f["count"]) if type(f.get("count")) is int and f["count"] > 0 else 0
+        qty = remaining.get(prefab)
+        cnt = min(cnt, qty) if type(qty) is int and qty > 0 else 0
+        remaining[prefab] = (qty - cnt) if cnt else qty
         h_delta = float(f["hunger_delta"]) if _num(f.get("hunger_delta")) else 0.0
         freshness = f.get("freshness")
         if freshness == "fresh":
             fresh_food_prefabs[prefab] = fresh_food_prefabs.get(prefab, 0) + cnt
-            if h_delta >= 9.0 and prefab != "seeds" and not prefab.endswith("_seeds"):
+            if (cnt and h_delta >= 9.0 and prefab not in ("acorn","seeds","seeds_cooked")
+                    and not prefab.endswith("_seeds") and not f.get("spoiled") and not f.get("stale")
+                    and all(_num(f.get(k, 0)) and f.get(k, 0) >= 0 for k in ("health_delta","sanity_delta"))):
                 ready_count += cnt
                 if h_delta >= 25.0:
                     ready_full_meals += cnt

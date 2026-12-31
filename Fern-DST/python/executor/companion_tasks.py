@@ -1506,6 +1506,64 @@ class CompanionTasks:
                 self.clear_task_deferrals(task["id"])
             return
 
+    def _craftable_plan(self):
+        """Relax only an unavailable local surplus for a single planned craft.
+
+        Keep the original board and stock counters intact. The next observation
+        can revoke this allowance, and downstream work still needs the tool.
+        """
+        observed = self.observed
+        if (observed.get("escape") or "craft" not in capabilities(observed)
+                or (observed.get("world") or {}).get("phase") not in ("day", "dusk")):
+            return self.plan
+        bag = (observed.get("buddy") or {}).get("inventory") or {}
+        tasks = self.plan["tasks"]
+        sources = {}
+        for task in tasks:
+            target = task["target"]
+            item = target.get("prefab")
+            if (target["type"] != "inventory" or target.get("allow_search", True)
+                    or set(target) - {"type", "prefab", "count", "allow_search"}
+                    or task.get("depends_on") or task.get("start_at") or task.get("focus")
+                    or not 0 < bag.get(item, 0) < target["count"]):
+                continue
+            record = self.goals.records[task["id"]]
+            if (record["done"] or record["blocked"] not in ("", "no_nearby_source_for_" + item)
+                    or any(_nearby_matches(r, target) for r in observed.get("nearby", ()))
+                    or any(_work_matches(r, target) for r in observed.get("work_targets", ()))):
+                continue
+            sources[task["id"]] = item
+        if not sources:
+            return self.plan
+
+        uses = Counter(d for task in tasks for d in task["depends_on"])
+        projected = list(tasks)
+        for index, task in enumerate(tasks):
+            target = task["target"]
+            deps = task["depends_on"]
+            if (target["type"] != "inventory" or target.get("count") != 1
+                    or not target.get("recipe_id") or sources.keys().isdisjoint(deps)):
+                continue
+            row = (observed.get("recipes") or {}).get(target["recipe_id"]) or {}
+            if (row.get("ready") is not True or row.get("supported") is not True
+                    or row.get("placement") or row.get("product") != target["prefab"]):
+                continue
+            costs = Counter()
+            for ing in row.get("ingredients") or ():
+                if not ing.get("prefab") or not number(ing.get("count")) or ing["count"] <= 0 or ing.get("missing"):
+                    break
+                costs[ing["prefab"]] += ing["count"]
+            else:
+                if not costs or any(bag.get(k, 0) < n for k, n in costs.items()):
+                    continue
+                if (target["prefab"] not in PORTABLE_LIGHT_ITEMS and not _usable_portable_lights(observed)
+                        and any(bag.get(k, 0) - costs[k] < 2 for k in ("twigs", "cutgrass") if k in costs)):
+                    continue
+                keep = [d for d in deps if uses[d] != 1 or sources.get(d) not in costs]
+                if keep != deps:
+                    projected[index] = dict(task, depends_on=keep)
+        return dict(self.plan, tasks=projected)
+
     def view(self, observed=None):
         if observed is not None:
             self.observed = observed
@@ -1524,7 +1582,7 @@ class CompanionTasks:
         state["_search_cells"] = len(self.search.cells)
         if self.team_completed_provider is not None:
             state["_team_completed_tasks"] = set(self.team_completed_provider())
-        result = self.goals.view(self.plan, state)
+        result = self.goals.view(self._craftable_plan(), state)
         unavailable = {t["id"] for t in result["tasks"] if t["status"] in {"failed", "expired"}
                        or (t["status"] == "blocked" and self.goals.records[t["id"]]["blocked"])}
         if unavailable:
@@ -1606,6 +1664,10 @@ class CompanionTasks:
             retry_key = _drop_retry_key(target)
             if retry_key and args.get("target_guid"):
                 record["drop_attempt"] = (retry_key, args["target_guid"])
+        if record and op == "craft" and task["target"].get("recipe_id") == args.get("recipe_id"):
+            original = next((t for t in self.plan["tasks"] if t["id"] == task["id"]), None)
+            if original and original["depends_on"] != task.get("depends_on"):
+                record["surplus_craft_pending"] = args["recipe_id"]
         if op == "craft" and args.get("recipe_id") == "backpack":
             self.goals.records[task["id"]]["pack_craft_pending"] = True
         if op == "unequip" and task["target"].get("recipe_id") == "backpack":
@@ -1679,6 +1741,14 @@ class CompanionTasks:
                 self.search.stalls["@gather"] = (self.clock()+45,origin,0,count)
         elif origin and action.get("status") == "completed":
             self.search.stalls.pop("@gather",None)
+        # Spending the ingredients may make the recipe unavailable immediately.
+        # Confirm only the issued product, never the unfinished stock target.
+        pending = record.pop("surplus_craft_pending", None) if record else None
+        if (pending and task and action.get("status") == "completed"
+                and task["target"].get("recipe_id") == pending
+                and (observed["buddy"].get("inventory") or {}).get(task["target"]["prefab"], 0)
+                >= task["target"]["count"]):
+            record["done"] = True
         if (record and record.pop("pack_craft_pending",False) and task
                 and task["target"].get("recipe_id") == "backpack"
                 and action.get("status") == "failed" and action.get("reason") == "action_timeout"
