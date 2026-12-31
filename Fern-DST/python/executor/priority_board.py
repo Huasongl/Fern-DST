@@ -28,6 +28,10 @@ SEARCH_RETRY_SECONDS = 15
 TRANSFER_TARGETS = {"deposit", "withdraw"} | COMPANION_TRANSFERS
 
 
+class BoardCapacityError(ValueError):
+    """A valid patch and the retained goals cannot fit together."""
+
+
 def is_priority_board(board):
     return isinstance(board, dict) and board.get("kind") == "task_board" and board.get("execution_policy") == "priority_goals"
 
@@ -143,13 +147,25 @@ def merge_goals(previous, incoming, *, target_validator=None):
         required = {d for t in tasks.values() for d in t.get("depends_on", [])}
         removable = [identity for identity, t in tasks.items()
                      if t.get("status") == "done" and identity not in explicit and identity not in required]
+        if not removable and len(tasks) > MAX_TASKS:
+            # Only historical edges between two completed milestones can go.
+            # A live goal still needs its immediate receipt, even on a full board.
+            historical = {key for key, t in tasks.items()
+                          if t.get("status") == "done" and key not in explicit}
+            pinned = {d for key, t in tasks.items() if key not in historical
+                      for d in t.get("depends_on", [])}
+            removable = [key for key in tasks if key in historical - pinned]
+            if removable:
+                for key in historical:
+                    tasks[key]["depends_on"] = [d for d in tasks[key].get("depends_on", [])
+                                               if d not in removable]
         if not removable:
             break
         for identity in removable:
             del tasks[identity]
     result["tasks"] = list(tasks.values())
     if len(tasks) > MAX_TASKS:
-        raise ValueError(f"Merged task board has {len(tasks)} tasks (maximum {MAX_TASKS}); "
+        raise BoardCapacityError(f"Merged task board has {len(tasks)} tasks (maximum {MAX_TASKS}); "
                          f"retained IDs: {', '.join(tasks)}. Explicitly cancel obsolete unfinished tasks with cancel_task_ids.")
     # Never adopt a merge that introduces unknown dependencies, cycles or >6 tasks.
     return {**validate_goals(result, incoming["day"], target_validator=target_validator),

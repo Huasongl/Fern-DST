@@ -24,6 +24,8 @@ from uuid import uuid4
 from common.camp_work import SAFE_MEALS
 from common.game_rules import ROAST_ONLY_MEATS, SAFE_FOOD_PREFABS
 from executor.board_contract import validate_plan
+from executor.priority_board import BoardCapacityError
+from common.task_timing import TIME_FIELDS
 
 _FOCUS_KEEP_FIELDS = (
     "id", "title", "priority", "target", "depends_on", "action_hints", "reason",
@@ -164,9 +166,73 @@ def clear_pack_clutter(row, slot, restricted):
     return None
 
 
+def _obsolete_food_route(patch, row):
+    """Retire one stranded, self-contained food route only for urgent local relief."""
+    control = row.get("interaction") or {}
+    obs = row.get("observation") or {}
+    buddy = obs.get("buddy") or {}
+    if (control.get("mode") != "autonomous" or not control.get("enabled")
+            or control.get("instruction") or control.get("messages") or row.get("active_task_id")
+            or row.get("paused") or (obs.get("action") or {}).get("status") == "running"
+            or not num(buddy.get("hunger_max")) or buddy["hunger_max"] <= 0
+            or not num(buddy.get("hunger")) or buddy["hunger"] > .25 * buddy["hunger_max"]
+            or len(patch["tasks"]) != 1):
+        return []
+    job = patch["tasks"][0]
+    target = job["target"]
+    foods = set(SAFE_FOOD_PREFABS) | set(ROAST_ONLY_MEATS) | {"acorn", "acorn_cooked"}
+    kind = target["type"]
+    if not (kind == "eat" or kind == "inventory" and target.get("prefab") in foods
+            or kind == "explore" and target.get("stop_on_products")
+            and set(target["stop_on_products"]) <= foods):
+        return []
+    tasks = (row.get("current_task_board") or {}).get("tasks") or []
+    protected = set(patch.get("cancel_task_ids") or ()) | set(job.get("depends_on") or ()) | {job["id"]}
+    for root in tasks:
+        if (root["target"]["type"] not in {"move_to", "inventory", "explore"}
+                or root.get("blocked_reason") not in {"distant_move_to_unreachable", "search_budget_exhausted"}
+                or root.get("depends_on")):
+            continue
+        # Follow all dependents, including indirect users and shared prerequisites.
+        ids = {root["id"]}
+        while True:
+            more = {t["id"] for t in tasks if ids.intersection(t.get("depends_on") or ())} - ids
+            if not more:
+                break
+            ids.update(more)
+        branch = [t for t in tasks if t["id"] in ids]
+        if protected & ids or not any(t["target"]["type"] == "eat" for t in branch):
+            continue
+        for t in branch:
+            goal = t["target"]
+            travel = t is root and goal["type"] in {"move_to", "explore"}
+            if (t.get("status") != "blocked" or any(k in t for k in TIME_FIELDS)
+                    or t.get("team_depends_on") or t.get("depends_on_team")
+                    or not set(t.get("depends_on") or ()) <= ids
+                    or not travel and (
+                        goal["type"] not in {"eat", "inventory"} or goal.get("prefab") not in foods
+                        or goal.get("recipe_id"))):
+                break
+        else:
+            return [t["id"] for t in branch]
+    return []
+
+
 def _validate_patch(patch, row):
+    original = list(patch["tasks"])
     fit_focus_budget(patch, row)
-    return validate_plan(patch, row)
+    try:
+        return validate_plan(patch, row)
+    except BoardCapacityError:
+        retry = dict(patch, tasks=original)
+        obsolete = _obsolete_food_route(retry, row)
+        if not obsolete:
+            raise
+        retry["cancel_task_ids"] = list(patch.get("cancel_task_ids") or ()) + obsolete
+        fit_focus_budget(retry, row)
+        result = validate_plan(retry, row)
+        patch.update(retry)
+        return result
 
 SLOT = "buddy1"
 PREFIX = "0_snack_"
@@ -1685,6 +1751,8 @@ class Forager:
                               task["target"].get("prefab","-"),flush=True)
                         return True
                     dispatch.memory.receipt(self.slot,board["tasks"][0],False,now)
+            except BoardCapacityError:
+                return False
             except (ValueError,TypeError,RuntimeError,KeyError,TimeoutError) as exc:
                 print("camp deferred",self.slot,_sanitize_exc_msg(exc),flush=True)
             self.cooldown=now+3
@@ -2006,6 +2074,9 @@ class Forager:
                         flush=True,
                     )
                     return True
+        except BoardCapacityError:
+            # Leave a full live board to the planner. No 15-second meal blackout.
+            return False
         except (RuntimeError, ValueError, KeyError, TypeError, TimeoutError) as exc:
             self.cooldown = now + 15
             msg = _sanitize_exc_msg(exc)

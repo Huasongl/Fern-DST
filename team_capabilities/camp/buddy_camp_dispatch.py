@@ -21,7 +21,6 @@ from team_capabilities.camp.buddy_science_start import ScienceStart
 from team_capabilities.perception.buddy_goal_memory import ScienceMemory, prepare, spends_reserve
 from team_capabilities.camp.buddy_stockpile import supplies_chest, PER_BUDDY
 from team_capabilities.camp.buddy_warehouse import BATCH, CARRY
-from executor.board_contract import validate_plan
 
 
 DEFAULTS = {"buddy1": DEFAULT_FORAGER_BLOCKED, "buddy3": DEFAULT_TRANSPLANTER_BLOCKED,
@@ -1111,7 +1110,6 @@ class CampDispatch:
             seconds = max(1,min(120,int((left-35)/2)))
             task.update(search_budget_seconds=seconds,search_budget_distance=min(440,4.5*seconds))
         board=dict(goal=row["interaction"].get("goal") or "自主合作生存",tasks=[task],cancel_task_ids=ids)
-        from team_capabilities.execution.buddy_forage import fit_focus_budget
-        fit_focus_budget(board,row)
-        validate_plan(board,row)
+        from team_capabilities.execution.buddy_forage import _validate_patch
+        _validate_patch(board, row)
         return board
