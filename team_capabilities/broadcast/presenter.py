@@ -8,7 +8,7 @@ import unicodedata
 
 # Only these values may leave the local game log. Never include player text,
 # identifiers, coordinates, requests, environment, tasks or game credentials.
-ITEMS = ("log","rocks","goldnugget","twigs","cutgrass","charcoal","froglegs",
+ITEMS = ("seeds","potato_seeds","tomato_seeds","log","rocks","goldnugget","twigs","cutgrass","charcoal","froglegs",
          "meatballs","pickaxe","torch","berries","carrot","silk")
 ACTIONS = {"collect","work","search","eat","craft","place","move","cook_meal",
            "refuel","attack","equip","give_buddy","visit_building","stay"}
@@ -60,8 +60,12 @@ class Inbox:
         self.previous=deque(maxlen=8)
         self.pending=None
         self.seq=0
+        self.stream_epoch=0
         self.context=None
         self.source=None
+
+    def on_end(self):
+        pass
 
     def sync(self):
         if not self.source:return {}
@@ -108,7 +112,7 @@ class Inbox:
         reply=clean(text,20)
         key=re.sub(r"[\W_]+","",reply.casefold())
         if (not self.pending or self.pending[1]!=number or self.clock()-self.pending[0]>60
-                or not key or key in self.previous or re.search(r"(任务已|指令已|已执行|已安排|已派发)",reply)):
+                or not key or key in self.seen or key in self.previous or re.search(r"(任务已|指令已|已执行|已安排|已派发)",reply)):
             return {"accepted":False,"sent":False}
         self.pending=None
         self.previous.append(key)

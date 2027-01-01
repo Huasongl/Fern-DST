@@ -100,6 +100,116 @@ class DynamicPresenter(unittest.TestCase):
         self.assertTrue(remarks.allow("总算有石头了",121))
 
 
+class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_voice_uses_host_and_stops_on_end(self):
+        from team_capabilities.broadcast.receiver import RoomEvents
+        from team_capabilities.broadcast.speaker import speak_reply
+        from team_capabilities.broadcast.state import speaker_for
+        with TemporaryDirectory() as folder, patch.dict("os.environ",TEAM_CAPABILITIES_TEXT_ONLY="0"):
+            path=Path(folder)/"presenter.json"
+            writer=PresenterState(path)
+            writer.update(single("buddy1","肥鱼"),DEFAULT_CONFIG)
+            q=Inbox(7)
+            q.source=lambda:read_state(path)
+            events=RoomEvents(q)
+            q.accept(7,"背包里有几块石头？")
+            n=q.take()["number"]
+            calls=[]
+            async def play(text,voice,**kw):
+                calls.append((text,voice,kw["character"]))
+                self.assertTrue(kw["valid"]())
+                events.end()
+                self.assertFalse(kw["valid"]())
+                return False
+            cloud=SimpleNamespace(play=play,selected=lambda k:k)
+            async def say(text):
+                return await speak_reply(q,n,text,cloud=cloud,speaker=lambda g:speaker_for(g,path))
+            self.assertFalse((await say("背包里有几块石头？"))["spoken"])
+            self.assertFalse((await say("还有四块石头。"))["spoken"])
+            self.assertFalse((await say("还有四块石头。"))["spoken"])
+            self.assertEqual(calls,[("还有四块石头。","buddy1","wendy")])
+
+    async def test_no_live_voice_for_demo(self):
+        with self.assertRaises(ValueError):
+            make_server(Inbox(7),demo=True,speak=True)
+
+    async def test_end_while_waiting_never_synthesizes(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from team_capabilities.broadcast.receiver import RoomEvents
+        from team_capabilities.broadcast.speaker import speak_reply
+        from team_capabilities.voice.playback_gate import GameActivity, PresenterGate
+        with TemporaryDirectory() as folder, patch.dict("os.environ",TEAM_CAPABILITIES_TEXT_ONLY="0"):
+            path=Path(folder)/"voice.lock"
+            activity=GameActivity(path)
+            activity.update(True)
+            self.addCleanup(activity.update,False)
+            q=Inbox(7)
+            q.source=lambda:("session",{"presenter":"温蒂"})
+            q.accept(7,"今天做锅吗")
+            cloud=SimpleNamespace(play=AsyncMock(),selected=lambda slot:slot)
+            job=asyncio.create_task(speak_reply(q,q.take()["number"],"还差一块炭",cloud=cloud,
+                                     speaker=lambda gen:("buddy1","wendy"),gate=PresenterGate(path)))
+            await asyncio.sleep(.02)
+            self.assertFalse(job.done())
+            RoomEvents(q).end()
+            self.assertFalse((await asyncio.wait_for(job,2))["spoken"])
+            cloud.play.assert_not_called()
+            activity.update(False)
+
+    async def test_two_process_priority(self):
+        import asyncio
+        from team_capabilities.voice.playback_gate import GameActivity, PlaybackGate
+        # The presenter already has audio ready when a delayed game line arrives.
+        child="""
+import time,sys
+from team_capabilities.voice.playback_gate import PresenterGate
+gate=PresenterGate(sys.argv[1])
+print('waiting',flush=True)
+deadline=time.monotonic()+5
+while not gate.acquire(False):
+    if time.monotonic()>deadline:raise RuntimeError('timeout')
+    time.sleep(.01)
+try:print('presenter',flush=True)
+finally:gate.release()
+"""
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"voice.lock"
+            game=PlaybackGate(path)
+            activity=GameActivity(path)
+            activity.update(True)
+            proc=await asyncio.create_subprocess_exec(sys.executable,"-B","-c",child,str(path),
+                                                     stdout=asyncio.subprocess.PIPE)
+            try:
+                self.assertEqual((await asyncio.wait_for(proc.stdout.readline(),8)).strip(),b"waiting")
+                order=[]
+                for who in ("wendy","wickerbottom"):
+                    await asyncio.sleep(.09)
+                    self.assertIsNone(proc.returncode)
+                    self.assertTrue(game.acquire(False))
+                    order.append(who)
+                    game.release()
+                activity.update(False)
+                result=await asyncio.wait_for(proc.stdout.readline(),3)
+                order.append(result.decode().strip())
+                self.assertEqual(order,["wendy","wickerbottom","presenter"])
+                self.assertEqual(await asyncio.wait_for(proc.wait(),3),0)
+            finally:
+                activity.update(False)
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+
+    async def test_shared_gate(self):
+        from team_capabilities.voice.playback_gate import PlaybackGate
+        with TemporaryDirectory() as folder:
+            game, presenter=[PlaybackGate(Path(folder)/"voice.lock") for _ in range(2)]
+            self.assertTrue(game.acquire(False))
+            self.assertFalse(presenter.acquire(False))
+            game.release()
+            self.assertTrue(presenter.acquire(False))
+            presenter.release()
+
 class TestPresenter(unittest.TestCase):
     def setUp(self):
         self.t=0
@@ -145,6 +255,49 @@ class TestPresenter(unittest.TestCase):
             self.assertEqual(game_summary(f,now),dict(carried=dict(rocks=2),last_attempt="work"))
             self.assertEqual(game_summary(f,now+timedelta(minutes=2)),{})
             self.assertEqual(f.read_bytes(),content.encode())
+
+    def test_private_settings(self):
+        from team_capabilities.broadcast.receiver import settings, KEYS
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"config.txt"
+            text="# example\n"+"\n".join(k+"="+v for k,v in zip(KEYS,["id","dummy==","28","owner","7"]))
+            path.write_text(text,encoding="utf-8-sig")
+            data,missing=settings(path)
+            self.assertEqual(missing,[])
+            self.assertEqual(data["BILI_ACCESS_KEY_SECRET"],"dummy==")
+            path.write_text(text.replace("=28","="),encoding="utf8")
+            self.assertEqual(settings(path)[1],["BILI_APP_ID"])
+            path.write_text(text+"\nBILI_APP_ID=56",encoding="utf8")
+            with self.assertRaises(ValueError):
+                settings(path)
+
+    def test_archive_room_and_replays(self):
+        from team_capabilities.broadcast.receiver import RoomEvents
+        with TemporaryDirectory() as folder:
+            events=RoomEvents(self.inbox,folder)
+            msg=SimpleNamespace(room_id=7,msg="种田了吗",msg_id="1",uname="private")
+            events.accept(msg)
+            events.accept(msg)
+            msg.msg_id="2"
+            events.accept(msg)
+            msg.msg_id="3"
+            msg.room_id=8
+            events.accept(msg)
+            msg.room_id=7
+            msg.is_mirror=True
+            events.accept(msg)
+            self.assertEqual(len(self.inbox.messages),1)
+            first=events.file
+            lines=first.read_text(encoding="utf8").splitlines()
+            self.assertEqual(len(lines),2)
+            self.assertEqual(set(json.loads(lines[0])),{"received_utc","text"})
+            events.end()
+            msg.is_mirror=False
+            msg.msg="两行\n测试"
+            events.accept(msg)
+            self.assertNotEqual(first,events.file)
+            self.assertEqual(len(events.file.read_text(encoding="utf8").splitlines()),1)
+            self.assertFalse(self.inbox.take())
 
     def test_callback_and_stop(self):
         class FakeLive:

@@ -70,7 +70,8 @@ class PresenterState:
         if active:
             game=_public(dict(presenter=name,ghost=b.get("dead"),carried=b.get("inventory"),
                               last_attempt=(o.get("action") or {}).get("op")))
-            record=dict(generation=self.generation,updated=time.time(),game=game)
+            record=dict(generation=self.generation,updated=time.time(),game=game,
+                        speaker_slot=slot,character=b.get("prefab"))
         self.due=now+3
         if not record and self.last=={}:
             return
@@ -79,6 +80,18 @@ class PresenterState:
         tmp.write_text(json.dumps(record,ensure_ascii=False),encoding="utf8")
         tmp.replace(self.path)
         self.last=record
+
+
+def speaker_for(generation,path=STATE):
+    """Local voice routing only; do not include these fields in the model view."""
+    try:
+        row=json.loads(path.read_text(encoding="utf8"))
+        if (generation and row.get("generation")==generation and row["speaker_slot"] in VALID_SLOTS
+                and re.fullmatch(r"[a-z_]{1,40}",row["character"])):
+            return row["speaker_slot"],row["character"]
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):
+        pass
+    return None
 
 
 def read_state(path=STATE):

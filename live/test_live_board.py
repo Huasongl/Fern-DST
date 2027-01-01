@@ -81,6 +81,14 @@ class BoardTests(unittest.TestCase):
         self.assertGreater(len(state["today"]), 1)
         self.assertTrue(all("小克" not in board.solo_goal(i) for i in range(1, 41)))
 
+    def test_duo_uses_observed_slots(self):
+        self.con.execute("DELETE FROM events WHERE actor IN ('buddy3', 'buddy4')")
+        self.con.commit()
+        self.cfg.update(host="wickerbottom", observed_only=True, solo=False)
+        data = self.current()
+        self.assertEqual([r[0] for r in data["rows"]], ["小克", "肥鱼"])
+        self.assertEqual(set(data["vitals"]), {"小克", "肥鱼"})
+
     def test_default_host(self):
         expected = ("/host.png", "/host-coding.png", "小克·房主")
         self.assert_portrait(board.preview_state({}), *expected)
