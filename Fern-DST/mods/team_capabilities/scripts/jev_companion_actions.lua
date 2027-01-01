@@ -235,6 +235,19 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"ice","ice","ice","plantmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","carrot","plantmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","carrot","carrot","plantmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"ice","ice","ice","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"ice","ice","ice","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"drumstick","ice","ice","ice"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","ice","ice","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","ice","ice","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","drumstick","ice","ice"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","ice","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","ice","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","drumstick","ice"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","ice","ice","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","ice","ice","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","drumstick","ice","ice"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","ice","ice","monstermeat"},cook_seconds=15},
 }
 local DEFAULT_RECIPES={"researchlab3","researchlab4","dragonflychest","siestahut","tent","firesuppressor","icebox","lightning_rod","meatrack","coldfire","coldfirepit","umbrella","rainhat","grass_umbrella","strawhat","beefalohat","hambat","transistor","bandage","healingsalve","hammer","farm_plow_item","farm_hoe","wateringcan","earmuffshat","winterhat","heatrock","treasurechest","cookpot","shovel","rope","boards","cutstone","researchlab2","researchlab","firepit","campfire","footballhat","backpack","armorwood","spear","fishingrod","torch","pickaxe","axe"}
 local NON_COMBAT_ALLY={chester=true,hutch=true,glommer=true,abigail=true,bernie_active=true,bernie_big=true}

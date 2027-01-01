@@ -39,6 +39,16 @@ class WigfridWinterRecipesTests(unittest.TestCase):
             self.assertIn(req, defaults)
         self.assertLessEqual(len(defaults | wig | {"trap"}), 64)
 
+    def test_winter_ice_meatballs_catalog_covers_standard_meats(self):
+        actions = (SCRIPTS / "jev_companion_actions.lua").read_text(encoding="utf-8")
+        for items in (
+            '{"ice","ice","ice","meat"}',
+            '{"ice","ice","ice","smallmeat"}',
+            '{"drumstick","ice","ice","ice"}',
+            '{"ice","ice","ice","monstermeat"}',
+        ):
+            self.assertIn(f'{{product="meatballs",ingredients={items},cook_seconds=15}}', actions)
+
     def test_winter_promotion_survives_16kb_snapshot_budget(self):
         actions_path = SCRIPTS / "jev_companion_actions.lua"
         world_path = SCRIPTS / "jev_companion_world.lua"
@@ -167,11 +177,14 @@ class WigfridSoloHoundGuardTests(unittest.TestCase):
             E.guard_fight(r, d1, 1)
             assert(inv.hands == shield and pushed[#pushed].action == "ATTACK", "should equip wathgrithr_shield and attack")
 
-            -- 2. Pack of 3 hounds/icehounds: allowed with battle gear & >= 45% HP.
+            -- 2. Pack of 3 hounds/icehounds: allowed with battle gear & >= 25% HP (50+ HP) so Wigfrid
+            --    does not stall in infinite escape deadlock on Day 21+ waves.
             local d2 = mk_dog("hound", 102, 3)
             local d3 = mk_dog("icehound", 103, 3.5)
             nearby = {d1, d2, d3}
-            assert(E.guard_target(r, 2) == d1, "should handle 3-hound pack with commander helm + shield")
+            a.components.health.currenthealth = 59
+            assert(E.guard_target(r, 2) == d1, "should handle 3-hound pack at 59 HP with helm + shield")
+            a.components.health.currenthealth = 120
 
             -- 3. Pack of 4 hounds: yields to evade.
             local d4 = mk_dog("hound", 104, 4)

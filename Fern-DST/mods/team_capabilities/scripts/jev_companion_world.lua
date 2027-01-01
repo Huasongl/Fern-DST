@@ -1127,18 +1127,23 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             r.wig_dog=nil
             local threats=E.threats(a,r)
             if #threats==0 or #threats>3 then return end
-            local best,dist
+            local best,dist,dogs=nil,nil,0
             for _,t in ipairs(threats) do
-                -- Only intercept ordinary and winter hounds; yield on firehounds or mixed threats.
-                if t.prefab~="hound" and t.prefab~="icehound" then return end
-                local e=t.targeting_buddy and G.Ents[t.guid]
-                if e and e:IsValid() and c.combat:CanTarget(e) and not c.combat:IsAlly(e) then
-                    local d=E.distance(a,e)
-                    if not dist or d<dist then best,dist=e,d end
+                -- Only intercept ordinary and winter hounds; yield on firehounds or other active attackers.
+                if t.prefab=="firehound" then return end
+                if t.prefab~="hound" and t.prefab~="icehound" then
+                    if t.targeting_buddy then return end
+                else
+                    dogs=dogs+1
+                    local e=t.targeting_buddy and G.Ents[t.guid]
+                    if e and e:IsValid() and c.combat:CanTarget(e) and not c.combat:IsAlly(e) then
+                        local d=E.distance(a,e)
+                        if not dist or d<dist then best,dist=e,d end
+                    end
                 end
             end
-            if not best then return end
-            r.wig_dog,r.wig_pack=best,#threats
+            if not best or dogs==0 then return end
+            r.wig_dog,r.wig_pack=best,dogs
         end
         local dog=r.wig_dog
         if not dog or not dog:IsValid() or not dog.components.combat or dog.components.combat.target~=a
@@ -1151,7 +1156,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         if power<27 or (not hat and (power<50 or E.health_ratio(a)<.5)) then return end
         if r.wig_pack>1 and (not hat or hat.components.armor:GetPercent()<.2 or power<34) then return end
-        if r.wig_pack>2 and (power<50 or E.health_ratio(a)<.45) then return end
+        if r.wig_pack>2 and (not hat or hat.components.armor:GetPercent()<.2 or power<50 or E.health_ratio(a)<.25) then return end
         local distance=E.distance(a,dog)
         r.hold_dog=distance>4 and dog or nil
         if G.TheWorld.state.isnight and not G.TheWorld.state.isfullmoon then
