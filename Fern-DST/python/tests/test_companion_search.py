@@ -97,6 +97,17 @@ class SearchTasksTests(unittest.TestCase):
         runtime.on_result("back",dict(status="completed",reason="search_leg_arrived"),o)
         self.assertLess(runtime.next_action(o)[2]["z"],-64)
 
+    def test_crosses_water_ignores_origin_shoreline_cell(self):
+        runtime,o=self.home_route(-420,-132)
+        relocate(o,-400,-64)
+        for cell in o["perception"]["cells"]:
+            if (cell["gx"],cell["gz"])==(-100,-16):
+                cell["land"]=False
+        o["perception"]["points"]=[dict(id="west",x=-408,z=-64)]
+        item,op,args=runtime.next_action(o)
+        self.assertEqual((op,args.get("point_id")),("search","west"))
+        self.assertFalse(runtime.search._crosses_water(-408,-64))
+
     def test_building_detour_does_not_reverse_or_retry_recent_legs(self):
         runtime,o=self.home_route(0,-100)
         o["perception"]["points"]=[dict(id="2:0",x=8,z=0)]
