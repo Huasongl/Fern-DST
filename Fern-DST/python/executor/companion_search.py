@@ -786,9 +786,11 @@ class ResourceSearch:
 
     def _crosses_water(self,x,z):
         ax,az=self.position
+        origin=cell_at(ax,az)
         steps=max(1,math.ceil(math.hypot(ax-x,az-z)))
-        return any(self.cells.get(cell_at(ax+(x-ax)*i/steps,az+(z-az)*i/steps),{}).get("land") is False
-                   for i in range(1,steps))
+        return any(c!=origin and self.cells.get(c,{}).get("land") is False
+                   for i in range(1,steps)
+                   for c in (cell_at(ax+(x-ax)*i/steps,az+(z-az)*i/steps),))
 
     def shore_check(self, x, z):
         """Classify a target against the current observation's shared land grid."""

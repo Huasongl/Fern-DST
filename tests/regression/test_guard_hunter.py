@@ -1,8 +1,9 @@
 """Replay early Wigfrid decisions through the real board validator and native task adapter."""
 import asyncio
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, mock
 from unittest.mock import AsyncMock, patch
+from team_capabilities.paths import PROJECT_ROOT
 
 from .test_squad4_handoff_and_evening import make_squad4, sync_household, recipe
 from team_capabilities.execution.buddy_forage import Forager, first_guard
@@ -125,6 +126,7 @@ class GuardHunter(TestCase):
             client.rpc.assert_not_called()
             self.assertEqual(client.versions,{"buddy4":"v1","buddy2":"v1"})
 
+    @mock.patch.dict("os.environ", DST_BUDDY_CONFIG=str(PROJECT_ROOT / "team_config.example.json"))
     def test_guard_checks_live_pond_and_waits_only_for_imminent_spawn(self):
         from team_capabilities.combat.buddy_hunts import wait_for_frog
         self.row.update(_independent_cook=True)
@@ -881,6 +883,7 @@ class GuardHunter(TestCase):
         self.kit()
         self.assertFalse(needs_guard_pick(self.o))
 
+    @mock.patch.dict("os.environ", DST_BUDDY_CONFIG=str(PROJECT_ROOT / "team_config.example.json"))
     def test_retry_hunt_records_origin_even_without_pending_plan(self):
         self.row.update(review_reason="search_or_prerequisite_blocked", _independent_cook=True)
         self.b.update(position=dict(x=1,z=2))
@@ -895,6 +898,7 @@ class GuardHunter(TestCase):
         self.assertEqual([p for _,p in actor.hunt_steps],[target,dict(x=1,z=2)])
         self.assertEqual(actor.owned,{job["id"]})
 
+    @mock.patch.dict("os.environ", DST_BUDDY_CONFIG=str(PROJECT_ROOT / "team_config.example.json"))
     def test_pending_planner_and_restrictions(self):
         client=SimpleNamespace(pending=True,local_routines=True,versions={"buddy4":"v1","buddy2":"v1"},
                                rpc=AsyncMock(return_value=dict(accepted=True)))

@@ -2,7 +2,8 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
+from team_capabilities.paths import PROJECT_ROOT
 from . import test_gold19
 from team_capabilities.expedition.buddy_gold19 import FirstGold
 from team_capabilities.expedition.buddy_quarry import QuarryTrip, LABEL, MINER
@@ -175,6 +176,7 @@ class MineTrip(unittest.TestCase):
             self.assertEqual(runtime.next_action(self.o)[1:],("work",dict(target_guid=n+1,work="MINE")))
             self.o["work_targets"].pop(0)
 
+    @patch.dict("os.environ", DST_BUDDY_CONFIG=str(PROJECT_ROOT / "team_config.example.json"))
     def test_local_board_while_planner_pending_only_commits_if_accepted(self):
         sync_household(self.rows)
         client = SimpleNamespace(

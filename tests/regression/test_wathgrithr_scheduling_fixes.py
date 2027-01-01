@@ -64,7 +64,13 @@ class ReturnHomeEnemyTargetingTests(unittest.TestCase):
 
 class BlockedHuntDetourCapTests(unittest.TestCase):
     def _stranded_rows(self):
-        from tests.regression.test_squad4_handoff_and_evening import make_squad4
+        try:
+            from tests.regression.test_squad4_handoff_and_evening import make_squad4
+        except ModuleNotFoundError:
+            try:
+                from regression.test_squad4_handoff_and_evening import make_squad4
+            except ModuleNotFoundError:
+                from test_squad4_handoff_and_evening import make_squad4
         rows = make_squad4()
         r = rows["buddy4"]
         r["_independent_cook"] = True
@@ -164,7 +170,13 @@ class WigfridBattleSongPrereqWatchTests(unittest.TestCase):
         self.assertLessEqual(len(defaults | wig | {"trap"}), 64)
 
     def test_lua51_compile_and_watch_under_pressure(self):
-        from tests.regression.test_wathgrithr_tallbird_duel import run_lua
+        try:
+            from tests.regression.test_wathgrithr_tallbird_duel import run_lua
+        except ModuleNotFoundError:
+            try:
+                from regression.test_wathgrithr_tallbird_duel import run_lua
+            except ModuleNotFoundError:
+                from test_wathgrithr_tallbird_duel import run_lua
         actions_path = ROOT / "Fern-DST/mods/team_capabilities/scripts/jev_companion_actions.lua"
         src = actions_path.read_text(encoding="utf-8")
         # Full file syntax compile check

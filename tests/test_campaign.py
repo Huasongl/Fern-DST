@@ -274,6 +274,7 @@ class Campaign(unittest.TestCase):
         self.assertEqual(trail_stop(o,"buddy1",[]),("eat","froglegs"))
         self.assertEqual(choose(o,[],False,allow_forage=False)["prefab"],"froglegs")
 
+    @patch.dict("os.environ", DST_BUDDY_CONFIG=str(ROOT / "team_config.example.json"))
     def test_chat_is_personal_and_urgent_calls_bypass_casual_pacing(self):
         from team_capabilities.voice import buddy_exchange as exchange
         from unittest.mock import patch
@@ -305,6 +306,7 @@ class Campaign(unittest.TestCase):
             self.assertFalse(channel.allow("buddy3","救命！",None))
             self.assertEqual(channel.read(["buddy3"]),{})
 
+    @patch.dict("os.environ", DST_BUDDY_CONFIG=str(ROOT / "team_config.example.json"))
     def test_chat_declining_a_job_does_not_mute_a_warning(self):
         from team_capabilities.voice.buddy_exchange import PlanConversation, Table
         from team_capabilities.planning.buddy_campaign import identity

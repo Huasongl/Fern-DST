@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -380,6 +381,7 @@ class Squad4EndToEndRouterCampForageTests(unittest.TestCase):
             op, _ = worker.next_action(self.rows[slot]["observation"])[1:]
             self.assertEqual(op, "give_buddy")
 
+    @patch.dict("os.environ", DST_BUDDY_CONFIG=str(ROOT / "team_config.example.json"))
     def test_supply_request_falls_back_to_buddy3_when_buddy1_dead_or_alerted(self):
         # Need researchlab materials (goldnugget/rocks/log) with buddy2 lacking them and no chests
         self.b2_obs["farm"].update(has_seed_bin=False, has_supplies_bin=False)
