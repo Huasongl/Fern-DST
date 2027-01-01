@@ -41,13 +41,15 @@ class WigfridWinterRecipesTests(unittest.TestCase):
 
     def test_winter_ice_meatballs_catalog_covers_standard_meats(self):
         actions = (SCRIPTS / "jev_companion_actions.lua").read_text(encoding="utf-8")
-        for items in (
-            '{"ice","ice","ice","meat"}',
-            '{"ice","ice","ice","smallmeat"}',
-            '{"drumstick","ice","ice","ice"}',
-            '{"ice","ice","ice","monstermeat"}',
+        for expected in (
+            '{product="meatballs",ingredients={"ice","ice","ice","meat"},cook_seconds=15}',
+            '{product="meatballs",ingredients={"ice","ice","ice","monstermeat"},cook_seconds=15}',
+            '{product="bunnystew",ingredients={"ice","ice","ice","smallmeat"},cook_seconds=10}',
+            '{product="bunnystew",ingredients={"drumstick","ice","ice","ice"},cook_seconds=10}',
         ):
-            self.assertIn(f'{{product="meatballs",ingredients={items},cook_seconds=15}}', actions)
+            self.assertIn(expected, actions)
+        from common import camp_work
+        self.assertIn("bunnystew", camp_work.SAFE_MEALS)
 
     def test_winter_promotion_survives_16kb_snapshot_budget(self):
         actions_path = SCRIPTS / "jev_companion_actions.lua"

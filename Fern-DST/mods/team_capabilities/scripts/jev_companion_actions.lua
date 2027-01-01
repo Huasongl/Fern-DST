@@ -19,7 +19,7 @@ local FERTILIZERS={spoiled_food=true,poop=true,guano=true,compost=true,glommerfu
 local DRYABLE_MEATS={meat=true,smallmeat=true,monstermeat=true,drumstick=true,froglegs=true,fishmeat=true,fishmeat_small=true}
 local FUEL_PREFABS={log=true,charcoal=true,pinecone=true,twiggy_nut=true,twigs=true,cutgrass=true,nitre=true,poop=true,guano=true}
 local SAFE_MEALS={
-    meatballs=true,ratatouille=true,perogies=true,baconeggs=true,bonestew=true,
+    meatballs=true,ratatouille=true,perogies=true,baconeggs=true,bonestew=true,bunnystew=true,
     honeyham=true,honeynuggets=true,taffy=true,trailmix=true,dragonpie=true,
     frogglebunwich=true,talleggs=true,vegstinger=true,salsa=true,mashedpotatoes=true,potatotornado=true,
 }
@@ -236,17 +236,17 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"berries","berries","carrot","plantmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","carrot","carrot","plantmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"ice","ice","ice","meat"},cook_seconds=15},
-    {product="meatballs",ingredients={"ice","ice","ice","smallmeat"},cook_seconds=15},
-    {product="meatballs",ingredients={"drumstick","ice","ice","ice"},cook_seconds=15},
+    {product="bunnystew",ingredients={"ice","ice","ice","smallmeat"},cook_seconds=10},
+    {product="bunnystew",ingredients={"drumstick","ice","ice","ice"},cook_seconds=10},
     {product="meatballs",ingredients={"berries","ice","ice","meat"},cook_seconds=15},
-    {product="meatballs",ingredients={"berries","ice","ice","smallmeat"},cook_seconds=15},
-    {product="meatballs",ingredients={"berries","drumstick","ice","ice"},cook_seconds=15},
+    {product="bunnystew",ingredients={"berries","ice","ice","smallmeat"},cook_seconds=10},
+    {product="bunnystew",ingredients={"berries","drumstick","ice","ice"},cook_seconds=10},
     {product="meatballs",ingredients={"berries","berries","ice","meat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","ice","smallmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","drumstick","ice"},cook_seconds=15},
     {product="meatballs",ingredients={"carrot","ice","ice","meat"},cook_seconds=15},
-    {product="meatballs",ingredients={"carrot","ice","ice","smallmeat"},cook_seconds=15},
-    {product="meatballs",ingredients={"carrot","drumstick","ice","ice"},cook_seconds=15},
+    {product="bunnystew",ingredients={"carrot","ice","ice","smallmeat"},cook_seconds=10},
+    {product="bunnystew",ingredients={"carrot","drumstick","ice","ice"},cook_seconds=10},
     {product="meatballs",ingredients={"carrot","ice","ice","monstermeat"},cook_seconds=15},
 }
 local DEFAULT_RECIPES={"researchlab3","researchlab4","dragonflychest","siestahut","tent","firesuppressor","icebox","lightning_rod","meatrack","coldfire","coldfirepit","umbrella","rainhat","grass_umbrella","strawhat","beefalohat","hambat","transistor","bandage","healingsalve","hammer","farm_plow_item","farm_hoe","wateringcan","earmuffshat","winterhat","heatrock","treasurechest","cookpot","shovel","rope","boards","cutstone","researchlab2","researchlab","firepit","campfire","footballhat","backpack","armorwood","spear","fishingrod","torch","pickaxe","axe"}

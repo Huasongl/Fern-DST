@@ -8,7 +8,7 @@ MEAL_TARGETS = {"cook_meal", "harvest_meal"}
 CAMP_TARGETS = STORAGE_TARGETS | MEAL_TARGETS | {"ignite_tree"}
 CAMP_ACTIONS = {"open_container", "store_item", "take_item", "start_meal", "harvest_meal", "ignite_tree"}
 SAFE_MEALS = {
-    "meatballs", "ratatouille", "perogies", "baconeggs", "bonestew",
+    "meatballs", "ratatouille", "perogies", "baconeggs", "bonestew", "bunnystew",
     "honeyham", "honeynuggets", "taffy", "trailmix", "dragonpie",
     "frogglebunwich", "talleggs", "vegstinger", "salsa", "mashedpotatoes", "potatotornado",
 }
