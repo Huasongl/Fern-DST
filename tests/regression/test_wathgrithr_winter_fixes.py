@@ -212,6 +212,13 @@ class WigfridSoloHoundGuardTests(unittest.TestCase):
             assert(not E.guard_target(r, 9), "should not interrupt explicit attack task")
             r.active = nil
             assert(E.guard_target(r, 10) == d2, "resumes guard once explicit task finishes")
+
+            -- 9. Solo LabEngine binding (is_self=false, buddy==player) also uses wathgrithr_solo_guard;
+            --    duo companion (is_self=false, buddy~=player, portal_auto=false) does NOT.
+            local solo_lab = {buddy = a, player = a, is_self = false}
+            assert(E.guard_target(solo_lab, 11) == d2, "solo LabEngine binding must trigger wathgrithr_solo_guard")
+            local duo_peer = {buddy = a, player = item("wendy", 99), is_self = false, portal_auto = false}
+            assert(not E.guard_target(duo_peer, 12), "non-self duo companion must not enter wathgrithr_solo_guard")
         """)
 
 

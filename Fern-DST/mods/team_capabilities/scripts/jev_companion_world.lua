@@ -1169,7 +1169,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     function E.guard_target(r,now)
         local a=r.buddy
         if a and r.is_self and a.prefab=="wickerbottom" then return wicker_guard(r,a,now) end
-        if a and r.is_self and a.prefab=="wathgrithr" then return wathgrithr_solo_guard(r,a,now) end
+        if a and (r.is_self or a==r.player) and a.prefab=="wathgrithr" then return wathgrithr_solo_guard(r,a,now) end
         if a and r.is_self and managed_wendy(r,a) then return hound_defense(r,a,now,false) end
         if a and escorted_buddy(r,a) and a.prefab~="wathgrithr" then
             return hound_defense(r,a,now,true)
@@ -1312,7 +1312,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             if trace then trace("guard_intercept",{buddy_guid=a.GUID,target_guid=target.GUID,prefab=target.prefab}) end
         end
         if r.hold_dog==target then
-            if a.prefab=="wickerbottom" or (r.is_self and a.prefab=="wathgrithr") then arm_guard(a,r,now) end
+            if a.prefab=="wickerbottom" or ((r.is_self or a==r.player) and a.prefab=="wathgrithr") then arm_guard(a,r,now) end
             E.stop(a)
             return
         end
