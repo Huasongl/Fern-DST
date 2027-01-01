@@ -32,7 +32,7 @@ CAMP_WORK_SAFE_MEALS: frozenset[str] = frozenset(
         "honeynuggets",
         "taffy",
         "trailmix",
-        "dragonpie", "talleggs", "frogglebunwich", "vegstinger", "salsa", "mashedpotatoes", "potatotornado",
+        "dragonpie", "talleggs", "frogglebunwich", "vegstinger", "salsa", "mashedpotatoes", "potatotornado", "bunnystew",
     }
 )
 
@@ -273,6 +273,10 @@ RECIPES: dict[str, dict[str, Any]] = {
     "frogglebunwich": {
         "hunger": 37.5, "health": 20.0, "sanity": 5.0, "temp_delta": 0.0,
         "priority": 1, "safe": True, "food_type": "meat", "label_zh": "蛙腿三明治",
+    },
+    "bunnystew": {
+        "hunger": 37.5, "health": 20.0, "sanity": 5.0, "temp_delta": 5.0,
+        "priority": 1, "safe": True, "food_type": "meat", "label_zh": "炖兔子",
     },
     "talleggs": {
         "hunger": 150.0, "health": 60.0, "sanity": 5.0, "temp_delta": 0.0,
@@ -727,6 +731,8 @@ def _matching_dishes(tags: dict[str, float], counts: dict[str, int]) -> list[str
         matches.append("dragonpie")
     if counts["eggplant"] >= 1 and veggie > 1.0 and inedible == 0.0:
         matches.append("stuffedeggplant")
+    if 0.0 < meat < 1.0 and ice >= 2.0 and inedible == 0.0 and counts["froglegs"] == 0:
+        matches.append("bunnystew")
 
     # Priority 0
     if meat >= 3.0 and inedible == 0.0 and monster < 2.0:

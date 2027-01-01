@@ -422,6 +422,47 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             awake(fx._light)
         end
     end
+    -- Native firepit/campfire spawns an independent campfirefire child light.
+    -- Away from a real player that child sleeps even while the companion is
+    -- awake, leaving the burning hearth dark (IsInLight() == false) so Charlie
+    -- strikes right beside a lit fire. Keep the hearth and its transient fire
+    -- FX awake while burning; native extinguish/depletion still removes the FX
+    -- and the hearth timer restores normal sleep after the companion leaves.
+    local function keep_fire_light_awake(fire)
+        if not fire or not fire:IsValid() then return end
+        local function awake(v)
+            if v and v:IsValid() and v.entity and v.entity.SetCanSleep and not v._buddy_lit then
+                v.entity:SetCanSleep(false)
+                v._buddy_lit=true
+            end
+        end
+        if fire.entity and fire.entity.SetCanSleep and fire.DoTaskInTime and not fire._buddy_fire_awake then
+            fire.entity:SetCanSleep(false)
+            fire._buddy_fire_awake=true
+            fire:DoTaskInTime(60,function(inst)
+                if inst:IsValid() then
+                    inst._buddy_fire_awake=nil
+                    if inst.entity and inst.entity.SetCanSleep then inst.entity:SetCanSleep(true) end
+                end
+            end)
+        end
+        awake(fire._light)
+        local b=fire.components and fire.components.burnable
+        if b and b.fxchildren then
+            for _,fx in ipairs(b.fxchildren) do
+                awake(fx)
+                local ffx=fx and fx.components and fx.components.firefx
+                local light=(ffx and ffx.light) or (fx and fx._light)
+                awake(light)
+                if ffx and ffx.level and ffx.level>0 and ffx.UpdateRadius
+                    and light and light.Light and light.Light.GetRadius
+                    and light.Light:GetRadius()<=0 then
+                    if light.Light.Enable then light.Light:Enable(true) end
+                    ffx:UpdateRadius()
+                end
+            end
+        end
+    end
     function E.watch_torch(a)
         -- Restored equipment may have emitted "equip" before the companion attached.
         local inv=a.components and a.components.inventory
@@ -761,6 +802,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 local f=e.components and e.components.fueled
                 local lit=(not f) or (f.GetPercent and f:GetPercent()>0.02)
                 if lit then
+                    keep_fire_light_awake(e)
                     local ex,ez=E.position(e)
                     local d=(ex-x)^2+(ez-z)^2
                     if d<best_d then best,best_d={x=ex,z=ez,dist=math.sqrt(d)},d end

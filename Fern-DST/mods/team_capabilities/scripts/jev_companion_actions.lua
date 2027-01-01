@@ -248,6 +248,9 @@ local MEAL_CATALOG={
     {product="bunnystew",ingredients={"carrot","ice","ice","smallmeat"},cook_seconds=10},
     {product="bunnystew",ingredients={"carrot","drumstick","ice","ice"},cook_seconds=10},
     {product="meatballs",ingredients={"carrot","ice","ice","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","carrot","green_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","carrot","green_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","carrot","green_cap","drumstick"},cook_seconds=15},
 }
 local DEFAULT_RECIPES={"researchlab3","researchlab4","dragonflychest","siestahut","tent","firesuppressor","icebox","lightning_rod","meatrack","coldfire","coldfirepit","umbrella","rainhat","grass_umbrella","strawhat","beefalohat","hambat","transistor","bandage","healingsalve","hammer","farm_plow_item","farm_hoe","wateringcan","earmuffshat","winterhat","heatrock","treasurechest","cookpot","shovel","rope","boards","cutstone","researchlab2","researchlab","firepit","campfire","footballhat","backpack","armorwood","spear","fishingrod","torch","pickaxe","axe"}
 local NON_COMBAT_ALLY={chester=true,hutch=true,glommer=true,abigail=true,bernie_active=true,bernie_big=true}

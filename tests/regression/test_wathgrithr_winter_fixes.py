@@ -44,6 +44,9 @@ class WigfridWinterRecipesTests(unittest.TestCase):
         for expected in (
             '{product="meatballs",ingredients={"ice","ice","ice","meat"},cook_seconds=15}',
             '{product="meatballs",ingredients={"ice","ice","ice","monstermeat"},cook_seconds=15}',
+            '{product="meatballs",ingredients={"carrot","carrot","green_cap","meat"},cook_seconds=15}',
+            '{product="meatballs",ingredients={"carrot","carrot","green_cap","smallmeat"},cook_seconds=15}',
+            '{product="meatballs",ingredients={"carrot","carrot","green_cap","drumstick"},cook_seconds=15}',
             '{product="bunnystew",ingredients={"ice","ice","ice","smallmeat"},cook_seconds=10}',
             '{product="bunnystew",ingredients={"drumstick","ice","ice","ice"},cook_seconds=10}',
         ):
@@ -234,6 +237,47 @@ class WigfridSoloHoundGuardTests(unittest.TestCase):
             assert(E.guard_target(solo_lab, 11) == d2, "solo LabEngine binding must trigger wathgrithr_solo_guard")
             local duo_peer = {buddy = a, player = item("wendy", 99), is_self = false, portal_auto = false}
             assert(not E.guard_target(duo_peer, 12), "non-self duo companion must not enter wathgrithr_solo_guard")
+
+            -- 10. Distant lit firepit away from a real player wakes its firepit + campfirefire +
+            --     firefx.light (firefx_light prefab) and restores zero-radius light via UpdateRadius().
+            local sleep_log = {}
+            local radius = 0
+            local enabled = false
+            local updated = 0
+            local restore_cb = nil
+            local fx_light = {
+                IsValid = yes,
+                entity = {SetCanSleep = function(_, flag) sleep_log.light = flag end},
+                Light = {
+                    GetRadius = function() return radius end,
+                    Enable = function(_, on) enabled = on end,
+                },
+            }
+            local fire_fx = {
+                IsValid = yes,
+                entity = {SetCanSleep = function(_, flag) sleep_log.fx = flag end},
+                components = {firefx = {level = 3, light = fx_light, UpdateRadius = function() updated = updated + 1; radius = 4 end}},
+            }
+            local asleep_pit = {
+                prefab = "firepit", GUID = 201, IsValid = yes, HasTag = no,
+                Transform = {GetWorldPosition = function() return 2, 0, 0 end},
+                entity = {SetCanSleep = function(_, flag) sleep_log.pit = flag end},
+                DoTaskInTime = function(_, delay, fn) sleep_log.delay = delay; restore_cb = fn end,
+                components = {
+                    burnable = {IsBurning = yes, fxchildren = {fire_fx}},
+                    fueled = {GetPercent = function() return 0.75 end},
+                },
+            }
+            nearby = {asleep_pit}
+            G.TheWorld.state.isnight = true
+            a.LightWatcher = {IsInLight = function() return enabled and radius > 0 end}
+            E.darkness_reflex(a, 15, solo_lab)
+            assert(sleep_log.pit == false and sleep_log.delay == 60, "firepit must stay awake while lit nearby")
+            assert(sleep_log.fx == false and sleep_log.light == false, "campfirefire and firefx.light must stay awake")
+            assert(enabled == true and updated == 1 and radius == 4, "zero-radius sleeping firefx.light must restore radius")
+            assert(restore_cb ~= nil, "firepit sleep restoration timer must be scheduled")
+            restore_cb(asleep_pit)
+            assert(sleep_log.pit == true and asleep_pit._buddy_fire_awake == nil, "firepit restores normal sleep after timer")
         """)
 
 
