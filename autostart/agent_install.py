@@ -212,8 +212,8 @@ def main():
     args = cli.parse_args()
     if os.name != "nt" or sys.version_info[:2] != (3, 12) or sys.maxsize <= 2**32:
         raise RuntimeError("需要 Windows 和 64 位 Python 3.12。")
-    if ROOT != Path(os.environ["LOCALAPPDATA"]) / "Fern-DST-Team":
-        raise RuntimeError("请从 %LOCALAPPDATA%\\Fern-DST-Team 运行。")
+    if not (ROOT / "main.py").is_file() or not (ROOT / "Fern-DST").is_dir():
+        raise RuntimeError("请从完整的 Fern-DST-Team 仓库运行。")
     skill = Path.home() / ".agents" / SKILL if args.user_skill else None
     return run(ROOT, install.find_game(args.game), mode=args.mode or "install",
                backend=args.backend, user_skill=skill)

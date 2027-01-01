@@ -6,14 +6,13 @@ SQLite ``?mode=ro`` URI mode with ``timeout=2.0``) and sibling
 touching any running process.
 """
 from __future__ import annotations
-from team_capabilities.paths import PROJECT_ROOT
+from team_capabilities.paths import runtime_root
 
 import argparse
 from collections import Counter, defaultdict
 import datetime
 import json
 import math
-import os
 from pathlib import Path
 import re
 import sqlite3
@@ -21,11 +20,7 @@ import sys
 from typing import Any
 from urllib.parse import quote
 
-HERE = PROJECT_ROOT
-DEFAULT_RUNTIME_DIR = Path(
-    os.environ.get("DST_BUDDY_HOME")
-    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team")
-)
+DEFAULT_RUNTIME_DIR = runtime_root()
 DEFAULT_DB_PATH = DEFAULT_RUNTIME_DIR / "decision_history" / "decisions.sqlite3"
 
 DEFAULT_SLOT_NAMES: dict[str, str] = {
@@ -1914,7 +1909,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--db",
         type=Path,
         default=None,
-        help="Path to decisions.sqlite3 (default: %%LOCALAPPDATA%%\\Fern-DST-Team\\decision_history\\decisions.sqlite3)",
+        help="Path to decisions.sqlite3 (default: decision_history/decisions.sqlite3 under DST_BUDDY_HOME or project root)",
     )
     p.add_argument(
         "--model-log",

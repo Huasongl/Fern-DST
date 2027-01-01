@@ -10,7 +10,7 @@
 
 把 [https://github.com/Huasongl/Fern-DST](https://github.com/Huasongl/Fern-DST) 发给能操作房主电脑的 Agent。已说好要安装时，只发链接即可。新对话可以加一句「帮我安装并检查能不能用」。能读网页但不能运行本机命令的 Agent 无法代装。
 
-**给 Agent**　用户要求安装时，按 [Windows 自动安装步骤](DEPLOY.md#agent-install) 操作。克隆到 `%LOCALAPPDATA%\Fern-DST-Team`，在仓库根目录运行 `py -3.12 -X utf8 -B -m autostart.agent_install`。这个入口会找 Steam、装依赖、复制 MOD 和 `play-dst` 攻略、配对、注册本机登录启动助手并自检。它不需要在终端选择模型。已有配置保持不变。
+**给 Agent**　用户要求安装时，按 [Windows 自动安装步骤](DEPLOY.md#agent-install) 操作。优先复用现有仓库，首次安装可自选可写目录。在仓库根目录运行 `py -3.12 -X utf8 -B -m autostart.agent_install`。这个入口会找 Steam、装依赖、复制 MOD 和 `play-dst` 攻略、配对、注册本机登录启动助手并自检。它不需要在终端选择模型。已有配置保持不变。
 
 首次需要 Windows、Git、64 位 Python 3.12、Steam 版《饥荒联机版》和已登录的规划 CLI。请先退出游戏。安装成功后在 **创建游戏 → 模组 → 服务器模组** 启用 **Fern-DST: Team Capabilities**。进世界才开始规划并消耗模型额度。游戏内的技能树加点默认手动，按需在本次角色会话输入 `/buddy skill auto on` 开启。
 
@@ -38,11 +38,12 @@
 ## 第一次运行
 
 1. **准备环境。** 房主电脑需要 Windows 10/11、Steam 版《饥荒联机版》、Git 和带 `py` 启动器的 64 位 Python 3.12。准备已登录的 Codex CLI，或 DeepSeek、千问、其他 OpenAI 兼容接口的密钥。自主规划会消耗所选服务的额度。
-2. **退出游戏并安装。** 当前安装脚本要求仓库位于 `%LOCALAPPDATA%\Fern-DST-Team`。首次安装可在 PowerShell 运行下方命令。已有仓库请按[更新步骤](DEPLOY.md#更新)操作。
+2. **退出游戏并安装。** 下方示例的 `$repo` 可换成其他可写目录。首次安装可在 PowerShell 运行下方命令。已有仓库请按[更新步骤](DEPLOY.md#更新)操作。
 
    ```powershell
-   git clone --branch master https://github.com/Huasongl/Fern-DST.git "$env:LOCALAPPDATA\Fern-DST-Team"
-   Set-Location "$env:LOCALAPPDATA\Fern-DST-Team"
+   $repo = Join-Path $env:LOCALAPPDATA 'Fern-DST-Team'
+   git clone --branch master https://github.com/Huasongl/Fern-DST.git $repo
+   Set-Location -LiteralPath $repo
    .\Setup.cmd
    ```
 

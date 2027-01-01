@@ -2,11 +2,12 @@
 import argparse
 from contextlib import closing
 import json
-import os
 from pathlib import Path
 import sqlite3
 import time
 import uuid
+
+from team_capabilities.paths import role_state_dir
 
 STYLE = ("像一起玩的队友。先听对方刚说了什么，接一句当下的事，或说自己的打算。"
          "有趣时拿自己的小失误开玩笑，别挖苦队友，别套用固定台词。"
@@ -15,9 +16,7 @@ STYLE = ("像一起玩的队友。先听对方刚说了什么，接一句当下�
 
 
 def default_folder():
-    from team_capabilities.paths import PROJECT_ROOT
-    return Path(os.environ.get("DST_BUDDY_STATE") or
-                Path(os.environ.get("LOCALAPPDATA", PROJECT_ROOT)) / "Fern-DST-Team" / "role_state")
+    return role_state_dir()
 
 
 class Channel:

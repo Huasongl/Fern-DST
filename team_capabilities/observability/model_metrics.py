@@ -5,24 +5,19 @@ world_id, slot, backend, model, effort, session_mode, resumed, latency_ms, ok,
 error_type, and optional reported token counts.
 """
 from __future__ import annotations
-from team_capabilities.paths import PROJECT_ROOT
+from team_capabilities.paths import runtime_root
 
 import argparse
 from collections import defaultdict
 import datetime
 import json
 import math
-import os
 from pathlib import Path
 import sys
 import threading
 from typing import Any
 
-HERE = PROJECT_ROOT
-DEFAULT_RUNTIME = Path(
-    os.environ.get("DST_BUDDY_HOME")
-    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team")
-)
+DEFAULT_RUNTIME = runtime_root()
 DEFAULT_LOG = DEFAULT_RUNTIME / "decision_history" / "model_calls.jsonl"
 USAGE_KEYS = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens")
 _LOCK = threading.Lock()

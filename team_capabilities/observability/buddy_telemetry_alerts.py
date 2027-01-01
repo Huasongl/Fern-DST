@@ -10,7 +10,7 @@ Design guarantees:
   empty, or corrupt JSONL lines without ever writing to disk).
 """
 from __future__ import annotations
-from team_capabilities.paths import PROJECT_ROOT
+from team_capabilities.paths import runtime_root
 
 import argparse
 from collections import defaultdict, deque
@@ -26,13 +26,7 @@ from typing import Any, Callable
 try:
     from team_capabilities.observability.model_metrics import DEFAULT_LOG
 except ImportError:  # pragma: no cover - fallback when imported standalone
-    import os
-
-    _HERE = PROJECT_ROOT
-    _DEFAULT_RUNTIME = Path(
-        os.environ.get("DST_BUDDY_HOME")
-        or (Path(os.environ.get("LOCALAPPDATA", str(_HERE))) / "Fern-DST-Team")
-    )
+    _DEFAULT_RUNTIME = runtime_root()
     DEFAULT_LOG = _DEFAULT_RUNTIME / "decision_history" / "model_calls.jsonl"
 
 

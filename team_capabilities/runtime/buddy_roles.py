@@ -1,8 +1,7 @@
 """Local multi-slot mailbox router. No model keys, network listener, or executable payloads."""
-from team_capabilities.paths import PROJECT_ROOT
+from team_capabilities.paths import PROJECT_ROOT, role_state_dir
 import hashlib
 import json
-import os
 from pathlib import Path
 import time
 import uuid
@@ -21,7 +20,7 @@ from team_capabilities.runtime.buddy_config import (
 )
 
 HERE = PROJECT_ROOT
-STORE = Path(os.environ.get("DST_BUDDY_STATE") or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team" / "role_state"))
+STORE = role_state_dir()
 
 
 def read(path):

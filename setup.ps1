@@ -7,12 +7,6 @@ $Base = $PSScriptRoot
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Fail($m) { Write-Host "失败：$m" -ForegroundColor Red; exit 1 }
 
-# 0. location: install.py / Uninstall.cmd assume %LOCALAPPDATA%\Fern-DST-Team
-$Expected = Join-Path $env:LOCALAPPDATA 'Fern-DST-Team'
-if ((Resolve-Path $Base).Path.TrimEnd('\') -ne $Expected) {
-    Fail "请把仓库 clone 到 $Expected`n  git clone --recursive <仓库地址> `"$Expected`""
-}
-
 # 1. Fern-DST (vendored as a subtree in this repo)
 Step '检查 Fern-DST'
 if (-not (Test-Path "$Base\Fern-DST\python\mcp_agent")) { Fail '仓库不完整：缺少 Fern-DST 目录，请重新 git clone' }

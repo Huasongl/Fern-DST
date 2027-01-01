@@ -332,7 +332,11 @@ def remove(base):
             f.unlink()
     for p in (() if merged else (mod/"scripts",mod)):
         if p.is_dir() and not any(p.iterdir()):p.rmdir()
-    for name in ("wake.key","game.txt","buddy_wake.py","installed.json"):
+    generated = ["wake.key", "game.txt", "installed.json"]
+    if state.get("portable"):
+        # In a source checkout the helper is tracked, not an installed copy.
+        generated.append("buddy_wake.py")
+    for name in generated:
         (folder/name).unlink(missing_ok=True)
     print("Fern-DST: Team Capabilities 的后台助手及登录启动项已移除。保留主模组、伙伴配置和存档。")
 
@@ -343,7 +347,8 @@ def main():
     parser.add_argument("--remove",action="store_true")
     args=parser.parse_args()
     if os.name!="nt":raise RuntimeError("本包支持 Windows 版饥荒联机版。")
-    base=Path(os.environ["LOCALAPPDATA"])/"Fern-DST-Team"
+    # The workshop bundle runs from the game folder. A checkout owns its local runtime.
+    base = Path(os.environ["LOCALAPPDATA"]) / "Fern-DST-Team" if BUNDLE.is_dir() else HERE.parent
     if args.remove:remove(base)
     else:setup(base,find_game(args.game))
 

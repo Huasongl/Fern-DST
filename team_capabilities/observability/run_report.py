@@ -4,13 +4,12 @@ Reads local decision_history/decisions.sqlite3 (SQLite mode=ro) and team_config.
 without modifying any runtime state, blocking the game loop, or exposing secrets.
 """
 from __future__ import annotations
-from team_capabilities.paths import PROJECT_ROOT
+from team_capabilities.paths import runtime_root
 
 import argparse
 from datetime import datetime
 from collections import Counter
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
@@ -19,11 +18,7 @@ from typing import Any
 
 from team_capabilities.runtime.buddy_config import VALID_SLOTS, backend_for, buddy_name, buddy_slots, load_config
 
-HERE = PROJECT_ROOT
-DEFAULT_RUNTIME = Path(
-    os.environ.get("DST_BUDDY_HOME")
-    or (Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fern-DST-Team")
-)
+DEFAULT_RUNTIME = runtime_root()
 
 # Known permanent place recipes in jev_companion_actions.lua. A successful
 # campfire/coldfire, or an unrecognised recipe, cannot establish this milestone.

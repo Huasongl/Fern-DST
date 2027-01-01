@@ -16,7 +16,7 @@
 这里的 Agent 要能在房主的 Windows 电脑上运行命令。先确认当前对话的意图是安装。只要求查阅、评估或介绍仓库时，不做系统变更。部署会在当前 Windows 用户下创建虚拟环境、安装项目依赖、写入游戏 MOD 目录、注册登录启动助手并配对本机控制器。不会修改存档、自动开服或代替用户登录。
 
 1. 检查 Git、`py -3.12`（64 位）、Steam 游戏和模型登录。缺软件时按本机权限补齐或说明缺项。需要登录时由用户在本机完成，不把令牌、密钥、配对文件或账号输出贴到对话。游戏或专用服务器在运行时，等正常保存退出。
-2. 在 PowerShell 运行下面的代码。首次克隆，已有同源目录则复用。不要在未知仓库、整合包目录或来源不符的目录执行。旧版缺入口时先阅读[更新](#更新)，仅对干净的同源 `master` 做快进更新，保留本地修改。
+2. 在 PowerShell 运行下面的代码。将 `$repo` 设为目标仓库的绝对路径，已有同源目录时直接复用。不要在未知仓库、整合包目录或来源不符的目录执行。旧版缺入口时先阅读[更新](#更新)，仅对干净的同源 `master` 做快进更新，保留本地修改。
 3. 确认退出码为 0，最后一行 JSON 为 `status=installed`。报告模型检查结果和两个安装路径。再按[进游戏](#进游戏)选择玩法。只有进世界后读到了该角色的新动作回执，才能说已经接管。
 
 ```powershell
@@ -53,11 +53,12 @@ if ($LASTEXITCODE) { throw '安装未完成，请查看上面的失败原因' }
 
 ## 安装
 
-**退出游戏。** 安装脚本要求仓库位于 `%LOCALAPPDATA%\Fern-DST-Team`。已有该目录的工作区时跳过第一行。
+**退出游戏。** 将 `$repo` 换成实际安装目录。已有仓库时跳过 `git clone`。
 
 ```powershell
-git clone --branch master https://github.com/Huasongl/Fern-DST.git "$env:LOCALAPPDATA\Fern-DST-Team"
-Set-Location "$env:LOCALAPPDATA\Fern-DST-Team"
+$repo = Join-Path $env:LOCALAPPDATA 'Fern-DST-Team'
+git clone --branch master https://github.com/Huasongl/Fern-DST.git $repo
+Set-Location -LiteralPath $repo
 .\Setup.cmd
 ```
 
@@ -101,7 +102,7 @@ Set-Location "$env:LOCALAPPDATA\Fern-DST-Team"
 
 ## 迁移已有安装
 
-已在 `%LOCALAPPDATA%\Fern-DST-Team` 安装的用户可跳过本节。其他安装位置请先退出游戏、停止控制器和自动启动助手，记下现有启动快捷方式的目标和参数。
+仅在更换安装目录时执行。仓库版默认将角色状态与决策记录保存在仓库根目录下的 `role_state` 和 `decision_history`。实验环境可用 `DST_BUDDY_HOME` 指定运行目录，或用 `DST_BUDDY_STATE` 指定角色状态目录。请先退出游戏、停止控制器和自动启动助手，记下现有启动快捷方式的目标和参数。
 
 1. 将原工作区整体移到新目录，保留未跟踪的个人配置、配对、角色记忆和语音资源。已有同名目录时先核对内容，不要覆盖。
 2. 虚拟环境的命令入口会记录绝对路径。将原环境移到备份位置，使用新目录中的 `Setup.cmd` 重建环境并重新注册助手。若已有登录启动快捷方式，请先确认它指向原安装，再移出启动文件夹。另装的本地语音环境按需重建。
@@ -110,10 +111,9 @@ Set-Location "$env:LOCALAPPDATA\Fern-DST-Team"
 
 ## 更新
 
-退出游戏后，在使用 `origin/master` 的工作区执行以下命令。若拉取失败，先处理本机改动或分支差异。
+退出游戏后，在使用 `origin/master` 的仓库根目录执行以下命令。若拉取失败，先处理本机改动或分支差异。
 
 ```powershell
-Set-Location "$env:LOCALAPPDATA\Fern-DST-Team"
 git pull --ff-only origin master
 if ($LASTEXITCODE -eq 0) { .\Setup.cmd }
 ```
