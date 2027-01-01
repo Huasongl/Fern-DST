@@ -251,6 +251,20 @@ class LabEngine(HeadlessDSTSandbox):
             if running:
                 self.resume()
 
+    def _archive_future_checkpoints(self, day: int) -> list[Path]:
+        """Archive any saved checkpoints for days strictly after `day`."""
+        root = self.run_dir / "checkpoints"
+        if not root.is_dir():
+            return []
+        archived: list[Path] = []
+        stamp = time.time_ns()
+        for entry in sorted(root.iterdir(), key=lambda p: p.name):
+            if entry.is_dir() and entry.name.isdecimal() and int(entry.name) > day:
+                target = root / f"_stale_day{entry.name}_{stamp}"
+                entry.rename(target)
+                archived.append(target)
+        return archived
+
     def restore(self, day: int):
         """Restart from dawn with a fresh bridge, retaining the failed timeline separately."""
         dest = self._checkpoint_dir(day)
@@ -276,6 +290,7 @@ class LabEngine(HeadlessDSTSandbox):
             result = self._boot(180)
             if result["day"] != day or result["world_id"] != info["world_id"]:
                 raise RuntimeError("World checkpoint failed to restore")
+            self._archive_future_checkpoints(day)
             return result
         except BaseException:
             self.stop()

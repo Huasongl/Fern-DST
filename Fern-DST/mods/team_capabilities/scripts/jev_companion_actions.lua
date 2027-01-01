@@ -502,7 +502,7 @@ function M.new(G,E)
             wild_ready=kind=="DIG" and Nursery.wild(e) or nil}
     end
     local WATHGRITHR_RECIPES={
-        "tent","spear_wathgrithr","wathgrithrhat","birdcage","papyrus","featherpencil",
+        "tent","spear_wathgrithr","wathgrithrhat","birdcage","papyrus","featherpencil","razor",
         "wathgrithr_improvedhat","wathgrithr_shield","spear_wathgrithr_lightning","saddle_wathgrithr",
         "battlesong_container","battlesong_durability","battlesong_healthgain","battlesong_sanitygain",
         "battlesong_sanityaura","battlesong_instant_taunt","battlesong_instant_panic",
@@ -1730,6 +1730,11 @@ function M.new(G,E)
             if a.prefab=="wickerbottom" then
                 for _,id in ipairs({"birdtrap","birdcage","papyrus","book_horticulture","farm_plow_item","farm_hoe","wateringcan",
                     "cookpot","cutstone","shovel","rope","torch"}) do watch(a,id) end
+            elseif a.prefab=="wathgrithr" then
+                local st=G.TheWorld and G.TheWorld.state
+                if st and (st.iswinter or (st.isautumn and (st.remainingdaysinseason or 99)<=5)) then
+                    for _,id in ipairs({"razor","earmuffshat","winterhat","beefalohat","heatrock"}) do watch(a,id) end
+                end
             end
             watch(a,"backpack")
             watch(a,"axe");local bytes=0

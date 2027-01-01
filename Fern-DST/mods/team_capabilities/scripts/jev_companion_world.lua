@@ -1098,9 +1098,78 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         return dog
     end
+    local function wathgrithr_helmet(i)
+        if not i or not i:IsValid() or not i.components.equippable or not i.components.armor then return false end
+        return (i.prefab=="wathgrithr_improvedhat" or i.prefab=="wathgrithrhat" or i.prefab=="footballhat")
+            and i.components.armor:GetPercent()>0
+    end
+    local function best_wathgrithr_helmet(inv)
+        local head=inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)
+        local function by_name(name)
+            if head and head.prefab==name and wathgrithr_helmet(head) then return head end
+            return inv:FindItem(function(i) return i.prefab==name and wathgrithr_helmet(i) end)
+        end
+        return by_name("wathgrithr_improvedhat") or by_name("wathgrithrhat") or by_name("footballhat")
+    end
+    local function wathgrithr_solo_guard(r,a,now)
+        if r.lease_expired or E.dead(a) or (r.active and (r.active.op=="kite_to_landmark"
+            or r.active.op=="attack" or r.active.op=="equip")) then return end
+        local c=a.components
+        local inv=c.inventory
+        if not inv or not c.combat or not c.health or (c.health.currenthealth or 0)<50
+            or E.health_ratio(a)<.25 or not c.hunger or c.hunger.current<=5 then return end
+        if c.temperature then
+            local temp=c.temperature:GetCurrent()
+            if temp<=2 or temp>=65 then return end
+        end
+        if now>=(r.wig_guard_scan or 0) then
+            r.wig_guard_scan=now+.2
+            r.wig_dog=nil
+            local threats=E.threats(a,r)
+            if #threats==0 or #threats>3 then return end
+            local best,dist
+            for _,t in ipairs(threats) do
+                -- Only intercept ordinary and winter hounds; yield on firehounds or mixed threats.
+                if t.prefab~="hound" and t.prefab~="icehound" then return end
+                local e=t.targeting_buddy and G.Ents[t.guid]
+                if e and e:IsValid() and c.combat:CanTarget(e) and not c.combat:IsAlly(e) then
+                    local d=E.distance(a,e)
+                    if not dist or d<dist then best,dist=e,d end
+                end
+            end
+            if not best then return end
+            r.wig_dog,r.wig_pack=best,#threats
+        end
+        local dog=r.wig_dog
+        if not dog or not dog:IsValid() or not dog.components.combat or dog.components.combat.target~=a
+            or not dog.components.health or dog.components.health:IsDead() then return end
+        local head=inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)
+        local hat=best_wathgrithr_helmet(inv)
+        local power=guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
+        for _,i in ipairs(inv:FindItems(function(v) return guard_score(v)>0 end)) do
+            power=math.max(power,guard_score(i))
+        end
+        if power<27 or (not hat and (power<50 or E.health_ratio(a)<.5)) then return end
+        if r.wig_pack>1 and (not hat or hat.components.armor:GetPercent()<.2 or power<34) then return end
+        if r.wig_pack>2 and (power<50 or E.health_ratio(a)<.45) then return end
+        local distance=E.distance(a,dog)
+        r.hold_dog=distance>4 and dog or nil
+        if G.TheWorld.state.isnight and not G.TheWorld.state.isfullmoon then
+            local fire=find_lit_fire(a,8)
+            if not fire or fire.dist>2.5 then return end
+            local x,z=E.position(dog)
+            if distance>2.5 or (x-fire.x)^2+(z-fire.z)^2>2.5^2 then r.hold_dog=dog end
+        end
+        if hat and hat~=head then
+            inv:Equip(hat)
+            if inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)~=hat then return end
+        end
+        return dog
+    end
     function E.guard_target(r,now)
         local a=r.buddy
         if a and r.is_self and a.prefab=="wickerbottom" then return wicker_guard(r,a,now) end
+        if a and r.is_self and a.prefab=="wathgrithr" then return wathgrithr_solo_guard(r,a,now) end
         if a and r.is_self and managed_wendy(r,a) then return hound_defense(r,a,now,false) end
         if a and escorted_buddy(r,a) and a.prefab~="wathgrithr" then
             return hound_defense(r,a,now,true)
@@ -1191,7 +1260,8 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     end
     -- Guard combat runs outside the task board. Never rely on a later
     -- planner tick to replace a work tool or keep a light alive.
-    local guard_rank={spear_wathgrithr=50,spear=34,axe=27.2,pickaxe=27.2,
+    local guard_rank={spear_wathgrithr_lightning_charged=68,spear_wathgrithr_lightning=59.5,
+        wathgrithr_shield=51,spear_wathgrithr=50,spear=34,axe=27.2,pickaxe=27.2,
         goldenaxe=27.2,goldenpickaxe=27.2,shovel=17}
     guard_score=function(item)
         if not item or not item:IsValid() or not item.components.equippable then return 0 end
@@ -1242,7 +1312,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             if trace then trace("guard_intercept",{buddy_guid=a.GUID,target_guid=target.GUID,prefab=target.prefab}) end
         end
         if r.hold_dog==target then
-            if a.prefab=="wickerbottom" then arm_guard(a,r,now) end
+            if a.prefab=="wickerbottom" or (r.is_self and a.prefab=="wathgrithr") then arm_guard(a,r,now) end
             E.stop(a)
             return
         end
@@ -1258,7 +1328,12 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 local item=inv:FindItem(function(i) return i.prefab==name and i.components.equippable~=nil end)
                 if item then inv:Equip(item) end
             end
-            if a.prefab~="wickerbottom" then wear("wathgrithrhat",G.EQUIPSLOTS.HEAD) end
+            if a.prefab=="wathgrithr" then
+                local hat=best_wathgrithr_helmet(inv)
+                if hat and inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)~=hat then inv:Equip(hat) end
+            elseif a.prefab~="wickerbottom" then
+                wear("wathgrithrhat",G.EQUIPSLOTS.HEAD)
+            end
             if not single then
                 if not arm_guard(a,r,now) then return end
             else
