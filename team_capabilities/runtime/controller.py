@@ -109,7 +109,7 @@ def main():
         print("  5  连接检查      6  运行上游离线测试")
         print("  7  音色与试听    8  显示手动配对命令    9  编辑队伍与Agent配置    0  退出")
         # voice.json {"enabled": false} keeps auto-started sessions text-only (no TTS/ASR models needed).
-        voice_on = bool(speech.read().get("enabled", True))
+        voice_on = os.environ.get("TEAM_CAPABILITIES_TEXT_ONLY") != "1" and bool(speech.read().get("enabled", True))
         action = ("2" if voice_on else "1") if session else input("\n选择 > ").strip()
         if action == "0":
             return

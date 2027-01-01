@@ -38,6 +38,82 @@ class MealRescue(TestCase):
     def facts(self):
         return expedition_facts(self.rows, self.hh)["a"]
 
+    def test_day8_emergency_share_before_own_meal(self):
+        from team_capabilities.planning.food_handoff import check_sharing
+        donor = self.donor["buddy"]
+        donor.update(hunger=60.28, inventory={"froglegs": 2})
+        self.donor["foods"] = [dict(berries(2), prefab="froglegs", sanity_delta=-10)]
+        self.rows["b"]["household"] = self.hh
+        self.hh["members"]["b"].update(stock={"froglegs": 2}, available={})
+        give = dict(id="share", target=dict(type="give_buddy", prefab="froglegs", target_buddy_id="a", count=1))
+        eat = dict(id="eat", depends_on=["share"], target=dict(type="eat", prefab="froglegs", count=1))
+        plan = dict(tasks=[give, eat])
+        check_sharing(plan, "b", self.rows)
+        for obj, key, val in [(donor, "hunger", 10), (donor, "position", dict(x=7,z=0)),
+                              (self.donor, "escape", True), (self.b, "free_slots", 0),
+                              (self.b, "hunger", 50), (self.rows["a"], "active_task_id", "move"),
+                              (self.hh["members"]["b"], "reserved", {"froglegs":1}),
+                              (self.donor["foods"][0], "spoiled", True),
+                              (eat, "depends_on", []), (plan, "tasks", [give, give])]:
+            old = obj.get(key)
+            obj[key] = val
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_sharing(plan, "b", self.rows)
+            obj[key] = old
+        self.donor["foods"][0].update(sanity_delta=0)
+        self.assertEqual(self.facts()["近身即食候选"]["b"], {"froglegs":1})
+        donor["inventory"]["froglegs"]=1
+        check_sharing(dict(tasks=[give]), "b", self.rows)
+        with self.assertRaises(ValueError):
+            check_sharing(plan, "b", self.rows)
+
+    def test_day8_refuel_search_defers_without_disabling_local_fire(self):
+        from executor.team_runner import supply_route_blocked
+        action = dict(status="interrupted", reason="enemy_targeting")
+        control = dict(enabled=True, mode="autonomous", goal="自主生存")
+        task = dict(id="day8_night_fire", target=dict(type="refuel"), start_at=dict(day=8,progress=.83))
+        for routing in [True, False]:
+            record = {}
+            self.assertEqual([supply_route_blocked(control, {}, task, record, action, t, routing=routing)
+                              for t in (0,4,8)], [False, False, routing])
+
+    def test_hungry_search_breaks_on_second_threat_despite_empty_leg(self):
+        from executor.team_runner import supply_route_blocked
+        attack = dict(status="interrupted",reason="enemy_targeting")
+        empty = dict(status="completed",reason="search_leg_arrived")
+        for hunger, product, blocked in [(9,"seeds",True),(85,"seeds",False),(9,"twigs",False)]:
+            self.b["hunger"] = hunger
+            task = dict(id="food",target=dict(type="inventory",prefab=product))
+            record = {}
+            results = [supply_route_blocked(dict(enabled=True,mode="autonomous",goal="自主生存"),
+                        self.o, task, record, a, t, routing=True)
+                       for t,a in ((0,attack),(12,empty),(21,attack))]
+            self.assertEqual(results,[False,False,blocked])
+
+    def test_reserve_requires_healthy_donor_and_live_hungry_peer(self):
+        from team_capabilities.planning.food_handoff import spare_for_peer
+        for r in self.rows.values():
+            r.update(ready=True)
+            r["interaction"].update(enabled=True)
+        self.donor["buddy"]["inventory"]["berries"]=1
+        self.assertEqual(spare_for_peer("b",self.rows),"berries")
+        self.assertEqual(expedition_facts(self.rows,self.hh)["b"]["为断粮队友留一份"],"berries")
+        self.donor["buddy"]["hunger"]=30
+        self.assertIsNone(spare_for_peer("b",self.rows))
+        self.donor["buddy"]["hunger"]=100
+        self.o["world"]["world_id"]="other"
+        self.assertIsNone(spare_for_peer("b",self.rows))
+
+    def test_urgent_ground_food_only_if_public_and_free(self):
+        self.o["nearby"]=[dict(guid=20,product="seeds",kind="pickup",can_take=True,distance=1,x=1,z=0)]
+        self.assertEqual(self.meal(),("collect",dict(target_guid=20)))
+        self.b["hunger"]=24
+        self.assertIsNone(self.meal())
+        self.o["nearby"].append(dict(guid=21,product="berries",kind="pick",can_take=True,distance=4,x=4,z=0))
+        self.assertEqual(self.meal(),("collect",dict(target_guid=21)))
+        self.o["_team_claimed_guids"]=[21]
+        self.assertIsNone(self.meal())
+
     def test_raw_nuts_need_actual_fire_or_verified_recipe(self):
         self.assertIsNone(self.meal())
         self.assertEqual(self.facts()["可补饱食"],0)

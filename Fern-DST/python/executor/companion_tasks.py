@@ -17,7 +17,7 @@ from common.placement import validate as validate_placement, resolve as placemen
 from common.refueling import (validate_target as validate_refuel, maintenance_state as fire_maintenance_state,
                               target_error as refuel_error, has_fuel)
 from common.thermal import seasonal_gear_equip, thermal_comfort_status, refuel_pause
-from executor import camp_execution
+from executor import camp_execution, farm_queue
 from executor.priority_board import PriorityBoardExecutor, validate_goals, merge_goals
 from executor.companion_search import ResourceSearch, survey_band
 from common.companion_transfer import (COUNTED_TARGETS, STORAGE_TARGETS, TRANSFER_TARGETS,
@@ -692,6 +692,8 @@ def _drop_retry_key(target):
 def _nearby_matches(row, target):
     if row.get("product") != target["prefab"]:
         return False
+    if row.get("nest_lure") and ("pickup_guid" not in target or target.get("allow_search") is not False):
+        return False
     if "pickup_guid" in target:
         if row.get("can_take") is not True or row.get("guid")!=target["pickup_guid"]:
             return False
@@ -851,7 +853,7 @@ def validate_target(target, *, supported=CAPABILITIES):
     fields = {"inventory": {"type", "prefab", "count", "recipe_id", "allow_search", "source_prefabs", "pickup_guid", "dig_guid", "hammer_guid"},
               "move_to": {"type", "x", "z", "arrival_radius"},
               "explore": {"type", "cells", "direction", "stop_on_products", "stop_on_pois"},
-              "farm_plot": {"type","plot_id"},
+              "farm_plot": {"type","plot_id","count","cells"},
               "pond_fish": {"type", "pond_guid"},
               "abigail_command": {"type"} | NEXTGEN_ALLOWED_FIELDS["abigail_command"],
               "beefalo_bell": {"type"} | NEXTGEN_ALLOWED_FIELDS["beefalo_bell"],
@@ -893,7 +895,20 @@ def validate_target(target, *, supported=CAPABILITIES):
         key = target.get("plot_id")
         if not isinstance(key, str) or not re.fullmatch(r"(?:(?:pick|water|tend|fill|weed|level|split|gather|bird(?:loot|tomato|potato|asparagus|garlic|onion|seeds|check|bait|store|set))_[0-9]{1,16}|feed_[0-9]{1,16}_[a-z_]{1,22}|sow_[0-9]{1,16}_(?:[a-z]{1,20}_)?seeds|(?:plow|till)_-?[0-9]{1,6}_-?[0-9]{1,6})", key):
             raise ValueError("Expected one observed farm plot option")
-        return {"type":kind,"plot_id":key}
+        result = {"type":kind,"plot_id":key}
+        if "count" in target:
+            count = target["count"]
+            if type(count) is not int or not 1 <= count <= 9 or key.split("_", 1)[0] not in farm_queue.RECEIPTS:
+                raise ValueError("Expected 1..9 strokes of till, sow, tend, level, weed, water or feed")
+            result["count"] = count
+        if "cells" in target:
+            cells = target["cells"]
+            if (not key.startswith("sow_") or not isinstance(cells, list)
+                    or not 1 <= len(cells) <= 9 or len(cells) != result.get("count", len(cells))
+                    or not all(type(c) is int and 1 <= c <= 9 for c in cells) or len(set(cells)) != len(cells)):
+                raise ValueError("Expected distinct sowing cells 1..9 matching the count")
+            result.update(cells=list(cells), count=len(cells))
+        return result
     if kind == "pond_fish":
         guid = target.get("pond_guid")
         if type(guid) is not int or not 0 < guid < 2**53:
@@ -1147,7 +1162,9 @@ def evaluate_target(target, state):
         return 0, target["cells"], True, ""
     if kind in {"deploy", "fertilize"}:
         return 0, target["count"], True, ""
-    if kind in {"dry_meat","farm_plot","pond_fish","query_recipe"} or kind in NEXTGEN_PRIMITIVES:
+    if kind == "farm_plot":
+        return 0, target.get("count", 1), True, ""
+    if kind in {"dry_meat","pond_fish","query_recipe"} or kind in NEXTGEN_PRIMITIVES:
         return 0, 1, True, ""
     if kind in {"inventory", "receive_item"}:
         return (buddy.get("inventory") or {}).get(target["prefab"], 0), target["count"], True, ""
@@ -1338,6 +1355,15 @@ class CompanionTasks:
                         status="done" if done_cnt >= req else ("in_progress" if done_cnt else task["status"]))
             if done_cnt >= req:
                 task["blocked_reason"] = ""
+            return
+        if kind == "farm_plot" and task["target"].get("count", 1) > 1:
+            n = len(record.get("farm_strokes", ()))
+            required = task["target"]["count"]
+            task["progress"] = {"current": n, "required": required}
+            if n >= required:
+                task.update(status="done", blocked_reason="")
+            elif n and task.get("status") == "ready":
+                task["status"] = "in_progress"
             return
         if kind in {"dry_meat","farm_plot","pond_fish"}:
             done = bool(record.get({"pond_fish":"fish_done", "farm_plot":"farm_done", "dry_meat":"dry_done"}[kind]))
@@ -1657,6 +1683,8 @@ class CompanionTasks:
     def note_action(self, task, op, args):
         self.goals.pause_accounting()
         record = self.goals.records.get(task["id"])
+        if record and task["target"]["type"] == "farm_plot" and task["target"].get("count", 1) > 1:
+            farm_queue.issued(record, self.observed, op, args)
         if record and op == "collect":
             if self.search.position:
                 record["gather_origin"] = self.search.position
@@ -1821,6 +1849,8 @@ class CompanionTasks:
                 record["fish_done"] = True
                 return True
         if record and task and task["target"]["type"] == "farm_plot":
+            if task["target"].get("count", 1) > 1:
+                return farm_queue.confirm(record, task["target"], action)
             if action["status"]=="completed" and action.get("reason") in {"water_refilled","weed_removed","mound_levelled","giant_split","farm_loot_stored","giant_on_ground","tended","fertilized_soil","watered","plow_deployed","tilled","sown","produce_in_inventory"}:
                 record["farm_done"]=True
                 return True
@@ -1877,6 +1907,8 @@ class CompanionTasks:
         # A completed milestone can be repeated in a verification patch as history.
         # Same ID/target keeps its receipt; new IDs or changed targets create fresh work.
         self.goals.adopt(result)
+        for task in result["tasks"]:
+            farm_queue.bind(self.goals.records[task["id"]], task["target"], observed)
         self.refresh_log_orders(clean)
         return result
 
@@ -2179,6 +2211,22 @@ class CompanionTasks:
             target = task["target"]
             record = self.goals.records[task["id"]]
             reason = record.get("companion_deferred", "")
+            # Yield between strokes, never interrupt a native action or count a skipped cell.
+            if target["type"] == "farm_plot":
+                actor = observed.get("buddy") or {}
+                cap, hunger = actor.get("hunger_max"), actor.get("hunger")
+                postpone = (self.search.watch_supply and not observed.get("is_self")
+                            and number(cap) and cap > 0 and number(hunger) and hunger <= .20 * cap
+                            and not any(task.get(k) for k in ("at", "deadline", "depends_on_team", "team_depends_on"))
+                            and target["plot_id"].split("_", 1)[0] in
+                            {"tend", "water", "fill", "feed", "weed", "sow", "till", "level"})
+                if postpone and not record.get("blocked") and task["status"] in ("ready", "in_progress"):
+                    self.defer_task(task["id"], "hunger_low_find_safe_food_when_lit")
+                    resumed = True
+                elif not postpone and reason == record["blocked"] == "hunger_low_find_safe_food_when_lit":
+                    self.clear_task_deferrals(task["id"])
+                    resumed = True
+                continue
             if target["type"] == "explore":
                 if (reason == record["blocked"] and reason == "no_safe_unsearched_frontier"
                         and self.search.select_explore(
@@ -2682,7 +2730,11 @@ class CompanionTasks:
                             continue
                         return task, "harvest_rack", {"building_id": bid}
                 if candidates:
-                    return task, "collect", {"target_guid": min(candidates, key=lambda r: r["distance"])["guid"]}
+                    item = min(candidates, key=lambda r: r["distance"])
+                    args = {"target_guid": item["guid"]}
+                    if item.get("nest_lure"):
+                        args["guard_guid"] = item["nest_lure"]["guard_guid"]
+                    return task, "collect", args
                 if target.get("recipe_id"):
                     op, args = self.recipe_action(target, observed)
                     if op == "craft" and args.get("recipe_id") == "backpack" and not observed.get("is_self"):
@@ -2800,10 +2852,9 @@ class CompanionTasks:
                     return task, "needs_replan", {"reason": "pond_changed_refresh"}
                 return task, "pond_fish", {"pond_guid": target["pond_guid"]}
             if kind == "farm_plot":
-                opts=(observed.get("farm") or {}).get("options") or []
-                if not any(o.get("id")==target["plot_id"] for o in opts if isinstance(o,dict)):
-                    return task,"needs_replan",{"reason":"plot_changed_refresh"}
-                return task,"farm_plot",{"plot_id":target["plot_id"]}
+                op, args = farm_queue.next_step(target, self.goals.records[task["id"]], observed,
+                                                "collect" in capabilities(observed), self.clock())
+                return task, op, args
             if kind == "deploy":
                 inv = (observed.get("buddy") or {}).get("inventory") or {}
                 if inv.get(target["prefab"], 0) < 1:

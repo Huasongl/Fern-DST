@@ -1,7 +1,7 @@
 """Shared farming review. No task submission or cross-player plot IDs."""
 from collections import Counter
 
-from team_capabilities.food.buddy_fields import SEEDS, field_plan, stock
+from team_capabilities.food.buddy_fields import SEASONS, SEEDS, field_plan, stage_review, stock
 
 STINGER_CROPS = ("tomato", "asparagus")
 BREEDS = (*STINGER_CROPS, "potato", "garlic", "pumpkin", "onion")
@@ -245,6 +245,9 @@ def garden_review(obs, peer=None, *, peers=()):
         result["九宫格整地"] = sheet["grid"]
         result["播种条件"] = "逐田清杂、铲除旧散坑、锄齐九格再播，已种格计入占位。旧田有偏位作物待收后重整。不猜地块编号。"
     if visible:
+        patrol = stage_review(sheet, SEASONS.get((farmer.get("world") or {}).get("season")))
+        if patrol:
+            result["逐田巡查"] = patrol
         checks = sheet.get("giant_checks") or []
         if checks:
             result["巨大化逐株"] = checks[:20]
@@ -298,7 +301,7 @@ def garden_review(obs, peer=None, *, peers=()):
     if farmer is obs and legal and visible:
         plan = field_plan(farmer, other) if "养分" not in care else {}
         result["田间建议"] = {k: plan[k] for k in ("下一步", "种子交接", "优先播种", "补肥来源",
-            "田况", "策略", "留种缺口", "补工具", "水源") if k in plan}
+            "田况", "策略", "配种布局", "养分净偏差", "留种缺口", "补工具", "水源") if k in plan}
         options = sheet.get("options") or ()
         result["捕鸟育种可选"] = [
             {"事项": BIRD[k], "plot_id": v["id"]} for k in BIRD for v in options

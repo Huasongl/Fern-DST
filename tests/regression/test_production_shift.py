@@ -284,6 +284,11 @@ class Production(unittest.TestCase):
 
 @unittest.skipIf(LuaRuntime is None,"requires Lua 5.1 through lupa")
 class NativeIgnition(unittest.TestCase):
+    def test_farm_water_sources(self):
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute('package.path="Fern-DST/mods/team_capabilities/scripts/?.lua;"..package.path')
+        lua.execute("dofile('tests/regression/pond_refill.lua')")
+
     def test_seed_breeding_and_camp_edge_grid(self):
         lua = LuaRuntime(unpack_returned_tuples=True)
         lua.execute('package.path="Fern-DST/mods/team_capabilities/scripts/?.lua;"..package.path')

@@ -49,12 +49,32 @@ end
 
 -- Keep a completed row across scans and reloads. In a mixed old layout wait for
 -- harvest before replacing any occupied row. Never offer a crop to the shovel.
+M.cell=cell
 function M.inspect(G,E,a,centres,entities,radius,inside,report,safe)
     local map=G.TheWorld.Map
     local ax,az=E.position(a)
     local ready,level,till={},nil,nil
     if #centres==0 then return ready end
     report.grid={}
+    local visitors={}
+    for _,v in ipairs(entities) do
+        if v~=a and v:IsValid() and (v._jev_companion_slot or v:HasTag("player"))
+            and not v:HasTag("playerghost") and not v:HasTag("INLIMBO") then
+            local x,z=E.position(v)
+            visitors[#visitors+1]={x=x,z=z}
+        end
+    end
+    -- A passerby only masks the current cell for this scan. Keep the grid
+    -- aligned and let other free cells run first, without moving the visitor.
+    local function busy(s,x,z)
+        for _,v in ipairs(visitors) do
+            if (v.x-x)^2+(v.z-z)^2<.75^2 then
+                s.occupied_now=true
+                return true
+            end
+        end
+        return false
+    end
     for _,c in ipairs(centres) do
         local s={x=c.x,z=c.z,phase="approach"}
         report.grid[#report.grid+1]=s
@@ -77,7 +97,7 @@ function M.inspect(G,E,a,centres,entities,radius,inside,report,safe)
                             if not idx or used[idx] then irregular=true
                             else used[idx]=true;occupied=occupied+1 end
                             if mound(e) then
-                                soils[#soils+1]={id=e.GUID,idx=idx}
+                                soils[#soils+1]={id=e.GUID,idx=idx,x=x,z=z}
                             else plants=plants+1 end
                         end
                     end
@@ -97,14 +117,16 @@ function M.inspect(G,E,a,centres,entities,radius,inside,report,safe)
                 level=level or soils[1].id
             elseif occupied==9 then
                 s.phase="ready"
-                for _,v in ipairs(soils) do ready[v.id]=v.idx end
+                for _,v in ipairs(soils) do
+                    if not busy(s,v.x,v.z) then ready[v.id]=v.idx end
+                end
             else
                 s.phase="blocked"
                 for _,idx in ipairs({1,2,3,4,6,7,8,9,5}) do
                     if not used[idx] then
                         local x=c.x+1.3*((idx-1)%3-1)
                         local z=c.z+1.3*(math.floor((idx-1)/3)-1)
-                        if inside(x,z) and map:CanTillSoilAtPoint(x,0,z,false) then
+                        if inside(x,z) and not busy(s,x,z) and map:CanTillSoilAtPoint(x,0,z,false) then
                             s.phase="till"
                             till=till or {id="till_"..math.floor(10*x+.5).."_"..math.floor(10*z+.5),
                                           action="farm_till",x=x,z=z}

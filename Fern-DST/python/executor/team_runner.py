@@ -18,7 +18,7 @@ from common.paths import DATA_DIR
 from common.camp_work import pending_food, seed_snack_limit
 from common.task_board import format_board
 from common.task_timing import number
-from common.gather_chain import PACKS, autumn_night_mobile, batch as gather_batch, public_node
+from common.gather_chain import PACKS, STAPLES, autumn_night_mobile, batch as gather_batch, public_node
 from common.residence import inside
 from common.game_rules import ROAST_ONLY_MEATS
 from common.thermal import seasonal_gear_equip
@@ -140,21 +140,48 @@ def disposable_survival_board(control, observed, board):
         for t in tasks)
 
 
-def supply_route_blocked(control, observed, task, record, action, now):
-    """Three consecutive interruptions on one optional route warrant a new plan."""
+def supply_route_blocked(control, observed, task, record, action, now, *, routing=False):
+    """Abandon a contested food search early when the actor is already hungry."""
     if record is None:return False
+    actor = observed.get("buddy") or {}
+    cap, hunger = actor.get("hunger_max"), actor.get("hunger")
+    target = (task or {}).get("target") or {}
+    foods = {"seeds","berries","berries_juicy","carrot","ice","acorn",
+             "smallmeat","meat","froglegs","butterflywings","drumstick"}
+    urgent_search = (routing and number(cap) and cap > 0 and number(hunger) and hunger <= .20*cap
+                     and target.get("type") in ("inventory", "explore")
+                     and (target.get("prefab") in foods
+                          or bool(foods.intersection(target.get("stop_on_products") or ()))))
     previous=record.pop("recent_route_threats",())
+    # Moving one leg without obtaining food does not make this route safe.
+    if urgent_search and action.get("status")=="completed" and action.get("reason")=="search_leg_arrived":
+        record["recent_route_threats"]=[t for t in previous if 0<=now-t<=45]
+        return False
+    refuel_route = routing and ((task or {}).get("target") or {}).get("type") == "refuel"
     if (not task or action.get("status")!="interrupted" or action.get("reason")!="enemy_targeting"
             or not control.get("enabled") or control.get("mode")!="autonomous"
             or control.get("messages") or control.get("instruction") or observed.get("is_self")
             or not any(k in (control.get("goal") or "") for k in ("生存","过冬","建家","survive"))
             or any(task.get(k) for k in ("at","deadline","team_depends_on","depends_on_team"))
-            or (task.get("target") or {}).get("type") not in ("inventory","explore","move_to","visit_building","return_home")):
+            or (not refuel_route and (task.get("target") or {}).get("type") not in
+                ("inventory","explore","move_to","visit_building","return_home"))):
         return False
-    recent=[t for t in previous if 0<=now-t<=30]
-    if len(recent)>=2:return True
+    recent=[t for t in previous if 0<=now-t<=(45 if urgent_search else 30)]
+    if len(recent)>=(1 if urgent_search else 2):return True
     record["recent_route_threats"]=[*recent,now]
     return False
+
+
+def _verified_hearths(o):
+    buddy = o.get("buddy") or {}
+    fires = o.get("refueling") or {}
+    hearths = set()
+    if (fires.get("available") is True and buddy.get("taking_fire_damage") is False
+            and buddy.get("overheating") is False and not o.get("escape")):
+        hearths = {(f["guid"], f["prefab"]) for f in fires.get("targets") or ()
+                   if f.get("prefab") in ("campfire", "firepit") and f.get("lit") is True
+                   and type(f.get("guid")) is int and f["guid"] > 0}
+    return hearths
 
 
 def exposed_resources(o):
@@ -170,13 +197,7 @@ def exposed_resources(o):
     # Perception includes a lit cooking fire in the same hazard list as
     # wildfires. Cross-check the actual fueled structure before clearing
     # only its own radius for a nearby ground pickup.
-    fires = o.get("refueling") or {}
-    hearths = set()
-    if (fires.get("available") is True and buddy.get("taking_fire_damage") is False
-            and buddy.get("overheating") is False and not o.get("escape")):
-        hearths = {(f["guid"], f["prefab"]) for f in fires.get("targets") or ()
-                   if f.get("prefab") in ("campfire", "firepit") and f.get("lit") is True
-                   and type(f.get("guid")) is int and f["guid"] > 0}
+    hearths = _verified_hearths(o)
     blocked = set()
     for row in [*(o.get("nearby") or ()), *(o.get("work_targets") or ())]:
         if not row.get("guid") or not number(row.get("x")) or not number(row.get("z")):
@@ -564,13 +585,42 @@ def wear_pack(o, board):
         return "unequip", {"item_guid":body["guid"]}
 
 
+NIGHT_GROUNDS = STAPLES | {"seeds"}
+NIGHT_PICKS = {"cutgrass", "twigs", "berries", "berries_juicy", "carrot"}
+
+
+def _dawn_errand(task, world):
+    # A future material order is not a current job. Never borrow time
+    # from an owner return, a stop, or an imminent phase change.
+    start = task.get("start_at") or {}
+    day = world.get("day")
+    return (task.get("status") == "scheduled" and type(day) is int
+            and start.get("day") == day + 1 and start.get("phase") == "day"
+            and (task.get("target") or {}).get("type") in ("inventory", "explore", "move_to")
+            and world["seconds_until_next_phase"] >= 15)
+
+
 def night_pickup(o, board, skip=()):
     """One observed pickup during an idle interval. Never replace or extend a home order."""
-    if not autumn_night_mobile(o) or "collect" not in (o.get("capabilities") or ()):
+    if "collect" not in (o.get("capabilities") or ()):
+        return
+    # A verified lit campfire need not cancel the whole scan. Keep the
+    # original hazards for exposed_resources to check each actual path.
+    probe = o
+    grid = o.get("perception") or {}
+    if grid.get("hazards"):
+        known = _verified_hearths(o)
+        if known:
+            hazards = [h for h in grid["hazards"] if h.get("kind") != "fire"
+                       or (h.get("guid"), h.get("prefab")) not in known
+                       or not all(number(h.get(k)) for k in ("x","z"))]
+            probe = dict(o, perception=dict(grid, hazards=hazards))
+    if not autumn_night_mobile(probe):
         return
     area = board.get("residence_constraint")
     live = [t for t in board.get("tasks") or ()
-            if t.get("status") not in ("done", "expired", "failed", "cancelled")]
+            if t.get("status") not in ("done", "expired", "failed", "cancelled")
+            and not _dawn_errand(t, o["world"])]
     b = o["buddy"]
     pos = b.get("position") or {}
     slots = b.get("free_slots")
@@ -598,13 +648,13 @@ def night_pickup(o, board, skip=()):
                 and all(number(r.get(k)) for k in ("x","z"))
                 and math.hypot(pos["x"]-r["x"],pos["z"]-r["z"])<=6):
             return {"target_guid":r["guid"]}
-        if (not public_node(r) or r["guid"] in blocked or p in avoid
-                or (slots == 1 and not inv.get(p))):
+        if (not public_node(r, products=NIGHT_GROUNDS) or r["guid"] in blocked or p in avoid
+                or r.get("set_aside") or (slots == 1 and not inv.get(p))):
             continue
         staple = p in ("cutgrass", "twigs")
         if staple and inv.get(p, 0) >= 40:
             continue
-        if not staple and r["kind"] != "pickup":
+        if r["kind"] == "pick" and p not in NIGHT_PICKS:
             continue
         d = math.hypot(pos["x"]-r["x"], pos["z"]-r["z"])
         if d > 6 or (area and not inside(pos, area, d+2)):
@@ -924,19 +974,21 @@ def _emergency_pick(o, skip):
     avoid = set(o.get("_team_claimed_products") or ()) | set(o.get("_unsafe_products") or ())
     options = []
     room = (b.get("free_slots") or 0) + (b.get("pack_free_slots") or 0) > 0
+    snacks = {"carrot", "berries", "berries_juicy", "butterflywings"}
+    if b["hunger"] <= .10*b["hunger_max"]:
+        snacks.update(("seeds", "ice"))
     for item in o.get("nearby") or ():
         p = item.get("product")
-        if (p not in ("carrot", "berries", "berries_juicy") or p in avoid
-                or not public_node(item) or item["guid"] in blocked
+        if (p in avoid or not public_node(item, products=snacks) or item["guid"] in blocked
                 or item.get("spoiled") or item.get("stale") or item.get("freshness") in ("stale","spoiled")
                 or not number(item.get("distance")) or not 0 <= item["distance"] <= 6
                 or (not room and not (b.get("inventory") or {}).get(p))):
             continue
         distance = math.hypot(item["x"] - pos["x"], item["z"] - pos["z"])
         if distance <= 6:
-            options.append((distance, item["guid"]))
+            options.append((p in ("seeds", "ice"), distance, item["guid"]))
     if options:
-        return "collect", dict(target_guid=min(options)[1])
+        return "collect", dict(target_guid=min(options)[2])
 
 
 def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False, skip=()):
@@ -994,7 +1046,7 @@ def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False, skip=()
                 and f.get("hunger_delta",0)>0 and f.get("health_delta",-1)>=0),None)
         if not p and nut and not nut_reserved:
             p = "acorn"
-        if urgent and not (p and (near_fire or recent)):
+        if b["hunger"] <= .20*b["hunger_max"] and not (p and (near_fire or recent)):
             pick = _emergency_pick(o, skip)
             if pick:
                 return pick
@@ -1523,7 +1575,8 @@ class ActorRunner:
             if self.external_board and self.buddy_id and autonomous and self.plan:
                 task=next((t for t in self.plan.get("tasks",()) if t["id"]==task_id),None)
                 if not self.plan.get("residence_constraint") and supply_route_blocked(
-                        control,observed,task,self.tasks.goals.records.get(task_id),action,self.task_time()):
+                        control,observed,task,self.tasks.goals.records.get(task_id),action,self.task_time(),
+                        routing=bool(leg and leg["task_id"] == task_id) or action.get("op") == "search"):
                     # Keep the job visible. Do not drop other jobs or interrupt the escape reflex.
                     reason="repeated_enemy_targeting"
                     self.tasks.defer_task(task_id,reason)

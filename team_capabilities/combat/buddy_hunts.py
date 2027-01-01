@@ -391,7 +391,7 @@ def guard_loot(row,restricted):
     for item in o.get("nearby") or ():
         p=item.get("product");g=item.get("guid")
         nest=p=="tallbirdegg" and item.get("kind")=="pick" and item.get("prefab")=="tallbirdnest"
-        if nest and ((o.get("world") or {}).get("phase")!="day"
+        if nest and (item.get("nest_lure") or (o.get("world") or {}).get("phase")!="day"
                      or any(e.get("prefab")=="tallbird" and e.get("health",1)>0 for e in o.get("enemies") or ())):
             continue
         if (p not in products or not (nest or item.get("prefab")==p and item.get("kind")=="pickup")

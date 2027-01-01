@@ -33,6 +33,31 @@ class NightReflectionTests(unittest.TestCase):
         self.config = self.run / "team_config.json"
         self.config.write_text(json.dumps(self.cfg))
 
+
+    def test_duo_independent_review_once_with_usage(self):
+        from team_capabilities.lab.duo import reflect_duo
+        from shutil import copytree
+        copytree(self.memory, self.run / "Fern-DST/data/agent_memory")
+        review=dict(day=9,world="abc",garden={},players={
+            k:dict(end={"inventory":{}, "health":100}) for k in self.ids})
+        def response(spec, sid, prompt, usage):
+            usage.update(input_tokens=120,output_tokens=20)
+            return dict.fromkeys(nr.FIELDS, "ok")
+        totals={s:dict(input_tokens=100,output_tokens=15) for s in self.ids.values()}
+        with patch.object(nr, "ask", side_effect=response) as ask:
+            with self.assertRaises(RuntimeError):
+                reflect_duo(self.run,review,totals,lambda: False)
+            ask.assert_not_called()
+            r=reflect_duo(self.run,review,totals,lambda: True)
+            self.assertEqual(r,reflect_duo(self.run,review,totals,lambda: True))
+            self.assertEqual(ask.call_count,2)
+            self.assertEqual({c.args[1] for c in ask.call_args_list},set(self.ids.values()))
+            self.assertEqual(r["usage"]["buddy1"],dict(input_tokens=20,output_tokens=5))
+            review["day"]=10
+            ask.side_effect=TimeoutError()
+            self.assertEqual(reflect_duo(self.run,review,totals,lambda: True)["reports"]["buddy2"],
+                             dict(unavailable="TimeoutError"))
+
     def collect(self):
         return nr.collect(self.run, self.server, self.client, "abc", 9, memory=self.memory)
 
@@ -47,6 +72,13 @@ class NightReflectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.collect()
         ask.assert_not_called()
+
+    def test_manual_repause_cannot_reuse_review_request(self):
+        self.client.write_bytes(self.client.read_bytes() + b"Server Paused\nServer Unpaused\nServer Paused\n")
+        self.server.write_bytes(self.server.read_bytes() + b"Server Unpaused\nServer Paused\n")
+        self.assertIsNone(nr.pause_key(self.server, self.client, "abc", 9))
+        self.client.write_bytes(self.client.read_bytes() + b"[FernDailyReview] pause_requested day=10\nServer Paused\n")
+        self.assertTrue(nr.pause_key(self.server, self.client, "abc", 10))
 
     @patch.object(nr, "ask")
     def test_same_pause_once_and_rollback_separate(self, ask):

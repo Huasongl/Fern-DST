@@ -361,12 +361,15 @@ class LabController:
         finally:
             self.event("stop")
 
+    def make_planner(self, client):
+        return _planner(self, client)
+
     async def _run_async(self):
         from mcp import Client
         from mcp_server.companion_server import create_server
 
         async with Client(create_server(self.bridge), read_timeout_seconds=10) as client:
-            planner = _planner(self, client)
+            planner = self.make_planner(client)
             failures = 0
             try:
                 while not self._stop.is_set():

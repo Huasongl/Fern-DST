@@ -1704,6 +1704,11 @@ class Forager:
         if keep_meat(r):
             o=r["observation"]
             r=dict(r,observation=dict(o,foods=[i for i in o.get("foods") or () if i.get("prefab") not in RATIONS]))
+        from team_capabilities.planning.food_handoff import spare_for_peer
+        reserve = spare_for_peer(self.slot, snapshot["members"])
+        if reserve:
+            o = r["observation"]
+            r = dict(r, observation=dict(o, foods=[f for f in o.get("foods") or () if f.get("prefab") != reserve]))
         urgent=getattr(client,"urgent_offers",{}).get(self.slot,{})
         r=dict(r,_urgent_offers=urgent)
         waiting = client.pending and self.slot in getattr(client, "versions", {self.slot})

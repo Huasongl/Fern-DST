@@ -179,6 +179,16 @@ class TallbirdDuelTests(unittest.TestCase):
     def lua(self, case):
         run_lua(FIXTURE + "\n" + case)
 
+    def test_guarded_nest(self):
+        run_lua(f'dofile([[{(HERE / "guarded_nest.lua").as_posix()}]])')
+        from executor.companion_tasks import _nearby_matches
+        item = dict(prefab="tallbirdnest", product="tallbirdegg", guid=23,
+                    kind="pick", can_take=True, nest_lure=dict(guard_guid=42))
+        target = dict(type="inventory", prefab="tallbirdegg", allow_search=False)
+        self.assertFalse(_nearby_matches(item, target))
+        self.assertFalse(_nearby_matches(item, dict(target, pickup_guid=24)))
+        self.assertTrue(_nearby_matches(item, dict(target, pickup_guid=23)))
+
     def test_hungry_hunter(self):
         run_lua(f'dofile([[{(HERE / "hungry_hunter.lua").as_posix()}]])')
 

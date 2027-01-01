@@ -741,8 +741,15 @@ function M.new(G,E,push)
                     if other and p.product==crop and E.distance(e,other)<=4 then family=family+1 end
                 end
                 local stress=e.components.farmplantstress
+                local px,pz=E.position(e)
+                local cx,_,cz=m:GetTileCenterPoint(px,0,pz)
+                local _,wet=soil_at(px,pz)
                 checks[#checks+1]={guid=e.GUID,crop=crop,family=family,plants=bucket(e).count,
-                    excluded=e.no_oversized==true,stress=stress and stress.stress_points,stage=e.components.growable and e.components.growable.stage}
+                    tile_x=cx,tile_z=cz,cell=Grid.cell(px-cx,pz-cz),
+                    dry=not wet,untended=e:HasTag("tendable_farmplant") or false,
+                    excluded=e.no_oversized==true,stress=stress and stress.stress_points,
+                    last_stage_stress=stress and stress.checkpoint_stress_points,
+                    stage=e.components.growable and e.components.growable.stage}
             end
         end
         if #checks>0 then report.giant_checks=checks end
@@ -765,14 +772,15 @@ function M.new(G,E,push)
         local chosen=nil
         for _,guid in ipairs(soil) do
             local e=G.Ents[guid]
-            if ready[guid] and e and (not chosen or bucket(e).count>bucket(chosen).count
-                or (bucket(e).count==bucket(chosen).count and ready[chosen.GUID]==5 and ready[guid]~=5)) then chosen=e end
+            -- Prefer a free perimeter over filling the reserved centre of a second crop.
+            if ready[guid] and e and (not chosen or (ready[chosen.GUID]==5 and ready[guid]~=5)
+                or ((ready[chosen.GUID]==5)==(ready[guid]==5) and bucket(e).count>bucket(chosen).count)) then chosen=e end
         end
         if chosen and best_score<1 then ref=chosen end
         if candidate and fields<2 then
             opts[#opts+1]=candidate
         end
-        if ref and G.TheWorld.components.farming_manager then
+        local function inspect_tile(ref)
             local x,z=E.position(ref)
             local tx,tz=m:GetTileCoordsAtPoint(x,0,z)
             local n,wet=soil_at(x,z)
@@ -796,7 +804,8 @@ function M.new(G,E,push)
                     end
                 end
             end
-            tile={weeds_or_rot=bucket(ref).dirty,nutrients=n,wet=wet or false,counts=counts,family=family,plants=total,giants=missed,demand=demand,water_ready=can(a)~=nil}
+            local cx,_,cz=m:GetTileCenterPoint(x,0,z)
+            local tile={x=cx,z=cz,weeds_or_rot=bucket(ref).dirty,nutrients=n,wet=wet or false,counts=counts,family=family,plants=total,giants=missed,demand=demand,water_ready=can(a)~=nil}
             if anchor then
                 local uid=anchor.GUID
                 if not wet and tile.water_ready then opts[#opts+1]={id="water_"..uid,action="farm_water",target_guid=uid} end
@@ -815,6 +824,25 @@ function M.new(G,E,push)
                 if best then opts[#opts+1]={id="feed_"..uid.."_"..best,action="farm_feed",target_guid=uid,material=best} end
                 if tending then opts[#opts+1]={id="tend_"..tending.GUID,action="farm_tend",target_guid=tending.GUID} end
             end
+            return tile
+        end
+        if ref and G.TheWorld.components.farming_manager then
+            tile=inspect_tile(ref)
+            local visited={[bucket(ref).id]=tile}
+            for _,plant in ipairs(plants) do
+                local id=bucket(plant).id
+                if not visited[id] then visited[id]=inspect_tile(plant) end
+            end
+            for _,plot in ipairs(report.grid or {}) do
+                local i,j=m:GetTileCoordsAtPoint(plot.x,0,plot.z)
+                local status=visited[i.."_"..j]
+                if status and plot.phase~="approach" then
+                    plot.wet=status.wet
+                    plot.nutrients,plot.demand=status.nutrients,status.demand
+                    plot.weeds_or_rot=status.weeds_or_rot
+                    plot.counts=status.counts
+                end
+            end
         end
         local choices={}
         for seed in pairs(seeds) do choices[#choices+1]=seed end
@@ -826,8 +854,21 @@ function M.new(G,E,push)
         report.seed_types=choices
         report.empty_mounds=#soil
         if chosen and bucket(chosen)==bucket(ref) then
-            for _,seed in ipairs(choices) do
-                opts[#opts+1]={id="sow_"..chosen.GUID.."_"..seed,action="farm_sow",seed=seed,target_guid=chosen.GUID}
+            -- Each named seed can target a specific, presently free grid cell.
+            -- Retain the preferred first mound for older callers and random seed runs.
+            local function offer_soil(guid)
+                for _,seed in ipairs(choices) do
+                    if guid==chosen.GUID or seed~="seeds" then
+                        opts[#opts+1]={id="sow_"..guid.."_"..seed,action="farm_sow",
+                            seed=seed,target_guid=guid,cell=ready[guid]}
+                    end
+                end
+            end
+            offer_soil(chosen.GUID)
+            for _,guid in ipairs(soil) do
+                if guid~=chosen.GUID and ready[guid] and G.Ents[guid] and bucket(G.Ents[guid])==bucket(ref) then
+                    offer_soil(guid)
+                end
             end
         end
         report.verified=record(a)
@@ -867,10 +908,16 @@ function M.new(G,E,push)
                     local name=e.prefab
                     if e:HasTag("farm_plant") then
                         local ripe=mature(e)
-                        local crop=ripe or (e.plant_def and e.plant_def.product)
+                        local crop=e.plant_def and e.plant_def.product
                         if crop and crops[crop] and not e:HasTag("farm_plant_killjoy") then
                             counts[crop]=(counts[crop] or 0)+1
-                            name=crop..(ripe and ":ripe" or (e.is_oversized and ":giant" or ":growing"))
+                            local giant=ripe and e.is_oversized and ripe==crop.."_oversized"
+                            name=crop..(giant and ":giant" or (ripe and ":ripe" or ":growing"))
+                            if giant and number(cycles) and G.print and not e._jev_giant_reported then
+                                G.print("[FernFarm] mature_giant day="..(cycles+1).." product="..ripe
+                                    .." tile="..cx..","..cz.." cell="..idx.." guid="..e.GUID)
+                                e._jev_giant_reported=true
+                            end
                         end
                     end
                     if e.prefab=="farm_soil_debris" or e:HasTag("weed") or e:HasTag("farm_plant_killjoy") then
@@ -908,6 +955,26 @@ function M.new(G,E,push)
                     if tile.nutrients[i]<tile.demand[i] then enough=false end
                 end
                 if enough then r.care_day=cycles+1 end
+            end
+        end
+        -- Bind each advertised stroke to its actual tile, not the nearest
+        -- plot or the one currently selected for the nutrient display.
+        for _,opt in ipairs(opts) do
+            if opt.action=="farm_till" or opt.action=="farm_sow" or opt.action=="farm_level"
+                or opt.action=="farm_weed" or opt.action=="farm_tend"
+                or opt.action=="farm_water" or opt.action=="farm_feed" then
+                local x,z=opt.x,opt.z
+                local e=opt.target_guid and G.Ents[opt.target_guid]
+                if e and e:IsValid() then x,z=E.position(e) end
+                if x and z then
+                    local cx,_,cz=G.TheWorld.Map:GetTileCenterPoint(x,0,z)
+                    for _,plot in ipairs(report.grid or {}) do
+                        if plot.x==cx and plot.z==cz and plot.phase~="approach" then
+                            opt.tile_x,opt.tile_z=cx,cz
+                            break
+                        end
+                    end
+                end
             end
         end
         Breed.scan(G,E,a,home,report,safe)

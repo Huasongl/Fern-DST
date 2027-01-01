@@ -33,11 +33,11 @@ local function armed(G,a)
         and hand.prefab~="torch" and hand.prefab~="lantern"
 end
 
-local function clear_area(G,E,a,target)
+local function clear_area(G,E,a,target,except)
     local x,z=E.position(target)
     for _,e in ipairs(G.TheSim:FindEntities(x,0,z,18,{"_combat"},{"INLIMBO","player","playerghost"})) do
         local c=e.components
-        if e~=target and not (c.health and c.health:IsDead()) and not (E.passive_shadow and E.passive_shadow(a,e))
+        if e~=target and e~=except and not (c.health and c.health:IsDead()) and not (E.passive_shadow and E.passive_shadow(a,e))
             and (e.prefab=="tallbird"
             or e:HasTag("hostile") or e:HasTag("monster") or c.combat and c.combat.target==a) then
             return false
@@ -49,7 +49,7 @@ end
 -- An absent parent can still be alive offscreen. Check nest ownership and
 -- the surrounding area both at observation time and before queuing PICK.
 function Duel.clear_nest(G,E,a,nest)
-    if (a.prefab~="wathgrithr" and a.prefab~="wendy") or not a._jev_companion_owner or not G.TheWorld.state.isday
+    if not a._jev_companion_owner or not G.TheWorld.state.isday
         or E.health_ratio(a)<.4 or nest.prefab~="tallbirdnest" then return false end
     local spawner=nest.components.childspawner
     if not spawner or spawner.childreninside~=0 or not spawner.childrenoutside
@@ -72,6 +72,39 @@ local function usable_weapon(item)
     local c=item.components
     return c and c.weapon and (not c.finiteuses or c.finiteuses.GetUses and c.finiteuses:GetUses()>0)
         and armor_intact(c)
+end
+
+-- An occupied nest is never a safe landmark or incidental food. Offer only
+-- a deliberate daylight pick with one observed parent and a clear way back.
+function Duel.nest_lure(G,E,a,nest)
+    if not a._jev_companion_owner or nest.prefab~="tallbirdnest" or not G.TheWorld.state.isday
+        or E.health_ratio(a)<.6 or not armed(G,a) then return end
+    local spawner=nest.components.childspawner
+    if not spawner or spawner.childreninside~=0 or not spawner.childrenoutside then return end
+    local key,bird=next(spawner.childrenoutside)
+    if not bird or next(spawner.childrenoutside,key) or bird.prefab~="tallbird"
+        or not bird:IsValid() or not bird.components.health or bird.components.health:IsDead()
+        or not bird.components.combat or bird.components.combat.target
+        or E.distance(a,bird)>18 or E.distance(nest,bird)>18 then return end
+    local inv=a.components.inventory
+    local hunger=a.components.hunger
+    if not hunger or hunger:IsStarving() or inv:IsFull() then return end
+    local weapon=inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)
+    if not usable_weapon(weapon) or weapon.components.tool then return end
+    local function protected(slot)
+        local item=slot and inv:GetEquippedItem(slot)
+        return item and item.components.armor and armor_intact(item.components)
+    end
+    if not (protected(G.EQUIPSLOTS.HEAD) or protected(G.EQUIPSLOTS.BODY)) then return end
+    local x,z=E.position(nest)
+    local ax,az=E.position(a)
+    local bx,bz=E.position(bird)
+    local d=E.distance(a,nest)
+    if d<4 or d>12 or (ax-x)*(bx-x)+(az-z)*(bz-z)>0
+        or not E.valid_point(a,ax,az,12) or not E.valid_point(a,x,z,12)
+        or not E.clear_collect_path(a,{x=x,z=z}) or not clear_area(G,E,a,bird)
+        or not clear_area(G,E,a,nest,bird) or not clear_area(G,E,a,a,bird) then return end
+    return {guard_guid=bird.GUID,return_x=ax,return_z=az}
 end
 
 local function hunt_kit(G,inv,daylight)

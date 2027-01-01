@@ -321,6 +321,11 @@ function M.new(env)
                 if not valid_guid(a_args.target_guid) then return false,"invalid_target" end
                 local target=env.collect_target(rec.buddy,a_args.target_guid)
                 if not target then return false,"target_unavailable" end
+                if target.nest_lure then
+                    if target.nest_lure.guard_guid~=a_args.guard_guid or a_args.follow_guids then
+                        return false,"guarded_nest_requires_explicit_pick"
+                    end
+                elseif a_args.guard_guid then return false,"nest_guard_changed" end
                 req.product=target.product;req.before=env.count(rec.buddy,target.product)
                 if a_args.follow_guids and a_args.main_product~=target.product then return false,"invalid_collect_batch" end
                 req.origin_x,req.origin_z=target.x,target.z

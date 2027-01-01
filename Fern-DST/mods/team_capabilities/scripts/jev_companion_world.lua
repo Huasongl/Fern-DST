@@ -624,21 +624,25 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         if e==a or not e:IsValid() or e:HasTag("INLIMBO") or e:HasTag("heavy") or e:HasTag("fire") or E.distance(a,e)>max_r then return end
         local c=e.components or {}
         if c.burnable and c.burnable:IsBurning() then return end
-        local kind,product
+        local kind,product,lure
+        if e.prefab=="tallbirdnest" and c.pickable and c.pickable.product=="tallbirdegg"
+            and c.pickable:CanBePicked() and not E.clear_bird_nest(a,e) then
+            lure=Duel.nest_lure(G,E,a,e)
+        end
         -- A set trap is working, not loose loot to sweep up on the way out.
         if (e.prefab=="trap" or e.prefab=="birdtrap") and c.trap and (c.trap.isset or c.trap:IsSprung()) then return end
         if c.inventoryitem and c.inventoryitem.canbepickedup and not c.inventoryitem:IsHeld() then kind,product="pickup",e.prefab
         elseif (SAFE_PICK[e.prefab] or (e.prefab=="statueglommer" and G.TheWorld.state.isfullmoon
                 and c.pickable and c.pickable.product=="glommerflower")
                 or (e.prefab=="tallbirdnest" and c.pickable
-                and c.pickable.product=="tallbirdegg" and E.clear_bird_nest(a,e))
+                and c.pickable.product=="tallbirdegg" and (lure or E.clear_bird_nest(a,e)))
                 or (e.prefab=="flower" and e.animname and e.animname~="rose"
                 and c.pickable and c.pickable.product=="petals"))
             and c.pickable and c.pickable:CanBePicked() and c.pickable.caninteractwith
             and not c.pickable:IsStuck() then kind,product="pick",c.pickable.product end
         if not kind or type(product)~="string" then return end
         local x,z=E.position(e)
-        return {guid=e.GUID,prefab=e.prefab,product=product,kind=kind,
+        return {guid=e.GUID,prefab=e.prefab,product=product,kind=kind,nest_lure=lure,
             set_aside=kind=="pickup" and CampMemory.resting(a,e,E.now()) or nil,
             can_take=kind~="pickup" or a.components.inventory:CanAcceptCount(e,1)>0,distance=round(E.distance(a,e)),x=round(x),z=round(z)}
     end

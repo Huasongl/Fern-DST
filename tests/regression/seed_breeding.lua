@@ -266,12 +266,21 @@ do
     end
     assert(spent==2 and farm.scan(a).need_hoe)
     hand=bag.farm_hoe
+    local passer=entity(1400,"wendy")
+    function passer:HasTag(tag) return tag=="player" end
+    passer.x,passer.z=-1.3,-1.3
+    table.insert(objects,passer)
+    local moving=farm.scan(a)
+    local free=opt(moving,"farm_till")
+    assert(moving.grid[1].occupied_now and free and (free.x~=passer.x or free.z~=passer.z))
+    table.remove(objects)
     local seen={}
     for i=1,9 do
         r=farm.scan(a)
         local t=opt(r,"farm_till")
         assert(t and not opt(r,"farm_sow") and not opt(r,"farm_level"))
         assert(r.grid[1].aligned==i-1 and not seen[t.id])
+        assert(t.tile_x==r.grid[1].x and t.tile_z==r.grid[1].z)
         seen[t.id]=true
         local q={args={plot_id=t.id}}
         assert(farm.run(a,q))
@@ -288,7 +297,27 @@ do
     r=farm.scan(a)
     local sow=opt(r,"farm_sow")
     assert(sow and r.grid[1].aligned==9 and not opt(r,"farm_till"))
+    assert(sow.tile_x==r.grid[1].x and sow.tile_z==r.grid[1].z)
+    own("tomato_seeds",4,{farmplantable={}})
+    own("potato_seeds",4,{farmplantable={}})
+    local explicit={}
+    for _,row in ipairs(farm.scan(a).options) do
+        if row.action=="farm_sow" and row.seed=="tomato_seeds" then
+            assert(not explicit[row.cell] and row.tile_x==0 and row.tile_z==0)
+            explicit[row.cell]=row.id
+        end
+    end
+    for i=1,9 do assert(explicit[i]) end
+    assert(farm.run(a,{args={plot_id=explicit[9]}}))
     local crop=G.Ents[sow.target_guid]
+    passer.x,passer.z=crop.x,crop.z
+    table.insert(objects,passer)
+    moving=farm.scan(a)
+    assert(moving.grid[1].occupied_now and opt(moving,"farm_sow").target_guid~=sow.target_guid)
+    assert(not farm.run(a,{args={plot_id=explicit[sow.cell]}}))
+    bag.tomato_seeds,bag.potato_seeds=nil,nil
+    table.remove(objects)
+    assert(opt(farm.scan(a),"farm_sow").target_guid==sow.target_guid)
     crop.prefab="farm_plant_randomseed"
     crop.plant_def={is_randomseed=true}
     function crop:HasTag(tag) return tag=="farm_plant" end
@@ -322,6 +351,63 @@ nutrients={0,20,20}
 assert(feed()=="spoiled_fish_small")
 nutrients={0,0,0}
 assert(feed()=="glommerfuel")
+do
+    local map=G.TheWorld.Map
+    local old=G.TheWorld.components.farming_manager
+    G.TheWorld.Map={
+        GetTileCenterPoint=function(_,x) return (x>2 and 4 or 0),0,0 end,
+        GetTileAtPoint=function(_,x,_,z) return (x==0 or x==4) and z==0 and 5 or 0 end,
+        GetTileCoordsAtPoint=function(_,x) return (x>2 and 2 or 1),1 end}
+    G.TheWorld.components.farming_manager={GetTileNutrients=function() return 0,0,0 end,IsSoilMoistAtPoint=no}
+    local can=own("wateringcan",1,{wateryprotection={},finiteuses={GetUses=function() return 4 end}})
+    function can:HasTag(k) return k=="wateringcan" end
+    plants[2].x=4
+    plants[1].components.growable={stage=2,GetCurrentStageData=noop}
+    plants[1].components.farmplantstress={stress_points=1}
+    local r=farm.scan(a)
+    local waters,feeds={},{}
+    for _,row in ipairs(r.options) do
+        if row.action=="farm_water" then waters[row.tile_x]=true end
+        if row.action=="farm_feed" then feeds[row.tile_x]=true end
+    end
+    assert(waters[0] and waters[4] and feeds[0] and feeds[4])
+    assert(r.giant_checks[1].stage==2 and r.giant_checks[1].cell==5 and r.giant_checks[1].dry)
+    assert(r.giant_checks[2].tile_x==4 and r.grid[2].demand[1]==2)
+    plants[1].components.growable.stage=3
+    assert(farm.scan(a).giant_checks[1].stage==3)
+    plants[1].components.growable,plants[1].components.farmplantstress=nil,nil
+    do
+        local e=plants[1]
+        local oldname,days,output=e.prefab,G.TheWorld.state.cycles,G.print
+        local logs={}
+        G.print=function(line) logs[#logs+1]=line end
+        e.prefab="farm_plant_potato"
+        e.plant_def.product_oversized="potato_oversized"
+        G.TheWorld.state.cycles=8
+        e.components.pickable={CanBePicked=yes,IsStuck=no}
+        local stage={name="growing"}
+        e.components.growable={GetCurrentStageData=function()return stage end}
+        e.is_oversized=true
+        farm.scan(a)
+        assert(#logs==0)
+        e.is_oversized=false
+        stage.name="full"
+        farm.scan(a)
+        assert(#logs==0)
+        e.is_oversized=true
+        local verified=farm.scan(a).verified
+        farm.scan(a)
+        assert(#logs==1 and logs[1]:find("mature_giant day=9 product=potato_oversized",1,true))
+        assert(verified.last_plots[1].cells[1]=="5:potato:giant")
+        e.components.growable,e.components.pickable,e.is_oversized=nil,nil,nil
+        e.plant_def.product_oversized=nil
+        e.prefab,G.TheWorld.state.cycles,G.print=oldname,days,output
+    end
+    bag.wateringcan=nil
+    plants[2].x=0
+    G.TheWorld.Map=map
+    G.TheWorld.components.farming_manager=old
+end
 
 local picked={native_succeeded=true,op="farm_pick",product="tomato",before=0}
 assert(farm.progress(a,picked)=="failed")

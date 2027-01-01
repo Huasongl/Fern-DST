@@ -51,9 +51,9 @@ def autumn_night_mobile(o, *, min_hunger=.4):
     return False
 
 
-def public_node(row):
+def public_node(row, *, products=STAPLES):
     return (row.get("kind") in ("pick","pickup") and row.get("can_take") is True
-            and row.get("product") in STAPLES and type(row.get("guid")) is int and row["guid"]>0
+            and row.get("product") in products and type(row.get("guid")) is int and row["guid"]>0
             and not any(row.get(k) for k in ("container_guid","private","owner","owner_guid","reserved"))
             and all(number(row.get(k)) for k in ("x","z")))
 

@@ -109,13 +109,18 @@ def seed_snack_limit(state):
 
 
 def pending_food(state, tasks):
-    """Reserve only unfilled pot slots. Never reserve a meal twice after starting."""
+    """Reserve unfilled pot slots and the remaining seeds of a live sowing order."""
     need = Counter()
     credited = set()
     for task in tasks:
         if task.get("status") in ("done", "failed", "expired", "cancelled", "canceled") or task.get("meal_started"):
             continue
         target = task.get("target") or {}
+        if target.get("type") == "farm_plot" and task.get("status") in ("ready", "in_progress"):
+            key = target.get("plot_id") or ""
+            if key.startswith("sow_") and key.count("_") >= 2:
+                used = (task.get("progress") or {}).get("current", 0)
+                need[key.split("_", 2)[2]] += max(0, target.get("count", 1) - used)
         if target.get("type") == "cook_load" and target.get("prefab"):
             need[target["prefab"]] += 1
         if target.get("type") != "cook_meal":
