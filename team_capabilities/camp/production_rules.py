@@ -394,13 +394,18 @@ def evaluate_watering(manager_obs: dict[str, Any], farm_plan: dict[str, Any] | N
     frozen_season = world.get("season") == "winter"
 
     if water_opt:
+        from executor.farm_queue import care_tiles
+        water_action = {"type":"farm_plot", "plot_id":water_opt["id"]}
+        plots = care_tiles(water_opt, obs)
+        if len(plots) > 1:
+            water_action["count"] = min(9, len(plots))
         return {
             "status": "ready",
             "has_can": True,
             "owned_cans": owned_cans,
             "need_craft": False,
             "dry_plants": dry_count,
-            "action": {"type": "farm_plot", "plot_id": water_opt["id"]},
+            "action": water_action,
             "block_reason": None,
             "resume_condition": None,
             "alternatives": (),

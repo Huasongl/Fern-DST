@@ -232,6 +232,55 @@ function M.new(G,E)
             if finite(t) and t>=0 then row.regen_seconds=math.ceil(t) end
         end
     end
+    -- Safe routing starts before aggro. Keep separate from hostile entities:
+    -- a stationary bank must never trigger combat or block the only way out.
+    local function pond_risks(entities)
+        local ponds,frogs,risks={},{},{}
+        local winter=G.TheWorld.state and G.TheWorld.state.iswinter
+        for _,e in ipairs(entities) do
+            if (e.prefab=="pond" or e.prefab=="frog") and e:IsValid() then
+                local x,z=E.position(e)
+                local h=e.components and e.components.health
+                if e.prefab=="pond" and not winter then
+                    ponds[#ponds+1]={x=x,z=z,r=14}
+                elseif e.prefab=="frog" and not (h and h:IsDead()) then
+                    frogs[#frogs+1]={x=x,z=z,r=7}
+                end
+            end
+        end
+        local function mark(group,span)
+            for _,p in ipairs(group) do
+                local n=0
+                for _,q in ipairs(group) do
+                    if (p.x-q.x)^2+(p.z-q.z)^2<=span^2 then n=n+1 end
+                end
+                if n>=3 then
+                    for _,q in ipairs(group) do
+                        if not q.mark and (p.x-q.x)^2+(p.z-q.z)^2<=span^2 then
+                            q.mark=true
+                            risks[#risks+1]=q
+                        end
+                    end
+                end
+            end
+        end
+        mark(ponds,16)
+        mark(frogs,10)
+        return risks
+    end
+    local function pond_exit(ax,az,x,z,risks)
+        local dx,dz=x-ax,z-az
+        local len=dx*dx+dz*dz
+        local initial,closest,finish=math.huge,math.huge,math.huge
+        for _,p in ipairs(risks) do
+            local rx,rz=ax-p.x,az-p.z
+            local t=len>0 and math.max(0,math.min(1,-(rx*dx+rz*dz)/len)) or 0
+            initial=math.min(initial,math.sqrt(rx^2+rz^2)-p.r)
+            closest=math.min(closest,math.sqrt((rx+t*dx)^2+(rz+t*dz)^2)-p.r)
+            finish=math.min(finish,math.sqrt((x-p.x)^2+(z-p.z)^2)-p.r)
+        end
+        return closest>=math.min(0,initial)-.0001 and (initial>=0 or finish>initial)
+    end
     function P.observe(a,entities,player)
         if not supported() then return end
         local px,pz=E.position(a);local gx,gz=grid(px),grid(pz);local now=E.now()
@@ -271,12 +320,20 @@ function M.new(G,E)
             end end
             a._jev_companion_terrain=cache
         end
+        local risks=pond_risks(entities)
         local dangers,frogs=hazards(a,entities);local points={};local walkable=0
         for _,p in ipairs(cache.points) do
             local distance_sq=(p.x-px)^2+(p.z-pz)^2
             if distance_sq>=MIN_LEG_SQ and distance_sq<=MAX_LEG_SQ then
                 walkable=walkable+1
-                if clear_hazards(px,pz,p.x,p.z,dangers) then points[#points+1]=p end
+                if clear_hazards(px,pz,p.x,p.z,dangers) then
+                    -- Do not mutate the cached geometry, or turn a risk into a wall.
+                    if pond_exit(px,pz,p.x,p.z,risks) then
+                        points[#points+1]=p
+                    else
+                        points[#points+1]={x=p.x,z=p.z,id=p.id,pond_risk=true}
+                    end
+                end
             end
         end
         local pois,seen_poi={},{}
@@ -322,32 +379,32 @@ function M.new(G,E)
         local growth,complete_radius=plants(entities,px,pz)
         return {cell_size=CELL,tile_ids=tile_ids,radius=20,resource_radius=resource_radius,observed_at=now,cells=cache.cells,points=points,
             growth=growth,growth_radius=complete_radius,map_edge=cache.map_edge,
-            hazards=dangers,nearby_frogs=frogs,walkable_points=walkable,pois=pois}
+            hazards=dangers,nearby_frogs=frogs,pond_risk=#risks>0 or nil,walkable_points=walkable,pois=pois}
     end
     -- A swarm can close every strictly outward heading. Only relax the
-    -- exclusion circles of bees already surrounding us. Keep all other
+    -- exclusion circles of the swarm already surrounding us. Keep all other
     -- segment checks, including new bees, nests, fire, land and pathfinding.
-    local function bee_gap(a,x,z,dangers,escape)
-        local bees,hard={},{}
+    local function swarm_gap(a,x,z,dangers,escape,kind,risks)
+        local swarm,hard={},{}
         for _,h in ipairs(dangers) do
-            if h.prefab=="killerbee" and h.kind~="fire" and (x-h.x)^2+(z-h.z)^2<h.radius^2 then
-                bees[#bees+1]=h
+            if h.prefab==kind and h.kind~="fire" and (x-h.x)^2+(z-h.z)^2<h.radius^2 then
+                swarm[#swarm+1]=h
             else
                 hard[#hard+1]=h
             end
         end
-        if #bees==0 then return end
+        if #swarm==0 then return end
         local best,score
         for i=0,15 do
             local dx,dz=math.cos(i*math.pi/8),math.sin(i*math.pi/8)
             for _,length in ipairs({16,8,4}) do
                 local px,pz=x+dx*length,z+dz*length
                 local gap,exit,near=math.huge,math.huge,0
-                for _,h in ipairs(bees) do
+                for _,h in ipairs(swarm) do
                     local rx,rz=h.x-x,h.z-z
                     local t=math.min(length,math.max(0,rx*dx+rz*dz))
                     local d=math.sqrt((rx-t*dx)^2+(rz-t*dz)^2)
-                    -- Never steer straight through a bee. When already in
+                    -- Never steer straight through a pursuer. When already in
                     -- contact require a tangent or an outward step.
                     if t>1e-6 and d<1.5 then gap=-1;break end
                     gap=math.min(gap,d)
@@ -356,10 +413,12 @@ function M.new(G,E)
                 end
                 if gap>=0 and exit>1.5 and segment(a,px,pz,hard,true) then
                     local rank=4*gap-near+math.min(exit,14)+length*.1
+                    if not pond_exit(x,z,px,pz,risks) then rank=rank-50 end
                     if escape and escape.gap_heading==i then rank=rank+.75 end
                     if not score or rank>score then
                         score=rank
-                        best={x=px,z=pz,id="bee_gap:"..i..":"..length,heading=i}
+                        local prefix=kind=="frog" and "frog_gap:" or "bee_gap:"
+                        best={x=px,z=pz,id=prefix..i..":"..length,heading=i}
                     end
                 end
             end
@@ -465,6 +524,8 @@ function M.new(G,E)
             return false
         end
         local start=clearance(x,z)
+        local risks=pond_risks(entities)
+        local fallback,fallback_score=nil,start
         local best,score=nil,start
         local goal=escape and escape.goal
         local clearance_goal=12
@@ -492,8 +553,10 @@ function M.new(G,E)
         for _,point in ipairs(a._jev_companion_terrain.points) do
             local distance=clearance(point.x,point.z)
             if distance>start and not jammed(point.x,point.z) and segment(a,point.x,point.z,data.hazards,true) then
-                if distance>score then best,score=point,distance end
-                if goal and length>ARRIVAL_RADIUS and distance>=clearance_goal^2 then
+                local clear=pond_exit(x,z,point.x,point.z,risks)
+                if distance>fallback_score then fallback,fallback_score=point,distance end
+                if clear and distance>score then best,score=point,distance end
+                if clear and goal and length>ARRIVAL_RADIUS and distance>=clearance_goal^2 then
                     local px,pz=point.x-x,point.z-z
                     local cross=dx*pz-dz*px
                     local turn=cross>0 and 1 or (cross<0 and -1 or 0)
@@ -511,7 +574,7 @@ function M.new(G,E)
             end
         end
         if detour and side~=0 then escape.side=side end
-        if detour or best then return detour or best end
+        if detour or best or fallback then return detour or best or fallback end
         -- A stationary tentacle has a smaller strike radius than the ordinary
         -- eight-unit planning buffer. Only after all standard exits fail, try
         -- gaps between the outer buffers. Keep a full unit beyond attack range,
@@ -582,7 +645,10 @@ function M.new(G,E)
             end
         end
         for _,h in ipairs(threats) do
-            if h.prefab=="killerbee" then return bee_gap(a,x,z,data.hazards,escape) end
+            if h.prefab=="killerbee" or h.prefab=="frog" then
+                local gap=swarm_gap(a,x,z,data.hazards,escape,h.prefab,risks)
+                if gap then return gap end
+            end
         end
     end
     function P.arrived(a,x,z)

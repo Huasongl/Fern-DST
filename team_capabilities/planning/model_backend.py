@@ -567,6 +567,13 @@ def backend_class(api):
                 row = context["members"].get(slot) or {}
                 obs = row.get("observation") or {}
                 world = obs.get("world") or {}
+                lures = [dict(巢=r["guid"], **r["nest_lure"]) for r in obs.get("nearby") or ()
+                         if r.get("prefab") == "tallbirdnest" and r.get("can_take") is True
+                         and r.get("guid") and isinstance(r.get("nest_lure"), dict)]
+                if lures:
+                    data.setdefault("引鸟取蛋", {})[slot] = {
+                        "候选": lures, "提示": "有守卫。仅有意引鸟时选 inventory 的 tallbirdegg，"
+                        "pickup_guid 绑定巢，allow_search=false。取到后看追击与退路，别引回家。"}
                 if obs.get("sister_commands"):
                     data.setdefault("姐姐指挥", {})[slot] = dict(obs["sister_commands"],
                         用法="abigail_command 的 sister_action 选 escape 脱战或 dash 冲击，仅 dash 需当前 dash_targets 内的 target_guid。缺花先找花。")
@@ -596,17 +603,18 @@ def backend_class(api):
                         剩余天数=m.get("frog_recheck_days")) for m in marks
                         if m.get("kind") in ("pond","frog") and "x" in m and "z" in m][:12]
                 frogs = nearby_frogs(obs)
-                if frogs or frog_rain(obs):
-                    avoid = frog_rain(obs) or frogs >= FROG_SWARM_THRESHOLD
+                district = (obs.get("perception") or {}).get("pond_risk")
+                if frogs or frog_rain(obs) or district:
+                    avoid = district or frog_rain(obs) or frogs >= FROG_SWARM_THRESHOLD
                     data.setdefault("池塘通行", {})[slot] = dict(
                         附近青蛙=frogs, 青蛙雨=frog_rain(obs),
-                        建议="局部绕开，安全后继续原任务。" if avoid else
-                        "少于十只，正常赶路，不单为看见青蛙安排撤退或播报。被围、残血遇袭及时脱险。")
+                        建议="密塘或蛙群优先绕行，有退路可沿外围行动。只在被追、退路将被堵时撤向干地，勿为拾物折返。" if avoid else
+                        "先确认沿途与退路没有密塘或蛙群。零散未追击的青蛙不用专门播报，受袭先脱离。")
                 if world.get("season") == "autumn" and world.get("phase") in ("dusk", "night"):
                     if world["phase"] == "dusk":
                         hint = "先续做现有任务，提前备光，不因天黑自动回营或预排整夜驻守。"
                     elif autumn_night_mobile(obs):
-                        hint = "照明充足，沿已知安全路线继续赶路或就近徒手拾取、采草枝，不要默认驻守等天亮。"
+                        hint = "已持灯且余量充足，清晨任务不妨碍现在做短活。沿已知安全路线赶路，顺捡种子、采果或草枝，每步复查光照与危险；不默认守到天亮。"
                     else:
                         hint = "先排险补光，安全后重新判断。只在确认火光范围内做营务，无安全工作才短暂停留。"
                     data.setdefault("秋夜", {})[slot] = hint + "不探新图，不换下唯一光源，玩家指令优先。"

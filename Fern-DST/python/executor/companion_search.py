@@ -17,6 +17,7 @@ KNOWN_ROUTE_LIMIT = 320
 CLOCKWORKS = frozenset(("knight","rook","bishop"))
 CLOCKWORK_BUFFER = 12
 CLOCKWORK_MEMORY = 45
+POND_BUFFER = 14
 BISHOPS = frozenset(("bishop", "bishop_nightmare"))
 BISHOP_BUFFER = 22
 BISHOP_MEMORY = 90
@@ -52,6 +53,41 @@ SURVEY_TITLES = {r: f"沿岸远探·{r}" for r in (100, 160, 220)}
 # and blocked terrain are not shoreline observations.
 COAST_TILES = frozenset((201, 202))
 SHORE_SCAN = tuple((i,j) for i in range(-2,3) for j in range(-2,3) if 0<i*i+j*j<=5)
+
+
+def pond_clusters(pois):
+    """Observed ordinary ponds only. The same site keeps its identity after a reload."""
+    sites = {(p["x"], p["z"]): p for p in pois if p.get("prefab") == "pond"
+             and number(p.get("x")) and number(p.get("z"))}
+    clusters = set()
+    for center, p in sites.items():
+        if str(p.get("node_id")).rsplit(":", 1)[-1] == "Pondopolis":
+            clusters.add(center)
+        group = [xy for xy in sites if math.dist(center, xy) <= 16]
+        if len(group) >= 3:
+            clusters.update(group)
+    return tuple(clusters)
+
+
+def crosses_ponds(start, end, ponds):
+    # Outside: reject even a long stride with two clear endpoints. Inside:
+    # increase nearest-bank clearance without cutting closer to any nearer bank.
+    if not ponds:
+        return False
+    ax, az = start
+    dx, dz = end[0]-ax, end[1]-az
+    length_sq = dx*dx + dz*dz
+    if not length_sq:
+        return False
+    initial = min((x-ax)**2 + (z-az)**2 for x,z in ponds)
+    limit = min(initial, POND_BUFFER**2)
+    for x,z in ponds:
+        t = max(0., min(1., ((x-ax)*dx + (z-az)*dz)/length_sq))
+        if (ax-x+t*dx)**2 + (az-z+t*dz)**2 < limit - 1e-6:
+            return True
+        if initial < POND_BUFFER**2 and (end[0]-x)**2 + (end[1]-z)**2 <= initial:
+            return True
+    return False
 
 
 def _fresh_source(source, now):
@@ -189,6 +225,8 @@ class ResourceSearch:
         self.paused = {}
         self.detours = deque(maxlen=8)
         self.detour_cells = set()
+        self.ponds = ()
+        self.pond_cells = set()
         # Separate per-actor history from the shared map. A failed approach
         # for one buddy does not invalidate another buddy's sighting.
         self.stalls = {}
@@ -235,6 +273,8 @@ class ResourceSearch:
             self.last_version = self.position = self.inflight = None
             self.paused.clear()
             self.detours.clear()
+            self.ponds = ()
+            self.pond_cells.clear()
             self.detour_cells.clear()
             self.stalls.clear()
             self._dry_route = self._dry_pause = None
@@ -325,6 +365,15 @@ class ResourceSearch:
         self.position = position
         now = self.clock()
         self._observe_clockworks(observed, now)
+        # Separate from the eight transient combat detours: a lake district
+        # may have more than eight sites and both players can discover it.
+        self.ponds = () if state.get("season") == "winter" else pond_clusters(self.graph.pois.values())
+        self.pond_cells.clear()
+        for x,z in self.ponds:
+            gx,gz = cell_at(x,z)
+            for i,j in VISION:
+                if (CELL*(gx+i)-x)**2 + (CELL*(gz+j)-z)**2 < POND_BUFFER**2:
+                    self.pond_cells.add((gx+i,gz+j))
         # A receipt may precede its updated inventory. Use the next observed
         # gain too, including gains from a teammate or a loose pickup.
         def expired(dry):
@@ -496,6 +545,13 @@ class ResourceSearch:
         # Dijkstra only retains one first leg per cell. On equally short
         # paths, break ties before a repeated leg can hide the alternative.
         seeds = [(d, costs.get(first, 0.), length, first, cell) for d,length,first,cell in queue]
+        heapq.heapify(seeds)
+        return seeds
+
+    def _search_seeds(self, queue, landing_costs, first_legs):
+        # Keep real distance for search limits even when ranking a risky route.
+        seeds = [(d+self._pond_cost(first_legs[first]), d, penalty, neg, first, cell)
+                 for d,penalty,neg,first,cell in self._rank_seeds(queue, landing_costs)]
         heapq.heapify(seeds)
         return seeds
 
@@ -696,8 +752,16 @@ class ResourceSearch:
                 if (CELL*(gx+i)-x)**2+(CELL*(gz+j)-z)**2 < radius**2:
                     self.detour_cells.add((gx+i,gz+j))
 
+    def _pond_cost(self, point):
+        # A risk premium, never an impassable tile. Outbound legs stay cheap.
+        if point.get("pond_risk") or (self.position and crosses_ponds(
+                self.position, (point["x"], point["z"]), self.ponds)):
+            return 40
+        return 0
+
     def _crosses_detour(self, point):
-        if not self.detours or not self.position:return False
+        if not self.position:return False
+        if not self.detours:return False
         ax,az=self.position
         dx,dz=point["x"]-ax,point["z"]-az
         for _,(x,z),radius in self.detours:
@@ -748,7 +812,22 @@ class ResourceSearch:
             return 0.
         return 1.0 if info.get("road_kind") == "cobblestone" else .6
 
-    def _step_toward_point(self, points, target_x, target_z, max_distance, *, exact=False):
+    def _first_leg_credit(self, origin, cell):
+        # A straight offer crosses the same road tiles as several grid hops.
+        # Keep endpoint-only scoring for turns, uncertain terrain and detours.
+        dx, dz = cell[0] - origin[0], cell[1] - origin[1]
+        steps = abs(dx) + abs(dz)
+        credit = self._road_credit(cell)
+        if (dx and dz) or steps < 2:
+            return credit
+        for i in range(1, steps):
+            via = (origin[0] + i * (dx // steps), origin[1] + i * (dz // steps))
+            if via in self.detour_cells or not self.cells.get(via, {}).get("land"):
+                return self._road_credit(cell)
+            credit += self._road_credit(via)
+        return credit
+
+    def _step_toward_point(self, points, target_x, target_z, max_distance, *, exact=False, straight_roads=False):
         """Route along observed grid (<=320u) toward (target_x, target_z), else pick closest safe offered leg."""
         target_cell = cell_at(target_x, target_z)
         origin, first_legs, queue = self._offered_first_legs(points, max_distance)
@@ -756,7 +835,10 @@ class ResourceSearch:
             return None
         # Give a small travel discount only to known roads. Keep the
         # actual lengths for the route limit; never create an unoffered leg.
-        queue = [(dist - self._road_credit(cell), dist, neg, first, cell)
+        # Round scoring only: repeated trail discounts (0.6) must tie a single
+        # long offer so the existing negative first distance breaks the tie.
+        queue = [(round(dist + self._pond_cost(first_legs[first]) - (self._first_leg_credit(origin, cell) if straight_roads
+                                else self._road_credit(cell)), 8), dist, neg, first, cell)
                  for dist, neg, first, cell in queue]
         heapq.heapify(queue)
         visited = {origin}
@@ -780,7 +862,7 @@ class ResourceSearch:
                 for dx, dz in NEIGHBORS:
                     ncell = (gx + dx, gz + dz)
                     if ncell not in visited and ncell not in self.detour_cells and self.cells.get(ncell, {}).get("land"):
-                        heapq.heappush(queue, (cost + CELL - self._road_credit(ncell),
+                        heapq.heappush(queue, (round(cost + CELL - self._road_credit(ncell) + (12 if ncell in self.pond_cells else 0), 8),
                                                distance + CELL, first_distance, first, ncell))
         return None if exact else first_legs.get(best_first)
 
@@ -884,9 +966,10 @@ class ResourceSearch:
         target_cell = cell_at(target_x, target_z)
         if self.cells.get(target_cell,{}).get("land") is False:
             return None
+        straight = not (observed.get("escape") or perception.get("hazards"))
         # Level 1: direct local grid Dijkstra if target cell is known land within 320u
         if self.cells.get(target_cell, {}).get("land"):
-            leg = self._step_toward_point(points, target_x, target_z, max_distance, exact=True)
+            leg = self._step_toward_point(points, target_x, target_z, max_distance, exact=True, straight_roads=straight)
             if leg is not None:
                 self.strategy = "waypoint"
                 return leg
@@ -898,7 +981,7 @@ class ResourceSearch:
         target_node = self.graph.nearest_node_to(target_x, target_z)
         if start_node and target_node:
             if start_node == target_node:
-                leg = self._step_toward_point(points, target_x, target_z, max_distance)
+                leg = self._step_toward_point(points, target_x, target_z, max_distance, straight_roads=straight)
                 if leg is not None:
                     self.strategy = "waypoint"
                     return leg
@@ -906,7 +989,7 @@ class ResourceSearch:
                 hop = self.graph.next_portal_toward(start_node, {target_node})
                 if hop is not None:
                     portal = hop[0]
-                    leg = self._step_toward_point(points, portal["x"], portal["z"], max_distance)
+                    leg = self._step_toward_point(points, portal["x"], portal["z"], max_distance, straight_roads=straight)
                     if leg is not None:
                         self.strategy = "waypoint"
                         return leg
@@ -1114,7 +1197,7 @@ class ResourceSearch:
         for identity, p in first_legs.items():
             repeat = self.recent_points.get(identity, (0, -math.inf))[1] > local_now
             overlap = self._teammate_penalty(p["x"], p["z"], allies)
-            cost = overlap * 1.6 + (18.0 if repeat else 0.0)
+            cost = overlap * 1.6 + (18.0 if repeat else 0.0) + self._pond_cost(p)
             # A teammate may finish its leg between two peers' polls.
             # Discourage its exact trail briefly; a sole exit remains legal.
             if recent_food and any((p["x"]-x)**2+(p["z"]-z)**2<=36 for x,z in recent_food):
@@ -1330,7 +1413,7 @@ class ResourceSearch:
         self.food_choice=None
         source_cells = {cell_at(row["x"], row["z"]) for row in memory} if mode != "frontier_only" else set()
         landing_costs = self._landing_costs(first_legs, products) if not source_cells and mode != "known_only" else {}
-        queue = self._rank_seeds(queue, landing_costs)
+        queue = self._search_seeds(queue, landing_costs, first_legs)
         wide = bool(products and self.quiet_scan and mode != "known_only")
         grass = (wide and self.fanout and self.world_id and self.world_id==self.graph.world_id
                  and not source_cells and tuple(products)==("cutgrass",) and "grass" in sources)
@@ -1352,8 +1435,8 @@ class ResourceSearch:
         visited = {origin}
         candidates = []
         while queue:
-            distance, penalty, neg_first_dist, first, cell = heapq.heappop(queue)
-            if (distance > LOCAL_ROUTE_LIMIT and candidates and not (source_cells or trail or quarry)
+            score, distance, penalty, neg_first_dist, first, cell = heapq.heappop(queue)
+            if (score > LOCAL_ROUTE_LIMIT and candidates and not (source_cells or trail or quarry)
                     and (not patches or distance > self.grass_range)):
                 break
             if cell in visited:
@@ -1373,7 +1456,8 @@ class ResourceSearch:
             if distance + CELL <= route_limit:
                 for next_cell in neighbors:
                     if next_cell not in visited and next_cell not in self.detour_cells and self.cells.get(next_cell, {}).get("land"):
-                        heapq.heappush(queue, (distance + CELL, penalty, neg_first_dist, first, next_cell))
+                        extra = 12 if next_cell in self.pond_cells else 0
+                        heapq.heappush(queue, (score + CELL + extra, distance + CELL, penalty, neg_first_dist, first, next_cell))
         if mode == "known_only":
             return None
         if grass:
@@ -1465,14 +1549,14 @@ class ResourceSearch:
         origin, first_legs, queue = self._offered_first_legs(points, max_distance, relax_recent=bool(trail))
         wide = products and self.quiet_scan and not direction and not poi_prefabs
         landing_costs = self._landing_costs(first_legs, products) if wide else {}
-        queue = self._rank_seeds(queue, landing_costs)
+        queue = self._search_seeds(queue, landing_costs, first_legs)
         route_limit = KNOWN_ROUTE_LIMIT if wide else LOCAL_ROUTE_LIMIT
         priors = room_resources()
         visited = {origin}
         frontiers = []
         while queue:
-            distance, penalty, neg_first_dist, first, cell = heapq.heappop(queue)
-            if distance > LOCAL_ROUTE_LIMIT and frontiers and not trail:
+            score, distance, penalty, neg_first_dist, first, cell = heapq.heappop(queue)
+            if score > LOCAL_ROUTE_LIMIT and frontiers and not trail:
                 break
             if cell in visited:
                 continue
@@ -1491,7 +1575,8 @@ class ResourceSearch:
             if distance + CELL <= route_limit:
                 for next_cell in neighbors:
                     if next_cell not in visited and next_cell not in self.detour_cells and self.cells.get(next_cell, {}).get("land"):
-                        heapq.heappush(queue, (distance + CELL, penalty, neg_first_dist, first, next_cell))
+                        extra = 12 if next_cell in self.pond_cells else 0
+                        heapq.heappush(queue, (score + CELL + extra, distance + CELL, penalty, neg_first_dist, first, next_cell))
         if trail:
             leg = self._fresh_frontier(frontiers, first_legs, trail, avoid_positions, landing_costs, survey if coastal else None)
             if leg:

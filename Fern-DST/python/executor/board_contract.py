@@ -341,6 +341,7 @@ def team_plan_json_schema(request_ids: list[str] | None = None) -> dict:
             "count": {"type": "integer"},
             "whole_stack": {"type": "boolean"},
             "plot_id": {"type": "string"},
+            "cells": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 9}},
             "pond_guid": {"type": "integer"},
             "sister_action": {"type":"string", "enum":["escape", "dash"]},
             "bell_action": {"type":"string", "enum":["bind", "release"]},

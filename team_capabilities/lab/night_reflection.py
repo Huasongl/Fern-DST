@@ -31,6 +31,9 @@ def pause_key(server, client, world, day):
         return None
     with client.open("rb") as f:
         for line in f:
+            # A later manual pause must never reuse the preceding night's request.
+            if b"Server Unpaused" in line:
+                request = None
             if b"[FernDailyReview]" not in line:
                 continue
             if b"armed" in line:
@@ -46,12 +49,14 @@ def pause_key(server, client, world, day):
 FIELDS = ("choice", "result", "mistake", "next")
 
 
-def ask(spec, sid, prompt):
+def ask(spec, sid, prompt, *, usage=None):
     # Bypass the planning adapter's task suffix, dispatch and session-store writes.
     backend = backend_class(api)("codex")
-    text, returned, _ = backend.team_strategy(spec, prompt, sid, None)
+    text, returned, counters = backend.team_strategy(spec, prompt, sid, None)
     if returned != sid:
         raise ValueError("unexpected session")
+    if usage is not None:
+        usage.update(counters or {})
     report = api.extract_json_object(text)
     if set(report) != set(FIELDS) or not all(
         isinstance(v, str) and v.strip() and len(v) <= 240 for v in report.values()

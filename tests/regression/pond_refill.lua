@@ -42,3 +42,21 @@ pond.components.watersource.available=true;assert(offered() and care.start(a,q,p
 assert(care.progress(a,q)=="failed")
 uses=10
 assert(care.progress(a,q)=="completed" and not offered())
+-- A real garden well works only locally, with an available source and a dry plot.
+uses=0
+pond.prefab="zx_well"
+assert(not offered())
+local function well(dry)
+    local report={near_home=true,has_field=true,options={},dry=dry}
+    care.scan(a,{x=125,z=385},{},report,{pond})
+    return report.options[1]
+end
+assert(not well(0) and well(1).product=="zx_well")
+threat=true;assert(not well(1));threat=false
+state.isnight=true;assert(not well(1));state.isnight=false
+pond.components.watersource.available=false;assert(not well(1))
+pond.components.watersource.available=true
+q={op="farm_fill"}
+assert(care.start(a,q,pond) and care.progress(a,q)=="failed")
+uses=10
+assert(care.progress(a,q)=="completed" and not well(1))

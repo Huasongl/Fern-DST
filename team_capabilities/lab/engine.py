@@ -47,6 +47,8 @@ class LabEngine(HeadlessDSTSandbox):
         self.config = self.run_dir / "template"
         self.lock = None
 
+    duo = False
+
     def _acquire(self):
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.lock = (self.run_dir / "engine.lock").open("a+b")
@@ -150,9 +152,32 @@ class LabEngine(HeadlessDSTSandbox):
         mods = (FERN / "mods/team_capabilities/scripts").as_posix()
         bound = self.run_dir / "bound-world.txt"
         expected = bound.read_text(encoding="ascii") if bound.exists() else ""
-        self.send_lua(f'dofile("{script}"); LAB.start("{mods}","{self.character}","{self.token}",{json.dumps(expected)})')
+        mode = "true" if self.duo else "false"
+        # Startup mods can reserialize the offline user before LAB.start and
+        # drop companion data. Load the exact file committed at checkpoint.
+        pinned = getattr(self,"checkpoint_user",None)
+        player_file = json.dumps(pinned) if pinned and self.duo else "nil"
+        self.send_lua(f'dofile("{script}"); LAB.start("{mods}","{self.character}","{self.token}",{json.dumps(expected)},{mode},{player_file})')
         ready = self.wait_event("READY", timeout=15)
         bound.write_text(ready["world_id"], encoding="ascii")
+        if self.duo:
+            self.send_lua("LAB.pair()")
+            for slot in ("buddy2", "buddy1"):
+                self.wait_observed(lambda o: o.get("bound") and o.get("token"), member_id=slot, timeout=20)
+            self.send_lua('LAB.command("auto 双田协作，独立开荒，共享建家，育种并自然巨大化")')
+            end = time.monotonic() + 20
+            while time.monotonic() < end:
+                states = [self.bridge.member_call("observe", slot)["state"] for slot in ("buddy2", "buddy1")]
+                if all(s.get("ready") and s.get("control",{}).get("enabled")
+                       and s["control"].get("mode")=="autonomous" for s in states):
+                    info = self.status()
+                    if not info["invincible"]:
+                        break
+                time.sleep(.15)
+            else:
+                raise RuntimeError("Duo control or spawn protection not ready")
+            self.pause()
+            return info
         self.send_lua(f'LAB.command("summon {NAMES[self.character]} {self.character}")')
         self.wait_observed(lambda o: o.get("bound") and o.get("token"), timeout=15)
         self.send_lua('LAB.command("auto 独立生存")')
@@ -171,7 +196,7 @@ class LabEngine(HeadlessDSTSandbox):
     def status(self):
         self.send_lua("LAB.status()")
         status = self.wait_event("STATUS", timeout=5)
-        if status["players"] != 1 or status["character"] != self.character:
+        if status["players"] not in ((1, 2) if self.duo else (1,)) or status["character"] != self.character:
             raise RuntimeError("Single-player invariant failed")
         return status
 
@@ -243,6 +268,11 @@ class LabEngine(HeadlessDSTSandbox):
             if save.exists():
                 save.rename(archive / "save")
             (archive / "restore").rename(save)
+            if self.duo:
+                users = sorted((save/"session"/info["world_id"]).glob("*/[0-9]*"),
+                               key=lambda p:p.name,reverse=True)
+                self.checkpoint_user = next(p.relative_to(save).as_posix() for p in users
+                                            if p.name.isdecimal() and b"lab_partner" in p.read_bytes())
             result = self._boot(180)
             if result["day"] != day or result["world_id"] != info["world_id"]:
                 raise RuntimeError("World checkpoint failed to restore")

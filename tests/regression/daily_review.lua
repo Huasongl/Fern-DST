@@ -55,3 +55,47 @@ for _,day in ipairs({1,20,21,40}) do
 end
 enter(w,41)
 assert(not w.fire and count==7)
+
+local team={children={buddy1={snapshot={buddy={dead=false}}},buddy2={snapshot={buddy={dead=false}}}}}
+G.TheWorld=fresh()
+w=G.TheWorld
+assert(review.install(G,{session="local",days=20,milestones=true}))
+for day=1,21 do
+    enter(w,day)
+    if day==10 or day==20 then assert(w.fire);w.fire() else assert(not w.fire) end
+end
+assert(count==9)
+local function check() review.check_death(G,w,team) end
+check()
+team.children.buddy2.snapshot.buddy.dead=true
+check();check()
+assert(count==10)
+team.children.buddy2.snapshot.buddy.dead=false
+check()
+team.children.buddy1.snapshot.buddy.dead=true
+check()
+assert(count==11)
+net.IsServerPaused=function()return true end
+team.children.buddy2.snapshot.buddy.dead=true
+check()
+net.IsServerPaused=function()return false end
+check()
+assert(count==11)
+G.TheWorld=fresh()
+team.children.buddy1.snapshot.buddy.dead=false
+check()
+team.children.buddy1.snapshot.buddy.dead=true
+check()
+assert(count==11)
+
+G.TheWorld=fresh()
+w=G.TheWorld
+team.children.buddy1.snapshot.buddy.dead=false
+team.children.buddy2.snapshot.buddy.dead=false
+assert(review.install(G,{session="local",days=20,death=true}))
+enter(w,8)
+w.fire()
+assert(count==12)
+team.children.buddy1.snapshot.buddy.dead=true
+check();check()
+assert(count==13)

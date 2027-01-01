@@ -2,7 +2,7 @@ local json = require("json")
 local encode = json.encode_compliant or json.encode
 local LAB = {}
 rawset(_G, "LAB", LAB)
-local actor, client, server
+local actor, client, server, duo_mode
 local death
 local web_entries = {}
 local function emit(tag, obj)
@@ -72,7 +72,14 @@ function LAB.deferred_channel(deliver)
     end
 end
 
-function LAB.start(path, character, token, expected)
+function LAB.pair()
+    assert(duo_mode)
+    client:summon("小克 wickerbottom",true)
+    client:summon("肥鱼 wendy")
+end
+
+function LAB.start(path, character, token, expected, duo, checkpoint_user)
+    duo_mode=duo
     assert(#AllPlayers == 0 and TheWorld.ismastersim)
     package.path = package.path .. ";" .. path .. "/?.lua"
     local Server = require("jev_companion_server")
@@ -83,7 +90,17 @@ function LAB.start(path, character, token, expected)
     actor.entity:SetCanSleep(false)
     actor:AddComponent("playeractionpicker")
     actor:AddComponent("playercontroller")
-    local file = TheNet:GetUserSessionFile(TheNet:GetSessionIdentifier(), actor.userid)
+    local saved_partner
+    if duo then
+        assert(character=="wickerbottom")
+        local save=actor.OnSave
+        actor.OnSave=function(inst,data,...)
+            local refs=save and save(inst,data,...)
+            if server then data.lab_partner=server:save() end
+            return refs
+        end
+    end
+    local file = checkpoint_user or TheNet:GetUserSessionFile(TheNet:GetSessionIdentifier(), actor.userid)
     if expected ~= "" then
         assert(expected == TheNet:GetSessionIdentifier() and file, "Missing bound user or world")
     end
@@ -93,6 +110,9 @@ function LAB.start(path, character, token, expected)
             if ok then record = ParseUserSessionData(data) end
         end)
         assert(record and record.prefab == character, "Wrong player session")
+        if duo then
+            saved_partner=record.data and record.data.lab_partner
+        end
         ResumeExistingUserSession(record, actor.GUID)
         actor:DisableLoadingProtection()
     else
@@ -135,14 +155,25 @@ function LAB.start(path, character, token, expected)
         HasTag=function(_, tag) return actor:HasTag(tag) end}
     local receive=LAB.deferred_channel(function(packet) client:receive(packet) end)
     local function reply(_, packet) receive(packet) end
-    local env = World.new(_G,reply,Client.validate_text,function(v) return #encode(v) end)
-    env.spawn_buddy = function(_, requested)
-        assert(requested == actor.prefab and actor._jev_companion_id == nil)
-        return actor
+    local env = World.new(_G,reply,Client.validate_text,function(v) return #encode(v) end,nil,{duo_wicker=duo})
+    if duo then
+        -- This isolated offline server has no connected Steam user. Only the
+        -- exact native lab actor can own the party, never a network player.
+        owner=actor
+        env.is_host_manager=function(p) return p==actor and p.userid=="KU_LABPLAYER" end
+    else
+        env.spawn_buddy = function(_, requested)
+            assert(requested == actor.prefab and actor._jev_companion_id == nil)
+            return actor
+        end
+        env.give_flower = nil
     end
-    env.give_flower = nil
     env.map_bind = function() return false,"headless_no_client_map" end
     server = Server.new_team(env)
+    if duo and expected~="" then
+        assert(saved_partner and saved_partner.buddies and #saved_partner.buddies==1,"Missing lab partner snapshot")
+        server:load(saved_partner,{})
+    end
     client = Client.new_team({
         nonce="lab:" .. tostring(actor.GUID) .. ":" .. tostring(math.floor(GetTime()*1000)),
         now=rawget(_G,"walltime") or GetTime, sim_now=GetTime, paused=function() return false end,

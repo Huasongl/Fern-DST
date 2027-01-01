@@ -47,6 +47,102 @@ def balance(names):
         for i,n in enumerate(draw):net[i]+=num*(n or -restore)
     return sum(abs(n) for n in net)
 
+CORNERS = (1, 3, 7, 9)
+EDGES = (2, 4, 6, 8)
+
+
+def pairing(farm, tile, count, bag, bank, usable, season):
+    """Fit two real families to this tile. Never borrow the other tile's plants."""
+    if (not farm.get("grid") or not season or tile.get("plants", 0) != sum(count.values())
+            or tile.get("weeds_or_rot") or tile.get("giants")):
+        return
+    existing = [v for v in farm.get("giant_checks") or ()
+                if (v.get("tile_x"), v.get("tile_z")) == (tile.get("x"), tile.get("z"))]
+    if (len(existing) != sum(count.values()) or any(v.get("excluded") for v in existing)
+            or len({v.get("cell") for v in existing}) != len(existing)):
+        return
+    candidates = [c for c in CROPS if usable(c+"_seeds") and count[c] <= 4
+                  and count[c]+bag[c+"_seeds"]+bank[c+"_seeds"] >= 4]
+    choices = []
+    for a in candidates:
+        for b in candidates:
+            if a == b or any(k not in (a, b) and n for k, n in count.items()):
+                continue
+            layout = {a: CORNERS, b: EDGES}
+            if any(v.get("cell") not in layout.get(v.get("crop"), ()) for v in existing):
+                continue
+            deficit = sum(max(0, 4*(CROPS[a][1][i]+CROPS[b][1][i])-v)
+                          for i,v in enumerate(tile.get("nutrients") or [0, 0, 0]))
+            score = (balance({a:4, b:4}), deficit, (a,b) != ("tomato","potato"),
+                     0 if tile.get("water_ready") else CROPS[a][2]+CROPS[b][2], a, b)
+            choices.append((score, layout))
+    if choices:
+        return min(choices, key=lambda item: item[0])[1]
+
+
+def stage_review(farm, season):
+    """Current checks by local tile and actual growth stage, never inferred from day."""
+    result = []
+    for p in farm.get("grid") or ():
+        if p.get("phase") in ("approach", "plowing") or p.get("x") is None:
+            continue
+        groups = {}
+        for v in farm.get("giant_checks") or ():
+            if (v.get("tile_x"), v.get("tile_z")) != (p["x"], p["z"]):
+                continue
+            key = (v.get("crop"), v.get("stage"))
+            crop, stage = key
+            group = groups.setdefault(key, {"作物":crop, "阶段":stage, "株数":0})
+            group["株数"] += 1
+            stress = v.get("stress")
+            for name,flag in (("缺水",v.get("dry")), ("待照料",v.get("untended")),
+                              ("家族不足",v.get("family", 0)<4),
+                              ("非当季",crop in CROPS and season in SEASONS.values() and season not in CROPS[crop][0]),
+                              ("失去巨大资格",v.get("excluded") or (isinstance(stress,(int,float)) and stress>1)),
+                              ("上阶段受压",(v.get("last_stage_stress") or 0)>0),("压力临界",stress==1)):
+                if flag:
+                    group.setdefault(name, []).append(v.get("cell") or "?")
+        weeds = max(p.get("debris",0), p.get("weeds_or_rot",0))
+        if not groups and not weeds and not p.get("crops"):
+            continue
+        row = {"田心":[p["x"],p["z"]], "分阶段":list(groups.values()), "杂草或杂物":weeds}
+        if p.get("demand") and p.get("nutrients"):
+            row["本阶段缺肥"] = [max(0,d-n) for d,n in zip(p["demand"],p["nutrients"])]
+        if p.get("wet") is False:
+            row["土壤缺水"] = True
+        if p.get("crops",0) > sum(g["株数"] for g in groups.values()):
+            row["另有未分期植株"] = True
+        result.append(row)
+    return result
+
+
+def queue_strokes(option, farm, bag, paired, count):
+    """Count only current actionable work, one dose per tile for water and feed."""
+    if option.get("action") in ("farm_water", "farm_feed"):
+        from executor.farm_queue import care_tiles
+        return min(9, max(1, len(care_tiles(option, {"farm":farm}))))
+    plot = next((p for p in farm.get("grid") or ()
+                 if p.get("x") == option.get("tile_x") and p.get("z") == option.get("tile_z")
+                 and p.get("x") is not None and p.get("z") is not None), None)
+    if not plot:
+        return 1
+    action = option.get("action")
+    if action == "farm_till" and plot.get("phase") == "till":
+        return max(1, 9 - plot["aligned"])
+    if action == "farm_sow" and plot.get("phase") == "ready":
+        seed = option["seed"]
+        limit = min(bag[seed], plot["mounds"])
+        if paired and seed != "seeds":
+            return min(limit, 4 - count[SEEDS[seed]])
+        if seed == "seeds" and not paired:
+            return limit
+    if action == "farm_level" and plot.get("phase") == "level":
+        return min(9, plot["mounds"])
+    if action == "farm_weed" and plot.get("phase") == "clear_debris":
+        return min(9, plot["debris"])
+    return 1
+
+
 def field_plan(o,peer):
     f=o.get('farm') or {}
     if not f:return {}
@@ -89,10 +185,14 @@ def field_plan(o,peer):
         if tile.get('giants'):plan['巨大作物待处理']=tile['giants']
         plan['田况']['养分现有和本轮需求']={k:[nutrients[i],demand[i]] for i,k in enumerate(('催长','堆肥','粪肥'))}
         if missing:plan['补肥来源']={('催长','堆肥','粪肥')[i]:SOURCES[i] for i in missing}
-    pair = ('tomato','potato')
+    review = stage_review(f,season)
+    if review:
+        plan["逐田巡查"] = review
+    layout = pairing(f,tile,count,bag,bank,usable,season) if n else None
+    pair = tuple(layout) if layout else ('tomato','potato')
     on_tile = tile.get('plants',0)
     breeding = o['buddy'].get('prefab') == 'wickerbottom'
-    paired = (n and season in ('a','s') and not soon and on_tile == sum(count[c] for c in pair)
+    paired = bool(layout) or (not f.get('grid') and n and season in ('a','s') and not soon and on_tile == sum(count[c] for c in pair)
               and all(count[c] <= 4 and count[c]+bag[c+'_seeds']+bank[c+'_seeds'] >= 4 for c in pair))
     trio = {"potato": 4, "pumpkin": 4, "garlic": 2}
     mixed = (not f.get('grid') and n == 2 and season in ('a','w') and not (soon and season == 'w')
@@ -102,6 +202,10 @@ def field_plan(o,peer):
     if mixed or band in trio:
         paired = False
         plan['策略']='相邻两田各四土豆四南瓜两蒜，蒜靠交界，同类成组，逐株复查'
+    elif layout:
+        plan["配种布局"] = {k:list(v) for k,v in layout.items()}
+        plan["策略"] = "按格各种四株，中间留空，逐阶段查水肥与照料，不用园艺书催熟"
+        plan["养分净偏差"] = balance({k:4 for k in layout})
     elif paired:
         plan['策略']='同块田番茄和土豆各四株，留一空位，靠水肥照料，禁用园艺书催熟'
     elif breeding:
@@ -112,6 +216,8 @@ def field_plan(o,peer):
         if candidates:
             focus = min(candidates, key=lambda k: (max(0, 4-family[k]-bag[k+'_seeds']), -family[k]))
             plan['策略']='专种集中复播，优先凑齐半径四内同种四株；普通种另做试种'
+    if f.get("grid") and not paired and bag["seeds"] and on_tile < 9:
+        plan["策略"]="专种未配齐或田里已有混种，先按空坑数播随身普通种育种，收专种后重算"
     def rank(seed):
         crop=SEEDS[seed]
         if seed=='seeds':return (1,0,0,0,0,0,0,seed)
@@ -129,14 +235,27 @@ def field_plan(o,peer):
     pick=(get('farm_gather') or get('farm_pick') or get('farm_split') or get('farm_water')
           or get('farm_fill') or get('farm_feed') or get('farm_weed') or get('farm_level') or get('farm_tend'))
     if f.get('empty_can') and not get('farm_fill'):
-        plan['水源']='家附近没有可用淡水，暂缓浇水，不反复造壶或去海边'
+        plan['水源']='当前没看到可用的花园水井或淡水塘，暂缓浇水，不反复造壶或去海边'
     if f.get('hazardous_weed'):plan['避险']='绕开危险杂草，不靠近硬挖'
     tools=[name for flag,name in [('need_hammer','hammer'),('need_shovel','shovel'),('need_hoe','farm_hoe')] if f.get(flag)]
     if f.get('grid'):
         plan['整地']=f['grid']
         if not pick:pick=get('farm_till')
+    if not pick and "collect" in (o.get("capabilities") or ()) and not f.get("hazardous_weed"):
+        # A blocked last cell can leave no farm option to start a queue from.
+        for plot in f.get("grid") or ():
+            if plot.get("phase") != "blocked":
+                continue
+            from executor.farm_queue import loose_items
+            loose = loose_items(o, (plot.get("x"), plot.get("z")))
+            if loose:
+                item = min(loose, key=lambda v: v["distance"])
+                product = item["product"]
+                plan["下一步"] = dict(type="inventory", prefab=product, pickup_guid=item["guid"],
+                                    allow_search=False, count=o["buddy"].get("inventory", {}).get(product, 0)+1)
+                break
     if tools:plan['补工具']=tools
-    if not pick and w.get('phase')=='day' and not o.get('enemies') and 'equip' in o.get('capabilities',[]):
+    if not pick and '下一步' not in plan and w.get('phase')=='day' and not o.get('enemies') and 'equip' in o.get('capabilities',[]):
         if not any(t.get('equipped') and t.get('prefab') in ('torch','lantern') for t in o.get('equipment',[])):
             for name in tools:
                 if any(t.get('prefab')==name and t.get('usable',True) and not t.get('equipped') for t in o.get('equipment',[])):
@@ -145,6 +264,8 @@ def field_plan(o,peer):
     sow=[v for v in opts if v.get('action')=='farm_sow' and v.get('seed') in SEEDS and bag[v['seed']]>0 and usable(v['seed'])]
     def priority(seed):
         crop=SEEDS[seed]
+        if f.get("grid") and not paired and bag["seeds"] and on_tile < 9:
+            return (seed != "seeds", rank(seed))
         if mixed or band in trio:
             return (crop!=band, count[crop]>=trio.get(crop,0), rank(seed))
         if focus:
@@ -153,19 +274,24 @@ def field_plan(o,peer):
                 count[crop],rank(seed)) if breeding or paired else rank(seed)
     if paired:
         sow=[r for r in sow if SEEDS[r['seed']] in pair and count[SEEDS[r['seed']]]<4]
+    if layout:
+        sow=[r for r in sow if r.get("cell") in layout[SEEDS[r["seed"]]]
+             and (r.get("tile_x"),r.get("tile_z")) == (tile.get("x"),tile.get("z"))]
     # Establish a first group before reserving stock. Keep four per planted
     # tile, including verified bank stock. A new field can spend its first four.
     bank_viable=sum(v for k,v in bank.items() if usable(k))
     spare_to_sow=plants<4*n or viable+bank_viable>4*n
     if paired:
         spare_to_sow=on_tile<8
+    elif bag['seeds'] and f.get('grid') and on_tile < 9 and any(v.get('seed')=='seeds' for v in sow):
+        spare_to_sow=True
     elif breeding and (bag['seeds'] or bank['seeds']) and on_tile < 8:
         spare_to_sow=True
     if mixed or band in trio or focus:
         spare_to_sow = on_tile < 10
     if not spare_to_sow:plan['留种']='保留下茬，不为填满最后几个位置用光种子'
     if not pick and sow and spare_to_sow and tile.get('plants',0)<10:
-        pick=min(sow,key=lambda row:priority(row['seed']))
+        pick=min(sow,key=lambda row:(priority(row['seed']),row.get("cell",0)))
         plan['优先播种']=pick['seed']
     if not pick and n<target and not f.get('plowing'):pick=get('farm_plow')
     if not pick and viable and spare_to_sow and on_tile<10:pick=get('farm_till')
@@ -173,13 +299,24 @@ def field_plan(o,peer):
         if any(t.get('prefab')=='farm_hoe' and t.get('usable',True) for t in o.get('equipment') or ()):
             plan.setdefault('下一步',dict(type='equip',prefab='farm_hoe'))
     if not pick and opts and all('action' not in item for item in opts):pick=opts[0]
-    if pick and '下一步' not in plan:plan['下一步']={'type':'farm_plot','plot_id':pick['id']}
+    if pick and '下一步' not in plan:
+        plan['下一步']={'type':'farm_plot','plot_id':pick['id']}
+        strokes = queue_strokes(pick, f, bag, paired, count)
+        if layout and pick.get("action")=="farm_sow":
+            cells = sorted({r["cell"] for r in sow if r["seed"]==pick["seed"]})[:strokes]
+            plan["下一步"]["cells"] = cells
+            strokes = len(cells)
+        if strokes > 1:
+            plan['下一步']['count'] = strokes
     if chest and 'storage' in (o.get('capabilities') or []):
-        withdraw=[k for k in bank if usable(k) and (not paired or SEEDS[k] in pair and count[SEEDS[k]]<4)]
-        if (viable==0 or paired and not sow) and withdraw and n and plants<8*n and spare_to_sow and not f.get('plowing') and (breeding or f.get('empty_mounds') or f.get('hoe_equipped')):
+        withdraw=[k for k in bank if usable(k) and (not paired or SEEDS[k] in pair and count[SEEDS[k]]+bag[k]<4)]
+        if (viable==0 or paired and not sow) and withdraw and n and (layout or plants<8*n) and spare_to_sow and not f.get('plowing') and (breeding or f.get('empty_mounds') or f.get('hoe_equipped')):
             k=min(withdraw,key=priority)
             plan['种子交接']=dict(type='withdraw',prefab=k,count=min(4,bank[k]),container_guid=chest['guid'])
-        elif not pick and chest.get('free_slots',0)>0:
+            if layout:
+                need = 4-count[SEEDS[k]]-bag[k]
+                plan["种子交接"]["count"] = min(need,bank[k])
+        elif not pick and not layout and chest.get('free_slots',0)>0:
             for k,v in sorted(bag.items()):
                 spare=v if not usable(k) else min(v,viable-4)
                 if spare>0:

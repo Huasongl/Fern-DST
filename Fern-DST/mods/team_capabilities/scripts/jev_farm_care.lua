@@ -1,6 +1,6 @@
 -- Native actions for the home farmer. The caller re-scans before dispatch.
 local M={}
-local ponds={pond=true,pond_mos=true,pond_cave=true}
+local sources={pond=true,pond_mos=true,pond_cave=true,zx_well=true}
 local weeds={weed_forgetmelots=true,weed_tillweed=true,weed_firenettle=true,weed_ivy=true}
 local ops={farm_fill=true,farm_weed=true,farm_split=true,farm_gather=true}
 M.ops=ops
@@ -13,7 +13,7 @@ function M.new(G,E,push,safe,can,radius)
             and (not t.components.finiteuses or t.components.finiteuses:GetUses()>0) then return t end
     end
     local function fresh(e)
-        return ponds[e.prefab] and e:HasTag("watersource") and not e.frozen and
+        return sources[e.prefab] and e:HasTag("watersource") and not e.frozen and
             e.components.watersource and e.components.watersource.available
     end
     local function removable(e)
@@ -119,14 +119,15 @@ function M.new(G,E,push,safe,can,radius)
         end
         if refill then report.empty_can=true end
         for _,e in ipairs(entities or G.TheSim:FindEntities(x,0,z,radius,nil,{"INLIMBO","FX","DECOR"})) do
-            if (e._jev_harvest_owner or e.prefab=="farm_soil_debris" or (empty and ponds[e.prefab])) and safe(e) and E.distance(a,e)<=radius then
+            if (e._jev_harvest_owner or e.prefab=="farm_soil_debris" or (empty and sources[e.prefab])) and safe(e) and E.distance(a,e)<=radius then
                 local px,pz=E.position(e)
                 local local_site=(px-home.x)^2+(pz-home.z)^2<=121
                 if e.prefab=="farm_soil_debris" and removable(e) and workable(e,A.DIG)
                     and inside(px,pz) then
                     if shovel then offer("weed",e) else report.need_shovel=true end
                 elseif empty and fresh(e) then
-                    if (local_site and report.dry>0) or
+                    if (local_site and report.dry>0 and (e.prefab~="zx_well" or
+                        (not G.TheWorld.state.isnight and #E.threats(a,a._jev_companion_slot)==0))) or
                         ((passing or report.water_trip=="empty") and permit_remote(a,e)) then
                         report.empty_can=true
                         offer("fill",e)

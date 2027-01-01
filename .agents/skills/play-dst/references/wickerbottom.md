@@ -38,9 +38,10 @@
   - 顺路备种：顺拾 `seeds`（≥4），免科技备齐 耕地机 `farm_plow_item`、园艺锄 `farm_hoe`、浇水壶 `wateringcan`。
   - 有余力开田：`set_home` 后白天营地 8 格内（`near_home=true`）刷 `farm.options`；持耕地机 `farm_plot(plow_*)` 开首田（`plowing=true` 等钻完；入冬 ≤3 天不开死茬田）。
   - 首播 4 株前，按 `farm.grid` 逐块检查。靠近田心等耕地机停稳，装备铲子，先用 `weed_*` 清杂物和安全杂草，用 `farm_level`（`level_*`）铲平所有旧空坑。避开危险植物。有偏位活苗时先照料，收完再整理。
-  - `empty_mounds` 只表示空坑数。清完换园艺锄（`hoe_equipped=true`），按最新 `till_*` 逐坑核对 3×3 九格。只在 `ready` 后用 `sow_*` 首播，首批争取四株。九格要齐，播几株按种量决定。中断回来只补缺位，已种植株占一格，禁止铲活苗。两田分别计数，地块边缘只看见局部时先靠近。
-  - 出苗后养护看 farm.options 的 id 派 farm_plot。空壶在明亮安全的淡水池塘查 farm_fill，回田 farm_water，按养分缺口 farm_feed，安全杂草 farm_weed，照料 farm_tend。
+  - `empty_mounds` 只表示空坑数。清完换园艺锄（`hoe_equipped=true`），用最新 `till_*` 和剩余格数连续锄完 3×3。只在 `ready` 后用 `sow_*` 首播。普通种育种数量取随身种数和本田空坑数中较小值，一单播完再照料。九格要齐，播几株按种量决定。中断回来只补缺位，已种植株占一格，禁止铲活苗。两田分别计数，地块边缘只看见局部时先靠近。
+  - 出苗后养护看 farm.options 的 id 派 farm_plot。空壶优先查营地可用的花园水井 zx_well 或安全淡水池塘的 farm_fill，回田 farm_water，按养分缺口 farm_feed，安全杂草 farm_weed，照料 farm_tend。
   - 首收与备笼捕鸟：成熟即 `farm_pick`/`farm_gather`（巨型先 `equip hammer` 敲 `farm_split`），首收后分别核实果实与专种，优先按现有品种留种复种并扩株（如仅 1 株土豆先扩至 ≥2~4 株再稳做土豆泥）。一本旁建 鸟笼 `birdcage`（2 纸+6 金+2 种，首做 +15 理智），有丝枝可先备 `birdtrap`，立笼后依序 `farm_birdset→birdbait→birdcheck→birdstore` 入笼。无鸟笼或未找芦苇时照常靠作物留种扩繁，不必干等番茄或鸟笼。
+  - 逐田巡查按实际生长阶段看缺水、缺肥、待照料、杂物与同类数量。累计压力 1 已临界，超过 1 或已失去巨大资格就转育种，不当成巨大收成。按现有活苗位置和专种选搭配，秋天可用番茄 cells=[1,3,7,9]、土豆 cells=[2,4,6,8]，分两单，每次只选当前可用的格子。缺种先育种；不要为了布局移除活苗。
   - 定向留种复种：有鸟后喂番茄/土豆等并 `farm_birdloot` 拾 1:1 纯种（缺粪且种 >8 用 `farm_birdseeds`）。单田最多 9 坑，秋/春种 4 番茄+4 土豆（留 1 空位零耗肥+家族加成）或按已有土豆/南瓜/大蒜组合扩繁；留种 ≥4×田数，换季 ≤3 天冬留番茄种/夏留土豆种，首田达标再开第 2 块。
 - 园艺书（book_horticulture）用2纸、5种、5粪。初始两张纸别重复花。每读耗33，最多10个合适目标。核对 uses、above_floor、candidates，trial_only 小田先算收益。冲巨大自然长。量产先集中播种，读后查实收→留种复播→新鲜土豆泥或蔬菜鸡尾酒回33→复查再读。书留余次放进书架 bookstation 修复，人在12单位内加倍，不能给人回理智。
 

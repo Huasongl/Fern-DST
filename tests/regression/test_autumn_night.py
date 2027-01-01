@@ -32,6 +32,32 @@ class AutumnNight(unittest.TestCase):
         self.assertIsNone(night_pickup(self.o, {}))
         self.assertIsNone(trail_staples(self.o, [self.route], "mine"))
 
+    def test_night_errands_can_fit_before_a_dawn_job(self):
+        order = dict(self.route, status="scheduled", start_at=dict(day=16, phase="day"))
+        board = dict(tasks=[order])
+        for product, kind in (("seeds","pickup"), ("berries","pick"), ("berries_juicy","pick"), ("carrot","pick")):
+            self.o["nearby"] = [dict(guid=3, product=product, kind=kind, x=2, z=0, can_take=True)]
+            self.assertEqual(night_pickup(self.o, board), dict(target_guid=3))
+        for change in (dict(status="ready"), dict(target=dict(type="stay")),
+                       dict(target=dict(type="return_owner")), dict(start_at={})):
+            self.assertIsNone(night_pickup(self.o, dict(tasks=[dict(order, **change)])))
+        self.o["world"]["seconds_until_next_phase"] = 10
+        self.assertIsNone(night_pickup(self.o, board))
+        self.assertEqual(order["status"], "scheduled")
+
+    def test_only_verified_hearth_allows_safe_nearby_pickup(self):
+        self.b.update(taking_fire_damage=False, overheating=False)
+        hazard = dict(kind="fire",guid=33,prefab="campfire",x=0,z=1)
+        self.o.update(perception=dict(hazards=[hazard]),
+                      refueling=dict(available=True,targets=[dict(hazard,lit=True)]))
+        self.assertEqual(night_pickup(self.o, {}), dict(target_guid=2))
+        self.o["nearby"][1]["set_aside"]=True
+        self.assertIsNone(night_pickup(self.o, {}))
+        self.o["nearby"][1]["set_aside"]=False
+        hazard["guid"]=34
+        self.assertIsNone(night_pickup(self.o, {}))
+        self.assertFalse(autumn_night_mobile(self.o))
+
     def test_statue_only_on_a_clear_full_moon(self):
         self.b["in_light"]=True
         self.o.update(equipment=[],nearby=[dict(prefab="statueglommer",product="glommerflower",

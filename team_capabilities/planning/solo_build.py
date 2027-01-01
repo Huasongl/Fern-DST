@@ -317,8 +317,14 @@ def expedition_facts(members, household):
         if account.get("verified") is True and not (actor.get("dead") or actor.get("is_ghost")):
             entry["可交余料"] = dict(Counter(account.get("available") or {}) & Counter(bag))
         facts[slot] = entry
-    from team_capabilities.planning.food_handoff import meal_offers
+    from team_capabilities.planning.food_handoff import meal_offers, spare_for_peer
     for slot, entry in facts.items():
+        if item := spare_for_peer(slot, members):
+            entry["为断粮队友留一份"] = item
+        actor = members[slot]["observation"]["buddy"]
+        if (actor.get("hunger_max") and actor.get("hunger") is not None
+                and actor["hunger"] <= .20*actor["hunger_max"]):
+            entry["先补餐"] = "先吃或收成熟菜，安全搜食被追就换方向和食源，别等队友。先不照料或播种。"
         if offers := meal_offers(slot, members, facts, household):
             entry["近身即食候选"] = offers
         obs = members[slot]["observation"]

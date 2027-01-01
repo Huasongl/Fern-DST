@@ -6,6 +6,7 @@ from pathlib import Path
 import logging
 from logging.handlers import RotatingFileHandler
 from team_capabilities.voice import fish_cloud as cloud
+from team_capabilities.voice.playback_gate import PlaybackGate, GameActivity
 from team_capabilities.runtime.buddy_config import buddy_names
 from team_capabilities.voice.buddy_exchange import PlanConversation, table
 SLOTS = buddy_names()
@@ -45,16 +46,32 @@ def interrupt():
     if active:
         with active.cv:
             active.pending.clear()
+            active._mark_activity()
             for k in SLOTS:active.generation[k]+=1
 live=None
 class Speech:
     def __init__(self):
-        self.cv=threading.Condition();self.gate=threading.Lock()
+        self.cv=threading.Condition();self.gate=PlaybackGate()
         self.rows={};self.generation={k:0 for k in SLOTS}
         self.pending=OrderedDict();self.last={};self.closed=False;self.seen=0
         from team_capabilities.voice.speech_cost import SpeechMeter
         self.meter=SpeechMeter()
         self._last_err={}
+        self.activity=GameActivity()
+        self.active_lines=0
+
+    def _mark_activity(self):
+        # Called under cv. Hold across enqueue, synthesis, waiting and playback.
+        try:
+            self.activity.update(bool(self.pending or self.active_lines))
+        except OSError:
+            log.warning("voice priority marker unavailable")
+
+    def _finished_line(self):
+        with self.cv:
+            self.active_lines-=1
+            self._mark_activity()
+
     def state(self,data):
         rows=identities(data)
         if rows:self.meter.tick(next(iter(rows.values()))[0])
@@ -63,6 +80,7 @@ class Speech:
                 if self.rows.get(k)!=rows.get(k):
                     self.pending.pop(k,None);self.last.pop(k,None);self.generation[k]+=1
             self.rows=rows;self.seen=time.monotonic()
+            self._mark_activity()
     def push(self,k,raw,*,urgent=False):
         if os.environ.get("TEAM_CAPABILITIES_TEXT_ONLY")=="1":return
         s=line(raw)
@@ -80,6 +98,7 @@ class Speech:
                 self.generation[k]+=1
             self.last[k]=(s,now)
             self.pending[k]=(k,s,now,self.generation[k],character,urgent)
+            self._mark_activity()
             self.cv.notify_all()
     def valid(self,k,n):
         return not self.closed and k in self.rows and self.generation[k]==n and time.monotonic()-self.seen<4
@@ -89,7 +108,9 @@ class Speech:
                 self.cv.wait_for(lambda:self.closed or slot in self.pending)
                 if self.closed:return
                 k,s,stamp,n,character,urgent=self.pending.pop(slot)
+                self.active_lines+=1
             if not self.valid(k,n) or time.monotonic()-stamp>3.5:
+                self._finished_line()
                 log.info('expired %s',k)
                 print('千问语音',SLOTS[k],'已失效，跳过',flush=True)
                 continue
@@ -112,10 +133,14 @@ class Speech:
                 if now-self._last_err.get(ename,-999)>=300:
                     self._last_err[ename]=now
                     print('千问语音仅显示文字',ename,flush=True)
+            finally:
+                self._finished_line()
+
     def party_loop(self,room,started):
         # Independent of game snapshots. Only read explicit local voice requests.
         while not self.closed:
             time.sleep(.25)
+            acquired=False
             try:
                 item=room.claim_voice(started)
                 if not item or item["slot"] not in SLOTS or self.closed:
@@ -123,6 +148,10 @@ class Speech:
                 text=line(item["text"])
                 if not text or os.environ.get("TEAM_CAPABILITIES_TEXT_ONLY")=="1":
                     continue
+                with self.cv:
+                    self.active_lines+=1
+                    acquired=True
+                    self._mark_activity()
                 k=item["slot"]
                 world=self.meter.world
                 identity=self.rows.get(k)
@@ -133,10 +162,12 @@ class Speech:
             except Exception as exc:
                 log.info("party_text_only %s",type(exc).__name__)
                 time.sleep(1)
+            finally:
+                if acquired:self._finished_line()
 
     def stop(self):
         with self.cv:
-            self.closed=True;self.pending.clear();self.cv.notify_all()
+            self.closed=True;self.pending.clear();self._mark_activity();self.cv.notify_all()
 def install():
     from mcp_agent import planning_client as pc
     pc.PlanningClient = with_speech(pc.PlanningClient)

@@ -47,9 +47,10 @@ configuration_options =
                  {description="每三分钟",data=180},{description="每五分钟",data=300}},default=180
     },
     {
-        name="duo_review", label="托管每晚复盘",
-        hover="适用温蒂双人、单人薇克巴顿，前20天入夜15秒后房主自动暂停。",
-        options={{description="关闭",data=false},{description="开启",data=true}},default=false
+        name="duo_review", label="托管暂停复盘",
+        hover="适用双人或单人薇克巴顿。入夜15秒后暂停，可选前20天每晚或仅第10、20夜及阵亡。",
+        options={{description="关闭",data=false},{description="每晚",data=true},
+                 {description="第10、20夜及阵亡",data="milestones"}},default=false
     },
     {
         name="buddy_team", label="自动召唤",

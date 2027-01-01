@@ -436,6 +436,8 @@ def state(*, require_paused=False):
         if solo and i != 1:
             continue
         slot = "buddy" + str(i)
+        if cfg.get("observed_only") and (slot, "observed_board") not in recent:
+            continue
         board, _ = recent.get((slot, "observed_board"), ({}, None))
         action, t = recent.get((slot, "action_queued"), ({}, None))
         result, rt = recent.get((slot, "action_result"), ({}, None))

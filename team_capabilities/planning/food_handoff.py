@@ -31,6 +31,50 @@ def _urgent_kept_ration(actor, dest, account, target):
             and actor["health"] > .45 * actor["health_max"])
 
 
+def spare_for_peer(slot, members):
+    """Protect the last uncommitted snack from automatic grazing while a teammate is hungry."""
+    from team_capabilities.perception.buddy_household import _threat, safe_ration, _valid
+    from common.camp_work import pending_food
+
+    def live(row):
+        obs = row.get("observation") or {}
+        b = obs.get("buddy") or {}
+        c = row.get("interaction") or {}
+        return (obs.get("bound") and not (obs.get("is_self") or row.get("is_self") or row.get("paused"))
+                and row.get("ready") and c.get("enabled") and c.get("mode") == "autonomous"
+                and not (c.get("instruction") or c.get("messages") or b.get("dead") or b.get("is_ghost"))
+                and _valid(b.get("hunger")) and _valid(b.get("hunger_max")) and b["hunger_max"] > 0)
+
+    row = members.get(slot) or {}
+    obs = row.get("observation") or {}
+    world = (obs.get("world") or {}).get("world_id")
+    b = obs.get("buddy") or {}
+    if (not world or not live(row) or b.get("prefab") not in ("wendy","wickerbottom")
+            or b["hunger"] <= .40*b["hunger_max"] or _threat(obs) or b.get("freezing")
+            or b.get("overheating") or not _valid(b.get("health")) or not _valid(b.get("health_max"))
+            or b["health"] <= .45*b["health_max"]):
+        return
+    tasks = (row.get("current_task_board") or {}).get("tasks") or ()
+    held = pending_food(obs, tasks)
+    bag = b.get("inventory") or {}
+    choices = [f for f in obs.get("foods") or () if safe_ration(f)
+               and f["prefab"] != "ice" and bag.get(f["prefab"]) == 1 and not held[f["prefab"]]
+               and not any(t.get("status") not in ("done","cancelled","expired","failed")
+                           and (t.get("target") or {}).get("prefab") == f["prefab"] for t in tasks)]
+    if not choices:
+        return
+    for other, peer in members.items():
+        source = peer.get("observation") or {}
+        dest = source.get("buddy") or {}
+        if (other == slot or not live(peer) or (source.get("world") or {}).get("world_id") != world
+                or dest.get("prefab") not in ("wendy","wickerbottom")
+                or dest["hunger"] > .20*dest["hunger_max"]
+                or any(safe_ration(f) and (dest.get("inventory") or {}).get(f["prefab"])
+                       for f in source.get("foods") or ())):
+            continue
+        return max(choices, key=lambda f: f["hunger_delta"])["prefab"]
+
+
 def review_meal_waits(members):
     """Wake the planner on a stalled meal without editing or completing anyone's tasks."""
     from team_capabilities.perception.buddy_household import _threat
@@ -115,14 +159,15 @@ def meal_offers(slot, members, facts, household):
                 or busy_for_sharing(members[key])):
             continue
         for item, n in supply["未分配即食"].items():
-            if not n or not (supply.get("可交余料") or {}).get(item):
+            rescue = item in RATIONS and _local_rescue(members[key], members[slot], accounts.get(key) or {}, item)
+            if not n or not (rescue or (supply.get("可交余料") or {}).get(item)):
                 continue
             # One option per food, never promise away the donor's return ration.
             cost = max((f["hunger_delta"] for f in obs.get("foods") or ()
                         if f.get("prefab") == item and _valid(f.get("hunger_delta"))), default=0)
             budget = supply.get("备餐估算") or {}
             can_spare = (budget and supply["可补饱食"] - cost >= budget["补到半饱"] + budget["另留路粮"])
-            if not can_spare and not (_valid(actor.get("hunger_max")) and _valid(actor.get("hunger"))
+            if not rescue and not can_spare and not (_valid(actor.get("hunger_max")) and _valid(actor.get("hunger"))
                                       and actor["hunger"] > .5 * actor["hunger_max"] > 0
                                       and b["hunger"] <= .2 * b["hunger_max"]):
                 continue
@@ -135,6 +180,39 @@ def meal_offers(slot, members, facts, household):
                 continue
             offers.setdefault(key, {})[item] = 1
     return offers
+
+
+def _local_rescue(row, peer, account, item):
+    """One verified unreserved portion, even when the pantry keeps a travel ration."""
+    from team_capabilities.perception.buddy_household import _threat
+    source = row.get("observation") or {}
+    dest = peer.get("observation") or {}
+    a, b = source.get("buddy") or {}, dest.get("buddy") or {}
+    if not (a.get("prefab") and b.get("prefab")) or "wathgrithr" in (a["prefab"], b["prefab"]):
+        return False  # Keep the guard's separate meat-only rules.
+    for obs, actor in ((source, a), (dest, b)):
+        if (not obs.get("bound") or _threat(obs) or actor.get("dead") or actor.get("is_ghost")
+                or actor.get("freezing") or actor.get("overheating")
+                or (obs.get("world") or {}).get("phase") == "night" and not actor.get("in_light")
+                or not all(_valid(actor.get(k)) for k in ("hunger", "hunger_max", "health", "health_max"))
+                or min(actor["hunger_max"], actor["health_max"], actor["health"]) <= 0):
+            return False
+    if not (account.get("verified") and 0 <= b["hunger"] <= .20*b["hunger_max"]
+            and a["hunger"] > .35*a["hunger_max"] and a["health"] > .45*a["health_max"]
+            and (b.get("free_slots") or b.get("pack_free_slots") or (b.get("inventory") or {}).get(item))):
+        return False
+    pending = (row.get("household") or {}).get("transfers") or ()
+    if pending:
+        return False
+    held = _qty((account.get("reserved") or {}).get(item))
+    stock = min(_qty((a.get("inventory") or {}).get(item)), _qty((account.get("stock") or {}).get(item)))
+    if stock <= held or (stock == held+1 and a["hunger"] <= .40*a["hunger_max"]):
+        return False
+    return any(f.get("prefab") == item and not f.get("container_guid")
+               and not f.get("stale") and not f.get("spoiled") and f.get("freshness") not in ("stale", "spoiled")
+               and _valid(f.get("hunger_delta")) and f["hunger_delta"] > 0
+               and _valid(f.get("health_delta")) and f["health_delta"] >= 0
+               for f in source.get("foods") or ())
 
 
 def check_sharing(plan, slot, members):
@@ -158,15 +236,24 @@ def check_sharing(plan, slot, members):
             dest = other.get("buddy") or {}
             account = (((row.get("household") or {}).get("members") or {}).get(slot) or {})
             item = target["prefab"]
+            rescue = _local_rescue(row, peer, account, item)
+            # Giving first and cooking one's own portion is a single local exchange.
+            own_meal = (rescue and len(tasks) == 2 and tasks[0] is task and task.get("id")
+                        and tasks[1].get("depends_on") == [task["id"]]
+                        and (tasks[1].get("target") or {}).get("type") == "eat"
+                        and tasks[1]["target"].get("prefab") == item
+                        and tasks[1]["target"].get("count", 1) == 1
+                        and _qty((actor.get("inventory") or {}).get(item)) >=
+                            2 + _qty((account.get("reserved") or {}).get(item)))
             if (not world or world != (other.get("world") or {}).get("world_id")
                     or not account.get("verified")
                     or not ((account.get("available") or {}).get(item)
-                            or _urgent_kept_ration(actor, dest, account, target))
+                            or rescue or _urgent_kept_ration(actor, dest, account, target))
                     or not (actor.get("inventory") or {}).get(item) or target.get("count", 1) != 1
                     or not other.get("bound") or dest.get("dead") or busy_for_sharing(peer) or busy_for_sharing(row)
                     or dist(pos, dest.get("position")) > HANDOFF_DISTANCE
-                    or len(tasks) != 1 or plan.get("cancel_task_ids")):
-                raise ValueError("No food courier trips. Continue personal work. Share spare food only when already together and idle.")
+                    or (len(tasks) != 1 and not own_meal) or plan.get("cancel_task_ids")):
+                raise ValueError("No food courier trips. Give one verified spare portion only when both idle and already together. If a starving peer is busy but within reach, consider dropping one unreserved spare portion on safe ground nearby. Confirm pickup.")
         if kind not in {"move_to", "follow", "return_home", "stay_home", "inventory", "receive_item"}:
             continue
         label = str(task.get("id", "")) + " " + str(task.get("title", ""))

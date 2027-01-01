@@ -181,9 +181,13 @@ function M.host(G,get,notice)
         return
     end
     local flow=M.new({mode=mode,team=team,goal=goal,host_prefab=selected})
-    if (team=="host_duo_wicker" or team=="host_duo" or team=="host_wicker") and get("duo_review")==true then
+    local review=get("duo_review")
+    local milestones
+    if (team=="host_duo_wicker" or team=="host_duo" or team=="host_wicker")
+        and (review==true or review=="milestones") then
         local session=net.GetSessionIdentifier and net:GetSessionIdentifier()
-        require("jev_daily_review").install(G,{session=session,days=20},notice)
+        local daily=require("jev_daily_review")
+        if daily.install(G,{session=session,days=20,milestones=review=="milestones",death=true},notice) then milestones=daily end
     elseif team=="host_wicker_squad" or team=="host_wendy" then
         local enabled,settings=G.pcall(require,"jev_local_review_settings")
         if enabled then require("jev_daily_review").install(G,settings,notice) end
@@ -201,6 +205,7 @@ function M.host(G,get,notice)
     end
     return function(client,now,online)
         if G.TheWorld==world and net:GetIsHosting() then
+            if milestones then milestones.check_death(G,world,client,notice) end
             flow:tick(client,now,online,wake,notice)
             if auto_camera and flow.done and client and client.children then
                 local ready=true

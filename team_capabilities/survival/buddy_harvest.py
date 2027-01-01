@@ -1093,6 +1093,13 @@ def evaluate_harvest_cycle(
         )
 
     native_plan = field_plan(obs, peer) if obs.get("buddy") else {}
+
+    def farm_order(option):
+        suggestion = native_plan.get("下一步") or {}
+        if suggestion.get("type") == "farm_plot" and suggestion.get("plot_id") == option["id"]:
+            return dict(suggestion)
+        return {"type": "farm_plot", "plot_id": option["id"]}
+
     seed_plan = plan_seed_reserve_and_replant(obs, household=household)
     cook_inv = _effective_cooking_inventory(obs, household)
     fixtures, pot_issue = _verified_cookpot_fixtures(obs)
@@ -1222,6 +1229,10 @@ def evaluate_harvest_cycle(
         and seed_plan["bag_viable"].get(r["seed"], 0) > 0
         and r["seed"] not in seed_plan["season_transition_skipped"]
     ]
+    if native_plan.get("配种布局"):
+        # Do not fill the reserved centre or defeat a pending care/withdrawal recommendation.
+        requested = (native_plan.get("下一步") or {}).get("plot_id")
+        sow_opts = [v for v in sow_opts if v["id"] == requested]
     if farm.get("grid") and not sow_opts:
         empty_mounds = 0  # Scattered mounds and unfinished grids cannot be sown.
     has_immediate_sow = bool(seed_plan["can_sow"] and (sow_opts or (empty_mounds > 0 and seed_plan["bag_viable_total"] > 0)))
@@ -1263,10 +1274,11 @@ def evaluate_harvest_cycle(
     if needs_replant and seed_plan["can_sow"]:
         rank_order = {row["seed"]: idx for idx, row in enumerate(seed_plan["recommended_sow"])}
         if sow_opts:
-            best_sow = min(sow_opts, key=lambda r: (rank_order.get(r["seed"], 999), r["seed"]))
+            preferred = (native_plan.get("下一步") or {}).get("plot_id")
+            best_sow = min(sow_opts, key=lambda r: (r["id"] != preferred, rank_order.get(r["seed"], 999), r["seed"]))
             return _build_result(
                 "replant_next",
-                recommended_action={"type": "farm_plot", "plot_id": best_sow["id"]},
+                recommended_action=farm_order(best_sow),
                 reason=f"sow_balanced:{best_sow['seed']}",
                 warnings=warnings,
                 seed_plan=seed_plan,
@@ -1287,7 +1299,7 @@ def evaluate_harvest_cycle(
         if till_opt and seed_plan["bag_viable_total"] > 0:
             return _build_result(
                 "replant_next",
-                recommended_action={"type": "farm_plot", "plot_id": till_opt["id"]},
+                recommended_action=farm_order(till_opt),
                 reason="till_for_replant",
                 warnings=warnings,
                 seed_plan=seed_plan,
@@ -1394,7 +1406,7 @@ def evaluate_harvest_cycle(
                 evidence=evidence,
                 native_plan=native_plan,
             )
-        care_action = {"type": "farm_plot", "plot_id": care_opt["id"]} if care_opt else None
+        care_action = farm_order(care_opt) if care_opt else None
         reason = f"care:{care_opt['action']}" if care_opt else "crops_growing"
         return _build_result(
             "wait_growth",

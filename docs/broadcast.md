@@ -22,7 +22,18 @@
 
 ## 真实收件前的检查
 
-1. 先核验[官方开发者配置](https://open-live.bilibili.com/document/849b924b-b421-8586-3e5e-765a72ec3840)与[直播长连流程](https://open-live.bilibili.com/document/eba8e2e1-847d-e908-2e5c-7a1ec7d9266f)。接收适配器参考 [blivedm 开放平台样例](https://github.com/xfgryujk/blivedm/blob/dev/open_live_sample.py)。尚未安装或验证第三方依赖，应在隔离环境核对来源和版本。不要安装 PyPI 同名包。
-2. 在接收进程本机环境中提供 `BILI_ACCESS_KEY_ID`、`BILI_ACCESS_KEY_SECRET`、`BILI_APP_ID`、`BILI_OWNER_CODE` 和 `BILI_ROOM_ID`。不向模型提供密钥，不写入仓库。未指定 `--open-live` 时始终使用模拟数据。
+1. 先核验[官方开发者配置](https://open-live.bilibili.com/document/849b924b-b421-8586-3e5e-765a72ec3840)与[直播长连流程](https://open-live.bilibili.com/document/eba8e2e1-847d-e908-2e5c-7a1ec7d9266f)。接收适配器参考 [blivedm 开放平台样例](https://github.com/xfgryujk/blivedm/blob/dev/open_live_sample.py)。请在隔离环境安装并核验来源和版本。不要安装 PyPI 同名包。
+2. 可以用 `--config` 指定仓库外的私有 UTF-8 文本文件，每行一个下列字段和等号右边的值。不要加引号。文件与环境变量二选一，不混用。`--check-config` 只检查缺项和基本格式，不联网，不输出凭据。也可以在接收进程本机环境中提供 `BILI_ACCESS_KEY_ID`、`BILI_ACCESS_KEY_SECRET`、`BILI_APP_ID`、`BILI_OWNER_CODE` 和 `BILI_ROOM_ID`。不向模型提供密钥，不写入仓库。未指定 `--open-live` 时始终使用模拟数据。
 3. 主播 MCP 服务入口为 `python -m team_capabilities.broadcast.server --open-live`。只接受指定房间的文字事件。只读游戏日志中小克最近 45 秒的物品白名单和动作尝试，缺失时不猜测。无后台推流和公开发言功能。
-4. 接口仅有 `next_comment` 和 `preview_reply`。预览默认最多 20 字，30 秒取一条，重复内容 90 秒内过滤，过期条目丢弃。下播丢弃待答消息。未确认平台发言权限前，保留预览模式。
+4. 默认接口仅有 `next_comment` 和 `preview_reply`。预览默认最多 20 字，30 秒取一条，重复内容 90 秒内过滤，过期条目丢弃。下播丢弃待答消息。文字只作预览，不调用平台发言接口。
+5. 独立主播服务用 `--open-live --speak-replies` 可增加 `answer_by_voice`。只朗读当次已取出弹幕的简短回复，不转述原文。游戏控制器要有新鲜的主播状态，直播软件要采集该输出设备。语音与预览二选一，停播、切人或状态过期会取消语音。游戏已有排队、合成中或正在播放的台词时，主播先等。等候和合成共用 15 秒有效期，播出前复核优先级，超时取消。已开口的主播回复不抢断。两个进程需要加载同一份新版代码并共用日志目录。
+
+## 可选的本地弹幕存档
+
+加上 `--archive-dir` 并指定仓库外的私有目录才记录。首次收到本房间文字时创建一个 JSONL 文件，下播或重启后另开文件。记录接收时间和正文，不额外记录昵称、用户编号、身份码或密钥。观众可能在正文中输入个人信息，使用后按需清理。相同消息编号的重发会过滤，不同观众的同文留言可分别留存。回复预览队列另行去重和限频，文字存档不回流到游戏。
+
+离线检查示例（Windows）：
+
+```powershell
+.\venv\Scripts\python.exe -B -m team_capabilities.broadcast.server --check-config --config "$env:LOCALAPPDATA/FernLivePrivate/bilibili.env.txt"
+```
