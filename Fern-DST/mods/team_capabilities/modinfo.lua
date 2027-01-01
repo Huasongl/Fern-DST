@@ -48,7 +48,7 @@ configuration_options =
     },
     {
         name="duo_review", label="托管暂停复盘",
-        hover="适用双人或单人薇克巴顿。入夜15秒后暂停，可选前20天每晚或仅第10、20夜及阵亡。",
+        hover="适用三人、双人或单人薇克巴顿。入夜15秒后暂停，可选前20天每晚或仅第10、20夜及阵亡。",
         options={{description="关闭",data=false},{description="每晚",data=true},
                  {description="第10、20夜及阵亡",data="milestones"}},default=false
     },
@@ -56,6 +56,7 @@ configuration_options =
         name="buddy_team", label="自动召唤",
         hover="托管人数含房主。按所选组合匹配房主角色。手动房主只额外召唤伙伴。",
         options={{description="四人·房主小克（薇克巴顿）",data="host_wicker_squad"},
+                 {description="三人·房主小克＋温蒂＋女武神",data="host_wicker_trio"},
                  {description="双人·温蒂＋威尔逊",data="host_duo"},
                  {description="双人·温蒂＋薇克巴顿（任选房主）",data="host_duo_wicker"},
                  {description="手动房主·另召唤四名伙伴",data="squad"},

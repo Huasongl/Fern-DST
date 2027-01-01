@@ -177,6 +177,11 @@ def check_plan(plan,row,*,independent=False):
         _check_tents(plan,row)
     for t in plan.get("tasks") or []:
         g=t.get("target") or t
+        if (g.get("type") in ("drop_item","drop_item_stack")
+                and not (row.get("interaction") or {}).get("instruction")):
+            from team_capabilities.food.buddy_fields import near_farm
+            if row.get("_near_team_farm") or near_farm(row.get("observation") or {}):
+                raise ValueError("农田及田边不能丢物，先存公箱或离开田区再腾格。")
         if row.get("_camp_team"):
             from team_capabilities.camp.buddy_camp_dispatch import camp_constraint
             if not camp_constraint(row,row.get("_camp_slot"),g, independent_plan=independent):

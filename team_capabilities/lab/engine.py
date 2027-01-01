@@ -23,6 +23,33 @@ from tools.headless_sandbox import HeadlessDSTSandbox, CompanionTeamBridge
 NAMES = {"wathgrithr": "小妮", "wickerbottom": "老奶奶", "wendy": "肥鱼"}
 
 
+def _trio_reply_lines(code: str):
+    """Keep a large three-player board from filling the Windows console pipe."""
+    if not code.startswith("HEADLESS.http_reply(") or len(code.encode("utf8")) <= 3000:
+        yield code
+        return
+    match = re.fullmatch(r"HEADLESS\.http_reply\((\d+), (.*)\)", code)
+    if not match:
+        yield code
+        return
+    # The console argument is a quoted JSON string. Split the inner text, never
+    # the encoded Lua literal or a multibyte character.
+    raw = json.loads(match[2])
+    index = 1
+    start = 0
+    while start < len(raw):
+        end = min(len(raw), start + 2800)
+        while True:
+            literal = json.dumps(raw[start:end], ensure_ascii=False)
+            if len(literal.encode("utf8")) <= 2900:
+                break
+            end = start + (end - start) // 2
+        final = "true" if end == len(raw) else "false"
+        yield f"LAB.reply_part({match[1]},{index},{final},{literal})"
+        start = end
+        index += 1
+
+
 def _steam_master() -> Path:
     base = Path.home() / "Documents/Klei/DoNotStarveTogether"
     log = (base / "master_server_log.txt").read_text(encoding="utf8", errors="replace")[:16384]
@@ -48,6 +75,13 @@ class LabEngine(HeadlessDSTSandbox):
         self.lock = None
 
     duo = False
+    trio = False
+
+    def send_lua(self, code: str) -> None:
+        if not self.trio:
+            return super().send_lua(code)
+        for line in _trio_reply_lines(code):
+            super().send_lua(line)
 
     def _acquire(self):
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -153,6 +187,10 @@ class LabEngine(HeadlessDSTSandbox):
         bound = self.run_dir / "bound-world.txt"
         expected = bound.read_text(encoding="ascii") if bound.exists() else ""
         mode = "true" if self.duo else "false"
+        if self.trio:
+            if not self.duo or self.character != "wickerbottom":
+                raise ValueError("Trio requires the farm host")
+            mode = '"trio"'
         # Startup mods can reserialize the offline user before LAB.start and
         # drop companion data. Load the exact file committed at checkpoint.
         pinned = getattr(self,"checkpoint_user",None)
@@ -162,12 +200,16 @@ class LabEngine(HeadlessDSTSandbox):
         bound.write_text(ready["world_id"], encoding="ascii")
         if self.duo:
             self.send_lua("LAB.pair()")
-            for slot in ("buddy2", "buddy1"):
+            slots = ("buddy2", "buddy1", "buddy4") if self.trio else ("buddy2", "buddy1")
+            for slot in slots:
                 self.wait_observed(lambda o: o.get("bound") and o.get("token"), member_id=slot, timeout=20)
-            self.send_lua('LAB.command("auto 双田协作，独立开荒，共享建家，育种并自然巨大化")')
+            if self.trio:
+                self.send_lua('LAB.command("auto 三人自主生存过冬，先保各自口粮照明、储肉、建锅和石火坑，育种照料农田，二十夜盘点")')
+            else:
+                self.send_lua('LAB.command("auto 双田协作，独立开荒，共享建家，育种并自然巨大化")')
             end = time.monotonic() + 20
             while time.monotonic() < end:
-                states = [self.bridge.member_call("observe", slot)["state"] for slot in ("buddy2", "buddy1")]
+                states = [self.bridge.member_call("observe", slot)["state"] for slot in slots]
                 if all(s.get("ready") and s.get("control",{}).get("enabled")
                        and s["control"].get("mode")=="autonomous" for s in states):
                     info = self.status()
@@ -196,7 +238,8 @@ class LabEngine(HeadlessDSTSandbox):
     def status(self):
         self.send_lua("LAB.status()")
         status = self.wait_event("STATUS", timeout=5)
-        if status["players"] not in ((1, 2) if self.duo else (1,)) or status["character"] != self.character:
+        expected = (1, 2, 3) if self.trio else (1, 2) if self.duo else (1,)
+        if status["players"] not in expected or status["character"] != self.character:
             raise RuntimeError("Single-player invariant failed")
         return status
 

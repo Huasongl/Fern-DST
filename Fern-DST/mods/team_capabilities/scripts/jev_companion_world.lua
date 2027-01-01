@@ -571,6 +571,15 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         return chosen
     end
+    -- Only a newly created NPC reaches this path. A full OnNewSpawn would
+    -- also register a human join and apply late-join / seasonal assistance.
+    local function give_spawn_items(a)
+        local items=a.starting_inventory
+        if items and #items>0 then
+            require("prefabs/player_common_extensions").GivePlayerStartingItems(a,items)
+        end
+        a.starting_inventory=nil
+    end
     function E.spawn_buddy(player,character)
         if not player.components.health or player.components.health:IsDead() or player:HasTag("playerghost") then
             return nil,"owner_not_alive"
@@ -606,6 +615,10 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             return nil,"invalid_spawned_companion"
         end
         a.Transform:SetPosition(sx,0,sz)
+        if not pcall(give_spawn_items,a) then
+            if a.Remove then a:Remove() end
+            return nil,"starting_inventory_failed"
+        end
         return a
     end
     local function inventory(a)

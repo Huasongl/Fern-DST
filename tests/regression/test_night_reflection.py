@@ -61,6 +61,50 @@ class NightReflectionTests(unittest.TestCase):
     def collect(self):
         return nr.collect(self.run, self.server, self.client, "abc", 9, memory=self.memory)
 
+    def review(self):
+        return nr.review_night(self.run, self.server, self.client, "abc", 9, memory=self.memory)
+
+    @patch.object(nr, "ask")
+    def test_only_failed_actor_retried_once_even_after_restart(self, ask):
+        seen = []
+        def answer(spec, sid, prompt):
+            seen.append(sid)
+            if sid == self.ids["buddy2"] and seen.count(sid) == 1:
+                raise RuntimeError("busy")
+            return dict.fromkeys(nr.FIELDS, "ok")
+        ask.side_effect = answer
+        first = self.collect()
+        self.assertIn("unavailable", first["reports"]["buddy2"])
+        fixed = self.review()
+        self.assertEqual(fixed["reports"]["buddy1"], first["reports"]["buddy1"])
+        self.assertEqual(fixed["reports"]["buddy2"]["result"], "ok")
+        self.assertEqual(fixed, self.review())
+        self.assertEqual(seen.count(self.ids["buddy1"]), 1)
+        self.assertEqual(seen.count(self.ids["buddy2"]), 2)
+
+    @patch.object(nr, "ask", side_effect=TimeoutError)
+    def test_cannot_retry_forever_or_mix_sessions(self, ask):
+        self.collect()
+        self.sessions.save("abc", "codex", "companion_buddy2", str(uuid4()))
+        with self.assertRaises(ValueError):
+            self.review()
+        self.assertEqual(ask.call_count, 2)
+        self.sessions.save("abc", "codex", "companion_buddy2", self.ids["buddy2"])
+        self.assertEqual(self.review(), self.review())
+        self.assertEqual(ask.call_count, 4)
+
+    @patch.object(nr, "ask", side_effect=RuntimeError)
+    def test_retry_does_not_overwrite_old_review_after_resume(self, ask):
+        first = self.collect()
+        def resume(spec, sid, prompt):
+            self.server.write_bytes(self.server.read_bytes() + b"Server Unpaused\n")
+            return dict.fromkeys(nr.FIELDS, "ok")
+        ask.side_effect = resume
+        with self.assertRaises(ValueError):
+            self.review()
+        saved = next((self.run / "reflections").glob("*.json"))
+        self.assertEqual(json.loads(saved.read_text(encoding="utf8")), first)
+
     @patch.object(nr, "ask")
     def test_no_historical_pause_or_wrong_world(self, ask):
         for bad in (b"Server Unpaused", b"Loading world: session/def/11\nServer Paused"):

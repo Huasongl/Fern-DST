@@ -51,6 +51,19 @@ local function rpc(payload, callback)
 end
 
 -- Reply callback expected by the upstream console transport.
+local partial
+function LAB.reply_part(id, index, final, piece)
+    if not pending[id] then return end
+    if index == 1 then partial = {id=id, parts={}} end
+    if not partial or partial.id ~= id or index ~= #partial.parts + 1 then return end
+    partial.parts[index] = piece
+    if final then
+        local raw = table.concat(partial.parts)
+        partial = nil
+        HEADLESS.http_reply(id, raw)
+    end
+end
+
 rawset(_G, "HEADLESS", {http_reply=function(id, raw)
     local cb = pending[id]
     pending[id] = nil
@@ -74,13 +87,71 @@ end
 
 function LAB.pair()
     assert(duo_mode)
-    client:summon("小克 wickerbottom",true)
-    client:summon("肥鱼 wendy")
+    client:summon("小克 wickerbottom",true,"buddy2")
+    client:summon("肥鱼 wendy",false,"buddy1")
+    if duo_mode=="trio" then client:summon("小妮 wathgrithr",false,"buddy4") end
+end
+
+-- A native actor without a network client does not keep the surrounding
+-- entities awake. Otherwise the bird spawner removes its birds next tick,
+-- before their normal landing, foraging and takeoff can run.
+function LAB.track_local_birds(spawner, players)
+    if not spawner or not spawner.SpawnBird or spawner._lab_local_birds then return end
+    local spawn = spawner.SpawnBird
+    local function near_player(bird)
+        for _, player in ipairs(players) do
+            if player:IsValid() and not player:HasTag("playerghost")
+                and bird:GetDistanceSqToInst(player) <= 32 * 32 then
+                return true
+            end
+        end
+        return false
+    end
+    spawner._lab_local_birds = true
+    function spawner:SpawnBird(...)
+        local bird = spawn(self, ...)
+        if bird and bird:IsValid() and bird:HasTag("bird") and near_player(bird) then
+            bird.entity:SetCanSleep(false)
+            local check
+            check = bird:DoPeriodicTask(1, function(inst)
+                if inst:IsInLimbo() or not near_player(inst)
+                    or (inst.components.health and inst.components.health:IsDead()) then
+                    check:Cancel()
+                    inst.entity:SetCanSleep(true)
+                end
+            end)
+        end
+        return bird
+    end
+end
+
+-- The offline lab loads the companion scripts directly, without modmain.
+-- Bind the same server-side shovel stroke to the already loaded Wilson graph.
+function LAB.install_level_action(G, player)
+    local graph = player.sg.sg
+    assert(G.TheWorld.ismastersim and graph.name == "wilson")
+    if G.ACTIONS.JEV_LEVEL_MOUND then
+        assert(graph.actionhandlers[G.ACTIONS.JEV_LEVEL_MOUND], "Unbound mound action")
+        return
+    end
+    require("jev_farm_grid").install(G, function(id, label, fn)
+        assert(id == "JEV_LEVEL_MOUND")
+        local action = G.Action()
+        action.id, action.str, action.fn = id, label, fn
+        G.ACTIONS[id], G.STRINGS.ACTIONS[id] = action, label
+        return action
+    end, function(name, handler)
+        assert(name == graph.name and handler.action == G.ACTIONS.JEV_LEVEL_MOUND)
+        graph.actionhandlers[handler.action] = handler
+    end)
 end
 
 function LAB.start(path, character, token, expected, duo, checkpoint_user)
     duo_mode=duo
     assert(#AllPlayers == 0 and TheWorld.ismastersim)
+    if duo == "trio" then
+        LAB.track_local_birds(TheWorld.components.birdspawner, AllPlayers)
+    end
     package.path = package.path .. ";" .. path .. "/?.lua"
     local Server = require("jev_companion_server")
     local World = require("jev_companion_world")
@@ -120,6 +191,7 @@ function LAB.start(path, character, token, expected, duo, checkpoint_user)
         TheWorld.components.playerspawner:SpawnAtNextLocation(TheWorld, actor)
     end
     actor.components.inventory:Open()
+    if duo == "trio" then LAB.install_level_action(_G, actor) end
     -- Walking across a narrow web can begin and end between RPC samples.
     actor:ListenForEvent("walkoncreep",function()
         local day=TheWorld.state.cycles+1
@@ -155,7 +227,7 @@ function LAB.start(path, character, token, expected, duo, checkpoint_user)
         HasTag=function(_, tag) return actor:HasTag(tag) end}
     local receive=LAB.deferred_channel(function(packet) client:receive(packet) end)
     local function reply(_, packet) receive(packet) end
-    local env = World.new(_G,reply,Client.validate_text,function(v) return #encode(v) end,nil,{duo_wicker=duo})
+    local env = World.new(_G,reply,Client.validate_text,function(v) return #encode(v) end,nil,{duo_wicker=duo==true,host_wicker=duo=="trio"})
     if duo then
         -- This isolated offline server has no connected Steam user. Only the
         -- exact native lab actor can own the party, never a network player.
@@ -171,7 +243,7 @@ function LAB.start(path, character, token, expected, duo, checkpoint_user)
     env.map_bind = function() return false,"headless_no_client_map" end
     server = Server.new_team(env)
     if duo and expected~="" then
-        assert(saved_partner and saved_partner.buddies and #saved_partner.buddies==1,"Missing lab partner snapshot")
+        assert(saved_partner and saved_partner.buddies and #saved_partner.buddies==(duo=="trio" and 2 or 1),"Missing lab partner snapshot")
         server:load(saved_partner,{})
     end
     client = Client.new_team({

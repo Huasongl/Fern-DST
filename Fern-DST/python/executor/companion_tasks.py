@@ -2211,6 +2211,14 @@ class CompanionTasks:
             target = task["target"]
             record = self.goals.records[task["id"]]
             reason = record.get("companion_deferred", "")
+            # A pond can temporarily disappear from the native offer after a
+            # catch. A revised board often keeps the next cast's original ID.
+            if target["type"] == "pond_fish":
+                if (reason == record["blocked"] == "pond_changed_refresh"
+                        and pond_offered(observed, target["pond_guid"])):
+                    self.clear_task_deferrals(task["id"])
+                    resumed = True
+                continue
             # Yield between strokes, never interrupt a native action or count a skipped cell.
             if target["type"] == "farm_plot":
                 actor = observed.get("buddy") or {}

@@ -9,6 +9,85 @@ HANDOFF_DISTANCE = 3
 _RESCUE = re.compile(r"送肉|接肉|取肉交接|接应送餐|送蛙腿|送口粮|送餐|送饭|送食|会合取肉|送肉食补给|救饥|(?:meat|food|leg|ration)[_ -]?(?:rescue|meet|delivery|handoff)|rescue[_ -]?(?:meat|food|leg|frog|ration)", re.I)
 
 
+def hunter_restock(row):
+    """Count the hunter's own portions even when nobody else has food."""
+    obs = row.get("observation") or {}
+    b = obs.get("buddy") or {}
+    inv = b.get("inventory")
+    return bool(obs.get("bound") and b.get("prefab") == "wathgrithr" and not b.get("dead")
+                and isinstance(inv, dict) and sum(_qty(inv.get(k)) for k in RATIONS) <= 1)
+
+
+def trio_provisions(members, slot):
+    """A carried portion is evidence of stock, never evidence of a handoff."""
+    hunter = members.get("buddy4") or {}
+    if not hunter_restock(hunter):
+        return
+    obs = hunter["observation"]
+    buddy = obs["buddy"]
+    world = (obs.get("world") or {}).get("world_id")
+    if not world:
+        return
+    def stock(actor):
+        bag = actor.get("inventory") or {}
+        return {p:_qty(bag[p]) for p in RATIONS if _qty(bag.get(p))}
+    portions = stock(buddy)
+    help_from = {}
+    for key, row in members.items():
+        peer = row.get("observation") or {}
+        b = peer.get("buddy") or {}
+        if (key == "buddy4" or not peer.get("bound") or b.get("dead") or peer.get("is_self")
+                or (peer.get("world") or {}).get("world_id") != world or not stock(b)):
+            continue
+        help_from[key] = {"随身":stock(b), "在交接距离":dist(buddy.get("position"), b.get("position")) <= HANDOFF_DISTANCE}
+    task = {
+        "buddy1":"自己有照明和口粮，小妮没肉时，先用姐姐和已有陷阱找已见的小猎物，第一份肉及时带回营地。保留一份小妮能吃的肉，优先用素食自给。"
+                 "在交接距离且双方安全时再给，核对入包，不等人。没攒下下一顿先别远行烧炭。",
+        "buddy2":"缺粮先看成熟菜和近处能摘的食物，短搜无果换来源。近营补石，复查地面和公箱的炭，先解决首锅和固定火点，再扩田。不要重复烧已够的炭。",
+        "buddy4":"清晨先找第一餐，先捡现肉、查陷阱、看当前猎物和队友新鲜目击。短搜无果换来源，不追未经确认能吃的节庆食品。趁有余粮继续近猎，先保下一顿再做其他事。火灭立刻复查附近活火，不反复跑旧火点。"
+                 "低饱食时让本地补餐优先，别在空塘间往返。"
+    }.get(slot)
+    return {"小妮随身肉食":portions,"队友持有未交接":help_from,"优先事项":task}
+
+
+def trio_food_review(members):
+    """Reserve the next free planning turn before the last meal runs out."""
+    row = members.get("buddy4") or {}
+    control = row.get("interaction") or {}
+    if (not hunter_restock(row) or row.get("paused") or row.get("is_self")
+            or row["observation"].get("is_self") or not control.get("enabled")
+            or control.get("mode") != "autonomous" or control.get("instruction") or control.get("messages")):
+        return set()
+    row["_avoid_blind_search"] = True
+    row["_trio_hunter"] = True
+    # An actual deficit can also prompt a carrier. It cannot suppress hunting.
+    return {"buddy4", *guard_meat_gap(members)}
+
+
+def guard_meat_gap(members):
+    """Report carried meat, not an offer or permission to send a courier."""
+    obs = (members.get("buddy4") or {}).get("observation") or {}
+    guard = obs.get("buddy") or {}
+    world = (obs.get("world") or {}).get("world_id")
+    if (not world or not obs.get("bound") or guard.get("prefab") != "wathgrithr"
+            or guard.get("dead") or not _valid(guard.get("hunger")) or not _valid(guard.get("hunger_max"))
+            or guard["hunger_max"] <= 0 or not 0 <= guard["hunger"] <= .35 * guard["hunger_max"]
+            or not isinstance(guard.get("inventory"), dict) or any(guard["inventory"].get(p) for p in RATIONS)):
+        return {}
+    carriers = {}
+    for slot, row in members.items():
+        peer = (row or {}).get("observation") or {}
+        actor = peer.get("buddy") or {}
+        if (slot == "buddy4" or not peer.get("bound") or row.get("is_self") or peer.get("is_self")
+                or actor.get("dead") or (peer.get("world") or {}).get("world_id") != world):
+            continue
+        stock = actor.get("inventory") or {}
+        portions = {p: _qty(stock.get(p)) for p in RATIONS if _qty(stock.get(p))}
+        if portions:
+            carriers[slot] = portions
+    return carriers
+
+
 def busy_for_sharing(row):
     return (row.get("active_task_id") or row.get("paused") or row.get("ready") is False or
             (row.get("interaction") or {}).get("instruction") or

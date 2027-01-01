@@ -2,6 +2,7 @@
 from team_capabilities.paths import PROJECT_ROOT
 from team_capabilities.observability.dialogue import file_for, remember, tail
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import base64, hashlib, json, os, re, shutil, subprocess, sys, threading, urllib.error, urllib.request
 from pathlib import Path
 from team_capabilities.runtime.buddy_config import (
@@ -88,6 +89,40 @@ _OPENAI_TARGET_SYNONYMS = {
     "use_existing_axe": ("equip", {"prefab": "axe"}),
     "equip_axe": ("equip", {"prefab": "axe"}),
 }
+
+
+def normalize_task_arguments(parsed):
+    """Repair only unambiguous compact arguments, before the full board checks."""
+    assignments = parsed.get("assignments") if isinstance(parsed, dict) else None
+    if not isinstance(assignments, dict):
+        return False
+    changed = False
+    for plan in assignments.values():
+        if not isinstance(plan, dict) or not isinstance(plan.get("tasks"), list):
+            continue
+        for task in plan["tasks"]:
+            if not isinstance(task, dict) or "target" in task:
+                continue
+            if task.get("type") == "refuel":
+                from common.refueling import FUEL_PREFABS
+                keys = [k for k in ("fuel_prefab", "prefab", "fuel") if k in task]
+                if not keys or keys == ["fuel_prefab"]:
+                    continue
+                fuel = task[keys[0]]
+                if any(task[k] != fuel for k in keys):
+                    raise ValueError("Conflicting refuel arguments. Specify only fuel_prefab.")
+                if isinstance(fuel, str) and fuel in FUEL_PREFABS:
+                    task["fuel_prefab"] = fuel
+                    task.pop("fuel", None)
+                    task.pop("prefab", None)
+                    changed = True
+            elif task.get("type") == "move_to":
+                radius = task.get("arrival_radius")
+                # A small overshoot can use a stricter stop without moving the target.
+                if type(radius) in (float, int) and 4 < radius <= 5:
+                    task["arrival_radius"] = 4
+                    changed = True
+    return changed
 
 
 def _normalize_openai_plan(parsed, context=None):
@@ -253,6 +288,27 @@ _installed_cli = None
 _install_lock = threading.Lock()
 
 
+@contextmanager
+def session_turn(sid, *, timeout=55, cancel=None):
+    """Serialize the planner and night reviewer for this CLI session only."""
+    if not sid:
+        yield
+        return
+    import time
+    from team_capabilities.voice.playback_gate import PlaybackGate
+    token = hashlib.sha256(sid.encode()).hexdigest()
+    gate = PlaybackGate(BASE / "logs" / "planner-locks" / (token + ".lock"))
+    deadline = time.monotonic() + timeout
+    while not gate.acquire():
+        if time.monotonic() >= deadline or (hasattr(cancel, "is_set") and cancel.is_set()):
+            raise TimeoutError("角色会话仍在使用")
+        time.sleep(.15)
+    try:
+        yield
+    finally:
+        gate.release()
+
+
 def _registered_codex():
     """Steam may have inherited a PATH from before a Store package update."""
     global _installed_cli
@@ -366,9 +422,10 @@ def backend_class(api):
 
             def _run(sid, text):
                 cmd = self._codex_cmd(spec, session_id=sid, persistent=persistent)
-                return api._run_cancellable(
-                    cmd + ["-"], input_text=text, cancel=cancel, timeout=timeout, cwd=str(BASE / "planner")
-                )
+                with session_turn(sid, timeout=timeout, cancel=cancel):
+                    return api._run_cancellable(
+                        cmd + ["-"], input_text=text, cancel=cancel, timeout=timeout, cwd=str(BASE / "planner")
+                    )
 
             active_sid = session_id if persistent else None
             code, out, err = _run(active_sid, full_prompt)
@@ -511,7 +568,18 @@ def backend_class(api):
             from team_capabilities.planning.solo_build import camp_facts, expedition_facts
             from team_capabilities.planning.garden_progress import team_gardens
             members = context["members"]
+            data["动作参数"] = "refuel 用 building_id 和 fuel_prefab 指定燃料，move_to 的 arrival_radius 为 0.5 到 4。"
             data["角色玩法"] = {k: character_play(row) for k, row in members.items()}
+            if cfg.get("managed_trio"):
+                from team_capabilities.camp.buddy_production_shift import kitchen_gap
+                from team_capabilities.planning.food_handoff import trio_provisions
+                for slot in context["request_ids"]:
+                    if brief := trio_provisions(members, slot):
+                        data.setdefault("三人口粮", {})[slot] = brief
+                    if gap := kitchen_gap(members[slot], members):
+                        data.setdefault("厨房备料估算", {})[slot] = gap
+                        data["建家优先"] = ("保命、补餐和照明优先。先做缺少的固定火点和第一口锅，"
+                                          "再扩第二块田。估算不代表已入包，按实物和可建位置分工。")
             if cfg.get("duo_host") in members:
                 data["房主"] = cfg["duo_host"]
             if len(context["request_ids"]) == 1:
@@ -532,6 +600,12 @@ def backend_class(api):
                                     "不专程碰头或等人。近身可救急。队友持有和箱存都不算入包，单件缺口不累加。"
                                     "能自给就发展家园，按田况照料已有作物。")
                 data["开荒与交接"] = expedition_facts(members, household)
+                if cfg.get("managed_trio"):
+                    from team_capabilities.planning.food_handoff import guard_meat_gap
+                    if carriers := guard_meat_gap(members):
+                        data["女武神缺肉"] = {"队友随身未交付": carriers,
+                            "建议": "小妮饱食低且无常规肉粮，先看眼前安全肉源。无果就沿安全路线返营，别反复向外盲搜。"
+                                   "带肉者留一份，注意照明，顺路回营烤熟。近身核实空闲和余量再给一份，按回执确认。"}
                 from team_capabilities.camp.buddy_warehouse import home_storage, storage_view
                 for slot in context["request_ids"]:
                     options = home_storage(storage_view(members, slot, cfg), slot, restricted_actions_for(slot, cfg))
@@ -589,13 +663,25 @@ def backend_class(api):
                                if job.get("status") == "blocked" and job.get("blocked_reason") == "ignitable_tree_found"]
                     if "ignite_tree" in restricted_actions_for(slot, cfg):
                         data.setdefault("制炭", {})[slot] = "当前配置禁用点树，可拾炭或砍焦树。"
-                    elif trees or blocked:
+                    elif trees or blocked or row.get("_burn_window"):
                         data.setdefault("制炭", {})[slot] = {
                             "可点树编号": trees, "有可用火把": torch, "找炭待重判": blocked,
+                            "离火后的短任务": (row.get("_burn_window") or (None, None))[1],
                             "选择": "发现活树不等于收炭。可自行决定用 ignite_tree，tree_guid 取当前可点树编号。"
+                                   "按缺口批量安排，逐棵点、退到安全处再复查。相邻会蔓延的树不要补点。"
+                                   "等烧完期间先做远离火线的短采集，或点另一棵安全隔离的树，不必等第一棵收炭。"
+                                   "保持原收炭目标，短任务不依赖收炭完成，树已烧完就优先回来收。"
                                    "如替换受阻任务，用 cancel_task_ids 只撤被替换的任务。离火后复查，砍焦树拾炭，按入包量补缺。",
                         }
                 if (obs.get("buddy") or {}).get("prefab")=="wathgrithr":
+                    from team_capabilities.planning.food_handoff import hunter_restock
+                    if hunter_restock(row):
+                        data["独立续粮"] = (
+                            "随身常规肉食已不足两份。照明和安全优先，趁还有余粮先补下一顿。"
+                            "先看能捡到的肉、可收的陷阱，再看近身兔、落单蛙或有装备和退路的孤立高脚鸟。"
+                            "猎场记录仅供复查。空塘查一次就换目标。无余粮时不要连发长途搜索，"
+                            "没到半饱优先近猎或回营接应，不去远塘、鸟巢碰运气。别追普通飞鸟。"
+                            "队友远处的肉不算到手。近身能交接才顺手接，核实入包和进食。")
                     from team_capabilities.combat.guard_equipment import gold_regions
                     data["已出过金的区域（到场复查）"]=gold_regions(row)[:4]
                     marks=(row.get("household") or {}).get("hunt_marks") or ()
@@ -696,6 +782,8 @@ def backend_class(api):
                         pass
                     raise
                 try:
+                    if normalize_task_arguments(raw):
+                        raw_json = json.dumps(raw, ensure_ascii=False)
                     validated = api.validate_team_plan(raw, sub_ctx, catalogs)
                     from team_capabilities.survival.buddy_evening import check_plan
                     try:
@@ -705,6 +793,11 @@ def backend_class(api):
                     for entry in validated["assignments"]:
                         from team_capabilities.camp.buddy_warehouse import storage_view
                         member_row = storage_view(sub_ctx["members"], entry["buddy_id"], self.local.cfg)
+                        if self.local.cfg.get("managed_trio"):
+                            from team_capabilities.combat.buddy_hunts import check_hunting_trip
+                            from team_capabilities.survival.trio_meals import limit_search
+                            check_hunting_trip(entry["plan"], member_row)
+                            limit_search(entry["plan"], member_row)
                         if self.local.cfg.get("independent_squad") or self.local.cfg.get("duo_wendy"):
                             from team_capabilities.planning.food_handoff import check_sharing
                             check_sharing(entry["plan"], entry["buddy_id"], sub_ctx["members"])

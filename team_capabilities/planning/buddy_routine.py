@@ -107,6 +107,14 @@ def next_job(row,slot,restricted,turn):
                 if source and safe(source):
                     return ("常驻伐木" if op=="CHOP" else "常驻采矿"),dict(take(p),source_prefabs=[source["prefab"]])
     if ("search" not in caps or "explore" in restricted or (w["phase"]=="dusk" and (w.get("seconds_until_next_phase") or 0)<65) or bag["goldnugget"]):return
+    # Visible pickups above still win. Give the planner a turn before another blind leg.
+    if guard and row.get("_avoid_blind_search"):
+        return
+    if (row.get("_lab_short_food") and slot in ("buddy1", "buddy2")
+            and b.get("hunger", 0) <= .30 * b.get("hunger_max", 1)):
+        # The bounded snack routine already covers emergency scouting. A fresh
+        # patrol every tick would keep the actor from ever asking for a new plan.
+        return
     dirs=("north","ne","east","se","south","sw","west","nw")
     targets=list(food) if hungry else []
     if not lit:targets.extend(p for p in ("twigs","cutgrass") if bag[p]<2)

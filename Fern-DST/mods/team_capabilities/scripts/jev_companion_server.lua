@@ -686,7 +686,6 @@ function M.new_team(env)
             end
             wrapped.spawn_buddy=function(player)
                 local a,reason=env.spawn_buddy(player,character)
-                if a and character=="wendy" and env.give_flower then env.give_flower(a) end
                 if a then a._jev_companion_id=id;a._jev_companion_name=slot.name end
                 return a,reason
             end

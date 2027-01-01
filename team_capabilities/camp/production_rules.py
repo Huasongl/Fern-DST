@@ -657,7 +657,7 @@ def _evaluate_recipe_node(
     manager_inv: dict[str, int],
     peer_allocatable: dict[str, int],
     node_status: dict[str, str],
-    solo_pot: bool = False,
+    prioritize_pot: bool = False,
 ) -> dict[str, Any]:
     rid = spec["recipe_id"]
     equipped = _equipped_prefabs(obs)
@@ -707,7 +707,7 @@ def _evaluate_recipe_node(
         from team_capabilities.execution.buddy_action_validator import ignition_options
         trees, torch = ignition_options(obs)
         # A tree makes this project actionable. It never counts as inventory.
-        if solo_pot or (trees and torch):
+        if prioritize_pot or (trees and torch):
             return _node(spec, "needs_materials", missing_materials=dict(needed),
                          handoff_from_peer=handoff, still_to_gather=still_missing,
                          resume_condition="按实际库存补木炭，可自主选安全树制炭，回营核实科技与配方后建锅",
@@ -865,6 +865,11 @@ def evaluate_production(
     center = home or portal_pt
     nearby = _nearby_buildings(obs, center)
     winter_prep = is_winter_prep(world)
+    trio_pot = (manager_slot == "buddy2" and (obs.get("buddy") or {}).get("prefab") == "wickerbottom"
+                and set(hh_members) == {"buddy1","buddy2","buddy4"} and hh.get("complete")
+                and world.get("world_id") and world["world_id"] == hh.get("world_id")
+                and not winter_prep and world.get("season") == "autumn"
+                and "cookpot" not in nearby and "cookpot" not in (hh.get("buildings") or ()))
 
     raw_manager_inv = (obs.get("buddy") or {}).get("inventory") or {}
     hh_mgr_avail = (hh_members.get(manager_slot) or {}).get("available") if isinstance(hh_members.get(manager_slot), dict) else None
@@ -1097,7 +1102,7 @@ def evaluate_production(
                 manager_inv=manager_inv,
                 peer_allocatable=peer_alloc,
                 node_status=node_status,
-                solo_pot=solo_pot,
+                prioritize_pot=solo_pot or trio_pot,
             )
 
         nodes.append(row)
@@ -1109,7 +1114,7 @@ def evaluate_production(
         if n["owner"] in ("camp_manager", "shared")
         and n["status"] in ("ready", "needs_materials")
     ]
-    if solo_pot:
+    if solo_pot or trio_pot:
         manager_next.sort(key=lambda n: n["id"] not in ("researchlab", "home_anchor", "firepit", "cookpot"))
     manager_next = manager_next[:3]
     hh_blocked = hh.get("blocked") if isinstance(hh.get("blocked"), dict) else {}

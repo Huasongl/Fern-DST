@@ -1,5 +1,35 @@
 """Smallholding policy. Derive a recommendation only from current native options."""
 from collections import Counter
+import math
+
+
+WEED_PRIORITY = ("weed_ivy", "weed_firenettle", "weed_forgetmelots", "weed_tillweed")
+
+
+def safe_weed(opts):
+    return next((r for name in WEED_PRIORITY for r in opts
+                 if r.get("action") == "farm_weed" and r.get("product") == name and r.get("id")), None)
+
+
+def near_farm(o):
+    """Leave the whole tile and a two-unit margin clear, including half-built plots."""
+    farm = o.get("farm") or {}
+    pos = (o.get("buddy") or {}).get("position") or {}
+    def point(p, prefix=""):
+        if isinstance(p, dict):
+            xy = (p.get(prefix+"x"), p.get(prefix+"z"))
+            if all(type(v) in (int, float) and math.isfinite(v) for v in xy):
+                return xy
+    centers = [point(p) for p in farm.get("grid") or ()]
+    centers.append(point(farm.get("tile")))
+    centers.extend(point(v, "tile_") for v in farm.get("giant_checks") or ())
+    centers.extend(point(v, "tile_") for v in farm.get("options") or ())
+    known = [c for c in centers if c is not None]
+    if not known:
+        return bool(farm.get("grid") or farm.get("near_home") and
+                    (farm.get("fields") or farm.get("has_field") or farm.get("plants")))
+    here = point(pos)
+    return not here or any(max(abs(here[0]-x), abs(here[1]-z)) <= 4 for x,z in known)
 
 # Seasons, nutrient draw at each transition (growth, compost, manure), water tier.
 CROPS = {
@@ -232,7 +262,10 @@ def field_plan(o,peer):
                 water if not tile.get('water_ready') else 0,seed)
     opts=f.get('options') or []
     def get(kind):return next((r for r in opts if r.get('action')==kind),None)
-    pick=(get('farm_gather') or get('farm_pick') or get('farm_split') or get('farm_water')
+    # Native farm_weed offers already check tags, plant stage, shovel and DIG.
+    # Soil debris shares the verb but does not outrank watering.
+    weed = safe_weed(opts)
+    pick=(weed or get('farm_gather') or get('farm_pick') or get('farm_split') or get('farm_water')
           or get('farm_fill') or get('farm_feed') or get('farm_weed') or get('farm_level') or get('farm_tend'))
     if f.get('empty_can') and not get('farm_fill'):
         plan['水源']='当前没看到可用的花园水井或淡水塘，暂缓浇水，不反复造壶或去海边'
@@ -301,7 +334,7 @@ def field_plan(o,peer):
     if not pick and opts and all('action' not in item for item in opts):pick=opts[0]
     if pick and '下一步' not in plan:
         plan['下一步']={'type':'farm_plot','plot_id':pick['id']}
-        strokes = queue_strokes(pick, f, bag, paired, count)
+        strokes = 1 if weed else queue_strokes(pick, f, bag, paired, count)
         if layout and pick.get("action")=="farm_sow":
             cells = sorted({r["cell"] for r in sow if r["seed"]==pick["seed"]})[:strokes]
             plan["下一步"]["cells"] = cells

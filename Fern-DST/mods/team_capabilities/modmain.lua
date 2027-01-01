@@ -103,7 +103,7 @@ local function install_server(world)
     local team=GetModConfigData("buddy_team") or "host_wicker_squad"
     local auto=(GetModConfigData("buddy_start") or "auto")=="auto"
     local opts={
-        host_wicker=team=="host_wicker_squad" and auto,
+        host_wicker=(team=="host_wicker_squad" or team=="host_wicker_trio") and auto,
         duo_wicker=team=="host_duo_wicker" and auto,
         solo_wicker=team=="host_wicker" and auto,
         host_wendy=(team=="host_wendy" or team=="host_duo" or team=="host_duo_wicker") and auto,

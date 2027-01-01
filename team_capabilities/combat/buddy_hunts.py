@@ -19,6 +19,14 @@ def point(p):
 def dist(a,b):
     return math.hypot(a["x"]-b["x"],a["z"]-b["z"]) if point(a) and point(b) else math.inf
 
+def speculative_detour(mark, pos, home, ratio):
+    """Don't let a low-reserve solo hunter chain stale scouting waypoints."""
+    if ratio >= .5 or mark.get("recent_frogs"):
+        return False
+    if not mark.get("remembered") and mark.get("kind") not in POIS:
+        return False
+    return dist(mark, pos) > 24 or (point(home) and dist(mark, home) > max(40, dist(pos, home)))
+
 def live_ponds(o):
     """Use the same current, local ponds for scouting and native casts."""
     world=(o.get("world") or {}).get("world_id")
@@ -41,6 +49,13 @@ def check_hunting_trip(plan,row):
         target=task.get("target") or {}
         kind=target.get("type")
         label=(str(task.get("id",""))+" "+str(task.get("title",""))).lower()
+        if kind=="attack" and guard_needs_protein(row):
+            prey=next((e for e in o.get("enemies") or ()
+                       if e.get("guid") and e["guid"]==target.get("target_guid")), {})
+            if ((prey.get("prefab") or target.get("prefab")) in {"crow","robin","robin_winter","canary"}
+                    and not prey.get("targeting_buddy") and not prey.get("targeting_owner")
+                    and not prey.get("asleep") and not prey.get("frozen")):
+                raise ValueError("Do not chase flying birds for emergency food. Pick up meat, check traps or hunt reachable ground prey.")
         if (kind=="drop_item" and ("mole" in label or "鼹鼠" in label) and guard_needs_protein(row)
                 and b.get("hunger",0)<=.25*(b.get("hunger_max") or 120)):
             raise ValueError("No bait detours while starving. Prioritize available meat and verified prey.")
@@ -379,12 +394,18 @@ def sister_window(row):
         return "hunt",5
 
 
+def _hunt_room(buddy, product=None):
+    """Aggregate prefab count includes backpack and gear. Prefer observed free slots."""
+    from team_capabilities.perception.buddy_household import inventory_room
+    return inventory_room(buddy, product)
+
+
 def guard_loot(row,restricted):
     """Bind a loose drop or a server-verified clear nest to its current GUID."""
     from team_capabilities.perception.safety import danger,safe_pick
     from team_capabilities.survival.buddy_sanity_health import _is_food_stale_or_spoiled
     o=row["observation"]; b=o["buddy"]; bag=b.get("inventory") or {}
-    if (danger(o) or len(bag)>=12 or "collect" not in o.get("capabilities",())
+    if (danger(o) or "collect" not in o.get("capabilities",())
             or {"inventory","collect"}.intersection(restricted)):return
     products=("meat","froglegs","drumstick","smallmeat","silk","monstermeat","spidergland","tallbirdegg")
     choices=[]
@@ -394,7 +415,7 @@ def guard_loot(row,restricted):
         if nest and (item.get("nest_lure") or (o.get("world") or {}).get("phase")!="day"
                      or any(e.get("prefab")=="tallbird" and e.get("health",1)>0 for e in o.get("enemies") or ())):
             continue
-        if (p not in products or not (nest or item.get("prefab")==p and item.get("kind")=="pickup")
+        if (p not in products or not _hunt_room(b,p) or not (nest or item.get("prefab")==p and item.get("kind")=="pickup")
                 or item.get("can_take") is not True or type(g) is not int or g<=0
                 or any(item.get(k) for k in ("owner","owner_guid","private","reserved","container_guid"))
                 or p in (row.get("unsafe_products") or ()) or p in (o.get("_team_claimed_products") or ())
@@ -670,7 +691,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     # meat-only teammate is running out or the return window is closing.
     continue_hunt=(strategy.get("job") in ("hunt","fish","silk") and load<5 and not (guard and inv.get("meat",0)>=2)
         and (guard or strategy.get("guard_days",0)>.4 or not any(inv.get(p) for p in MEAT))
-        and w.get("phase")=="day" and left>70+distance/3 and len(inv)<12
+        and w.get("phase")=="day" and left>70+distance/3 and _hunt_room(b)
         and b.get("hunger",0)>.55*(b.get("hunger_max") or 150)
         and b.get("health",0)>.50*(b.get("health_max") or 150)
         and b.get("sanity",0)>.35*(b.get("sanity_max") or 120)
@@ -755,8 +776,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
     staged = (guard and ratio <= .35 and row.get("_independent_cook") and guard_needs_protein(row)
               and b.get("health",0) >= .65*b["health_max"] and w["phase"]=="day"
               and combat and {"move","search","equip"}<=caps and not {"move","move_to","search"}.intersection(restricted))
-    if len(inv)>=12 and not ((staged or critical and row.get("_independent_cook"))
-                             and b.get("free_slots",15-len(inv))>0):return
+    if not _hunt_room(b):return
     if critical and not spear_hunt and (not guard_needs_protein(row) or (b.get("health") or 0)<.65*b["health_max"]):
         return
     if not guard and ratio<.50:return
@@ -856,7 +876,7 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
         bank = meal_bank(o,hh["hunt_marks"],gear,left)
         if bank:
             return bank
-    if critical and not spear_hunt or len(inv)>=12:
+    if critical and not spear_hunt or not _hunt_room(b):
         return
     types=POND_HUNT|{"tallbird","tallbirdnest"} if (armed or wendy_bird) else POND_HUNT
     if silk_run:
@@ -868,6 +888,8 @@ def route(row,slot,restricted,scouted=False,returned=None,*,attempt=0,tried=(),s
         candidates=[]
         for m in hh["hunt_marks"]:
             if m["kind"] not in types or m.get("frog_recheck_days"):continue
+            if row.get("_trio_hunter") and speculative_detour(m, pos, home, ratio):
+                continue
             ready_bank=(guard and row.get("_independent_cook") and m["kind"]=="pond"
                         and guard_needs_protein(row) and short and not frog_rain(o)
                         and not w.get("israining") and left>=150

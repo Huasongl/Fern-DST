@@ -139,6 +139,20 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.step(60))
         self.assertIsNone(self.f.key)
 
+    def test_lab_hungry_search_does_not_lock_onto_one_distant_bush(self):
+        self.r.update(_lab_short_food=True, unsafe_products=["berries_juicy"])
+        self.r["interaction"]["goal"]="自主合作生存"
+        self.o["buddy"].update(hunger=18)
+        self.o["world"]["day"]=9
+        self.f.patch(self.r,1)
+        self.f.search_count=2
+        task=self.f.patch(self.r,30)["tasks"][0]
+        self.assertEqual(task["target"],dict(type="explore",cells=4,stop_on_products=["berries","carrot"]))
+        self.assertLessEqual(task["search_budget_seconds"],14)
+        self.assertIsNone(self.f.patch(self.r,30,restricted={"explore"}))
+        self.f.search_count=4
+        self.assertIsNone(self.f.patch(self.r,30))
+
     def test_local_berry_search_and_blocked_alternative(self):
         self.r["interaction"]["goal"]="自主合作生存"
         self.o["buddy"].update(hunger=18)
@@ -199,6 +213,36 @@ class Tests(unittest.TestCase):
         self.r["interaction"]["messages"]=[]
         self.assertTrue(self.step(3))
         self.assertEqual(self.client.rpc.call_args.kwargs["board"]["assignments"]["buddy1"]["tasks"][0]["target"]["type"],"eat")
+
+    def test_trio_keeps_last_berry_for_pot_until_hungry(self):
+        self.r["interaction"]["goal"] = "自主合作生存"
+        self.o["buddy"].update(prefab="wendy", hunger=71.6, inventory={"green_cap": 2, "berries": 1})
+        pot = dict(building_id="building:12", phase="closed", items=[], contents_known=True)
+        recipe = dict(product="meatballs", ingredients=["berries","green_cap","green_cap","smallmeat"])
+        self.o["capabilities"].append("cook_meal")
+        self.o.update(foods=[food("berries")], camp_work=dict(available=True, fixtures=[pot], meals=[recipe]),
+                      places=dict(buildings=[dict(id="building:12", prefab="cookpot", status="observed")]))
+
+        def snack():
+            patch = f.Forager("buddy1").patch(self.r, 10)
+            return patch and patch["tasks"][0]["target"].get("type") == "eat"
+
+        self.assertTrue(snack())
+        self.r["_lab_short_food"] = True
+        self.assertFalse(snack())
+        self.o["camp_work"]["meals"].insert(0, dict(product="meatballs",
+            ingredients=["berries", "green_cap", "green_cap", "monstermeat"]))
+        self.assertFalse(snack())
+        self.o["buddy"]["inventory"]["smallmeat"] = 1
+        self.assertFalse(snack())
+        self.o["buddy"]["inventory"]["berries"] = 2
+        self.assertTrue(snack())
+        self.o["buddy"]["inventory"]["berries"] = 1
+        pot["phase"] = "cooking"
+        self.assertTrue(snack())
+        pot["phase"] = "closed"
+        self.o["buddy"]["hunger"] = 12
+        self.assertTrue(snack())
 
     def test_eat_under_active_light_only(self):
         self.r["interaction"]["goal"]="自主合作生存"

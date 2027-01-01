@@ -58,7 +58,7 @@ for _,entry in ipairs(env.configuration_options) do
     end
 end
 assert(not choices.host_squad and not choices.host_wendy_squad)
-for _,name in ipairs({"host_wendy","host_duo","host_duo_wicker","duo","squad","feiyu",opts.buddy_team}) do
+for _,name in ipairs({"host_wendy","host_duo","host_duo_wicker","host_wicker_trio","duo","squad","feiyu",opts.buddy_team}) do
     assert(choices[name],name)
 end
 local function check_roster(preset,size,owner)
@@ -66,12 +66,14 @@ local function check_roster(preset,size,owner)
     local c={control={revision=0},deleting={},children={},summon_queue={},roster={}}
     function c:fetch_roster(cb) cb(true) end
     local names={"肥鱼","小克","阿吉","小妮"}
-    local prefabs={"wendy",(preset=="host_wicker_squad" or preset=="host_duo_wicker") and "wickerbottom" or "wilson","winona","wathgrithr"}
-    function c:summon(name,managed)
-        local i=#self.roster+1
-        assert(i<=size and managed==(i==owner) and name==names[i].." "..prefabs[i])
+    local prefabs={"wendy",(preset=="host_wicker_squad" or preset=="host_wicker_trio" or preset=="host_duo_wicker") and "wickerbottom" or "wilson","winona","wathgrithr"}
+    function c:summon(name,managed,preset_id)
+        local n=#self.roster+1
+        local i=(preset=="host_wicker_trio" and n==3) and 4 or n
+        assert(n<=size and managed==(i==owner) and name==names[i].." "..prefabs[i])
         local id="buddy"..i
-        self.roster[i]={id=id,name=names[i],bound=true,guid=i}
+        assert(preset_id==id)
+        self.roster[n]={id=id,name=names[i],bound=true,guid=i}
         self.children[id]={team_name=names[i],token="ok",control={revision=0},requests={},ready=yes,
             snapshot={buddy_id=id,buddy_name=names[i],buddy={guid=i,prefab=prefabs[i]},
                 host_manager=managed,owner={guid=owner}}}
@@ -82,15 +84,44 @@ local function check_roster(preset,size,owner)
     assert(team.done and c.started)
 end
 check_roster(opts.buddy_team,4,2)
+check_roster("host_wicker_trio",3,2)
 check_roster("host_duo",2,1)
 check_roster("host_duo_wicker",2,1)
 check_roster("host_duo_wicker",2,2)
 check_roster("host_wendy",1,1)
 check_roster("squad",4,5)
+-- Exercise the real client allocator. The third member needs buddy4 even
+-- when the lower, unused Winona slot is free.
+do
+    local Client=require("jev_companion_client")
+    local function new_team(roster)
+        local c=Client.new_team{nonce="trio", now=function() return 0 end,
+            notice=function(text) assert(text:find("占用")) end, send=function() end}
+        c.roster=roster
+        function c:fetch_roster(cb) cb(true) end
+        return c
+    end
+    local roster={{id="buddy1",name="肥鱼"},{id="buddy2",name="小克"}}
+    local trio=new_team(roster)
+    assert(trio:summon("小妮 wathgrithr",false,"buddy4"))
+    assert(trio.children.buddy4 and not trio.children.buddy3)
+    local manual=new_team(roster)
+    assert(manual:summon("阿吉 winona",false))
+    assert(manual.children.buddy3 and not manual.children.buddy4)
+    local occupied=new_team({{id="buddy4",name="其他伙伴"}})
+    occupied:summon("小妮 wathgrithr",false,"buddy4")
+    assert(not next(occupied.children) and not occupied.summon_pending)
+    assert(not occupied:summon("小妮 wathgrithr",false,"self"))
+end
 local warned=false
 local bad={TheNet={GetIsHosting=yes,IsDedicated=no},ThePlayer={prefab="wilson"}}
 assert(not Start.host(bad,function(k) return opts[k] end,function() warned=true end))
 assert(warned)
+local function trio_options(k)
+    if k=="buddy_team" then return "host_wicker_trio" end
+    return opts[k]
+end
+assert(not Start.host(bad,trio_options,function(msg) assert(msg:find("薇克巴顿")) end))
 for _,old in ipairs({"host_wendy_squad","host_squad"}) do
     local msg
     assert(not Start.host(bad,function(k) if k=="buddy_team" then return old end return opts[k] end,
@@ -99,6 +130,7 @@ for _,old in ipairs({"host_wendy_squad","host_squad"}) do
 end
 local owner={prefab="wickerbottom",userid="host"}
 local hostenv={ThePlayer=owner,TheNet={GetIsHosting=yes,IsDedicated=no},TheWorld={},pcall=function() return true,string.rep("a",64) end}
+assert(Start.host(hostenv,trio_options,error))
 local W=require("jev_companion_world")
 local manager=W.new(hostenv,nil,nil,nil,nil,{host_wicker=true})
 assert(manager.is_host_manager(owner))

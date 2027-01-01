@@ -11,7 +11,7 @@ from collections import Counter
 import math
 from typing import Any, Iterable
 
-from team_capabilities.food.buddy_fields import CROPS, NEXT, SEASONS, SEEDS, SOURCES, balance, field_plan, stock as seed_stock
+from team_capabilities.food.buddy_fields import CROPS, NEXT, SEASONS, SEEDS, SOURCES, balance, field_plan, safe_weed, stock as seed_stock
 
 # Crop produce sets (never includes seeds).
 CROP_PRODUCE: frozenset[str] = frozenset(CROPS.keys())
@@ -1331,7 +1331,8 @@ def evaluate_harvest_cycle(
         )
 
     # 7. Wait-growth stage (crops growing in field; surface native tending/watering/feeding/weeding).
-    care_opt = get_opt("farm_water") or get_opt("farm_fill") or get_opt("farm_feed") or get_opt("farm_weed") or get_opt("farm_level") or get_opt("farm_tend")
+    care_opt = (safe_weed(opts) or get_opt("farm_water") or get_opt("farm_fill") or get_opt("farm_feed")
+                or get_opt("farm_weed") or get_opt("farm_level") or get_opt("farm_tend"))
     missing_nutrients = _missing_nutrient_details(tile)
     dry_count = _pos_int(farm.get("dry"))
     untended_count = _pos_int(farm.get("untended"))

@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 from team_capabilities.paths import FERN_PYTHON, FERN_ROOT
-from team_capabilities.planning.model_backend import backend_class
+from team_capabilities.planning.model_backend import backend_class, session_turn
 from team_capabilities.runtime.buddy_config import backend_for, buddy_slots, load_config
 
 if str(FERN_PYTHON) not in sys.path:
@@ -65,15 +65,23 @@ def ask(spec, sid, prompt, *, usage=None):
     return report
 
 
-def collect(run, server, client, world, day, *, memory=None):
+def collect(run, server, client, world, day, *, memory=None, retry_pause=None):
     token = pause_key(server, client, world, day)
     if not token:
         raise ValueError("当前世界或自动暂停与指定夜晚不符")
     folder = run / "reflections"
     folder.mkdir(exist_ok=True)
     out = folder / f"{world}-day{day:02d}-{token}.json"
-    if out.exists():
-        return json.loads(out.read_text(encoding="utf8"))
+    previous = json.loads(out.read_text(encoding="utf8")) if out.exists() else None
+    if retry_pause is not None and (token != retry_pause or previous is None):
+        raise ValueError("重试前暂停或原复盘已变化")
+    if previous is not None:
+        if retry_pause is None or previous.get("retry_attempted"):
+            return previous
+        retry = {slot for slot, report in previous["reports"].items()
+                 if report.get("unavailable") in ("RuntimeError", "TimeoutError")}
+        if not retry:
+            return previous
     cfg = load_config(run / "team_config.json")
     roles = run / "roles" / hashlib.sha256(world.encode()).hexdigest()[:16]
     sessions = api.SessionStore(root=memory or FERN_ROOT / "data/agent_memory")
@@ -119,18 +127,60 @@ def collect(run, server, client, world, day, *, memory=None):
             + json.dumps(snapshots, ensure_ascii=False)
         )
         try:
-            return ask(spec, sid, prompt)
+            with session_turn(sid):
+                if (sessions.get(world, "codex", "companion_" + slot) != sid
+                        or pause_key(server, client, world, day) != token):
+                    return {"unavailable": "等待期间暂停或会话已变化"}
+                return ask(spec, sid, prompt)
         except Exception as exc:
             return {"unavailable": type(exc).__name__}
 
-    # Exclusive claim before any CLI turn, even if the poller is restarted.
-    claim = out.with_suffix(".started")
-    claim.touch(exist_ok=False)
-    with ThreadPoolExecutor(max_workers=max(1, len(targets))) as pool:
-        reports.update(zip(targets, pool.map(reflect, targets)))
-    result = dict(world=world, day=day, pause=token, observed=snapshots, reports=reports)
+    # A failed invocation can coincide with an in-flight game plan. Keep the
+    # original review intact until the replacement is complete and verified.
+    fingerprints = {s: hashlib.sha256(sid.encode()).hexdigest() for s, (_, sid) in targets.items()}
+    slots = list(targets)
+    if previous is not None:
+        if (previous.get("world") != world or previous.get("day") != day
+                or previous.get("pause") != token or previous.get("observed") != snapshots
+                or previous.get("sessions", fingerprints) != fingerprints
+                or set(previous["reports"]) != set(reports) | set(targets)):
+            raise ValueError("复盘现场或会话已变化")
+        slots = [s for s in targets if s in retry]
+        if not slots:
+            return previous
+        reports = dict(previous["reports"])
+    claim = out.with_suffix(".retrying" if previous is not None else ".started")
+    try:
+        claim.touch(exist_ok=False)
+    except FileExistsError:
+        if previous is not None:
+            return json.loads(out.read_text(encoding="utf8"))
+        raise
+    if (json.loads(out.read_text(encoding="utf8")) if out.exists() else None) != previous:
+        claim.unlink()
+        return json.loads(out.read_text(encoding="utf8"))
+    with ThreadPoolExecutor(max_workers=max(1, len(slots))) as pool:
+        reports.update(zip(slots, pool.map(reflect, slots)))
+    if (pause_key(server, client, world, day) != token or any(
+            sessions.get(world, "codex", "companion_" + s) != targets[s][1] for s in slots)):
+        claim.unlink()
+        raise ValueError("复盘期间暂停或会话已变化")
+    result = dict(world=world, day=day, pause=token, observed=snapshots, reports=reports, sessions=fingerprints)
+    if previous is not None:
+        result["retry_attempted"] = slots
     claim.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf8")
     claim.replace(out)
+    return result
+
+
+def review_night(run, server, client, world, day, *, memory=None):
+    """Run once and recover transient missing reports once per pause."""
+    result = collect(run, server, client, world, day, memory=memory)
+    if not result.get("retry_attempted") and any(
+            r.get("unavailable") in ("RuntimeError", "TimeoutError") for r in result["reports"].values()):
+        if pause_key(server, client, world, day) != result["pause"]:
+            raise ValueError("自动暂停已变化")
+        return collect(run, server, client, world, day, memory=memory, retry_pause=result["pause"])
     return result
 
 
@@ -143,6 +193,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.world) or args.day < 1:
         parser.error("invalid world or day")
-    result = collect(args.run, args.cluster / "Master/server_log.txt",
+    result = review_night(args.run, args.cluster / "Master/server_log.txt",
                      args.cluster.parents[1] / "client_log.txt", args.world, args.day)
     print(json.dumps(result["reports"], ensure_ascii=False))

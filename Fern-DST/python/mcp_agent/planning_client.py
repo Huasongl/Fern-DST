@@ -213,6 +213,10 @@ class PlanningClient:
                 raise
             self.versions.pop(identity, None)
 
+    async def _dispatch_independent(self, snapshot, requested):
+        """An external controller may manage separate autonomous sessions."""
+        return False
+
     async def cycle(self):
         snapshot = await self.rpc("get_planning_state")
         if snapshot.get("paused"):
@@ -272,6 +276,8 @@ class PlanningClient:
             and (self.marker(row) != self.handled.get(identity)
                  or identity in self.blocked_until and time.monotonic() >= self.blocked_until[identity])
         ]
+        if await self._dispatch_independent(snapshot, requested):
+            return
         if requested:
             for identity in requested:
                 self.blocked_until.pop(identity, None)

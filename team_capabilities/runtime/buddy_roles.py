@@ -1,6 +1,7 @@
 """Local multi-slot mailbox router. No model keys, network listener, or executable payloads."""
 from team_capabilities.paths import PROJECT_ROOT, role_state_dir
 import hashlib
+import math
 import json
 from pathlib import Path
 import time
@@ -134,6 +135,7 @@ class Router:
         self.queried = set()
         self.channels = {}
         self.drops = {}
+        self.discards = {}
         self.split = False
         self.threat = ThreatTracker()
         self.hunts = HuntBoard()
@@ -178,6 +180,40 @@ class Router:
         while len(saved)>24:
             del saved[next(iter(saved))]
 
+    def _guard_discards(self, slot, row, now):
+        """Ignore freshly discarded clutter near the drop, never a player's order."""
+        o = row.get("observation") or {}
+        b = o.get("buddy") or {}
+        pos = b.get("position") or {}
+        if b.get("dead") or not o.get("bound"):
+            self.discards.pop(slot, None)
+            return
+        ctrl = row.get("interaction") or {}
+        if ctrl.get("mode") != "autonomous" or ctrl.get("instruction"):
+            return
+        if not all(type(pos.get(k)) in (float,int) and math.isfinite(pos[k]) for k in ("x","z")):
+            return
+        tasks = (row.get("current_task_board") or {}).get("tasks") or ()
+        previous = self.discards.setdefault(slot, {})
+        current = set()
+        for task in tasks:
+            target = task.get("target") or {}
+            if (task.get("status") != "done" or not task.get("id") or not target.get("prefab")
+                    or target.get("type") not in ("drop_item", "drop_item_stack")):
+                continue
+            key = (b.get("guid"), task["id"])
+            current.add(key)
+            previous.setdefault(key, (now, pos["x"], pos["z"], target["prefab"]))
+        avoid = set(row.get("unsafe_products") or ())
+        for key,(stamp,x,z,item) in list(previous.items()):
+            if key[0] != b.get("guid") or now < stamp or (now-stamp >= 20 and key not in current):
+                del previous[key]
+            elif now-stamp < 20 and math.hypot(x-pos["x"],z-pos["z"]) <= 4:
+                if item in ("pinecone","twiggy_nut","ash","stinger","rottenegg","spoiled_food"):
+                    avoid.add(item)
+        if avoid:
+            row["unsafe_products"] = sorted(avoid)
+
     def update(self, rows, now):
         from team_capabilities.camp.buddy_camp import PORTALS
 
@@ -185,8 +221,10 @@ class Router:
         key = hashlib.sha256(str(world).encode()).hexdigest()[:16]
         for row in rows.values():
             row.pop("unsafe_products",None)
+            row.pop("_near_team_farm",None)
         if key != self.key:
             self.drops.clear()
+            self.discards.clear()
             self.threat.reset()
             self.hunts = HuntBoard()
             self.key = key
@@ -202,6 +240,14 @@ class Router:
             for row in rows.values():
                 row.update(household={}, role_history=[], camp_portal=None)
             return
+        from team_capabilities.food.buddy_fields import near_farm
+        fields = [r["observation"]["farm"] for r in rows.values()
+                  if (r.get("observation") or {}).get("farm")]
+        for row in rows.values():
+            buddy = row["observation"].get("buddy")
+            if any(near_farm(dict(buddy=buddy, farm=f)) for f in fields
+                   if f.get("grid") or f.get("tile") or f.get("giant_checks")):
+                row["_near_team_farm"] = True
         try:
             state = self.household.update(rows, now)
         except (TypeError, ValueError, AttributeError, KeyError, ArithmeticError):
@@ -268,6 +314,8 @@ class Router:
                 state["opening_bill"]=opening_bill(rows)
             except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError):
                 state["opening_bill"]={}
+        for slot,row in rows.items():
+            self._guard_discards(slot, row, now)
         if state:
             try:
                 from team_capabilities.survival.buddy_evening import tent_assignments

@@ -284,6 +284,9 @@ class Production(unittest.TestCase):
 
 @unittest.skipIf(LuaRuntime is None,"requires Lua 5.1 through lupa")
 class NativeIgnition(unittest.TestCase):
+    def test_companion_starting_inventory(self):
+        LuaRuntime(unpack_returned_tuples=True).execute("dofile('tests/regression/starting_inventory.lua')")
+
     def test_farm_water_sources(self):
         lua = LuaRuntime(unpack_returned_tuples=True)
         lua.execute('package.path="Fern-DST/mods/team_capabilities/scripts/?.lua;"..package.path')

@@ -325,7 +325,7 @@ def _loose_ore(row, pos, radius=15):
             and math.hypot(pos["x"]-row["x"], pos["z"]-row["z"]) <= radius + .1)
 
 
-def idle_leg(o, slot, previous, *, search=None):
+def idle_leg(o, slot, previous, *, search=None, managed_hunter=False):
     """Last resort after a finished local board failed to hand off to another job."""
     b=o.get("buddy") or {}
     w=o.get("world") or {}
@@ -360,7 +360,10 @@ def idle_leg(o, slot, previous, *, search=None):
             if p.get("id") and number(p.get("x")) and number(p.get("z"))]
     vision=dict(o,perception={"hazards":hazards},work_targets=points)
     blocked=exposed_resources(vision) | set(o.get("_team_claimed_guids") or ())
-    if "collect" not in caps or len(b.get("items") or [])>=14:return
+    slots=b.get("free_slots")
+    room=(slots+(b.get("pack_free_slots") or 0)>0 if type(slots) is int
+          else len(b.get("items") or [])<14)
+    if "collect" not in caps or not room:return
     targets=[p for p in targets if p not in (o.get("_team_claimed_products") or ())]
     if not targets:return
     mapped=search and (o.get("perception") or {}).get("cell_size")==CELL and w.get("world_id")
@@ -371,6 +374,15 @@ def idle_leg(o, slot, previous, *, search=None):
           and all(number(v.get(k)) for k in ("x","z","distance")) and 0<=v["distance"]<=_resource_radius(o)
           and not (mapped and search.shore_check(v["x"],v["z"]))]
     if near:return "collect",{"target_guid":min(near)[2]}
+    # The trio planner chooses hunting grounds. A speculative idle leg can
+    # move the actor away from the very position used for that decision.
+    if managed_hunter and guard and hungry:return
+    # Don't run past the cooker while holding a meal that requires it.
+    if (hungry and any(bag.get(p) for p in ROAST_ONLY_MEATS)
+            and any(f.get("lit") and not f.get("is_cold") and f.get("prefab") in ("campfire","firepit")
+                    and number(f.get("distance")) and 0<=f["distance"]<=3
+                    for f in (o.get("refueling") or {}).get("targets") or ())):
+        return
     if "search" not in caps or (search and search.retry_deferred("@idle_supply")):return
     if mapped:
         offered=[p for p in points if p["guid"] not in blocked]
@@ -991,6 +1003,33 @@ def _emergency_pick(o, skip):
         return "collect", dict(target_guid=min(options)[2])
 
 
+def _cooking_radius(o):
+    """Allow outer rings only on a safe daylight cooking stop."""
+    b = o.get("buddy") or {}
+    if (b.get("prefab") == "wathgrithr" and (o.get("world") or {}).get("phase") == "day"
+            and _trail_clear(o) and not (o.get("perception") or {}).get("hazards")
+            and b["hunger"] <= .25*b["hunger_max"]
+            and any((b.get("inventory") or {}).get(k) for k in ROAST_ONLY_MEATS)):
+        return 5
+    return 2.5
+
+
+def _guard_bite(b, food):
+    """Allow one fresh non-damaging portion before starvation, with sanity in reserve."""
+    if (b.get("prefab") != "wathgrithr" or food.get("prefab") not in ROAST_ONLY_MEATS
+            or not 0 <= b["hunger"] <= .15*b["hunger_max"]
+            or food.get("freshness") != "fresh" or food.get("stale") or food.get("spoiled")
+            or food.get("container_guid") or not (b.get("inventory") or {}).get(food["prefab"])
+            or food.get("count", 1) <= 0):
+        return False
+    sanity, maximum = b.get("sanity"), b.get("sanity_max")
+    cost = food.get("sanity_delta")
+    affordable = (number(sanity) and number(maximum) and maximum > 0 and number(cost)
+                  and sanity + min(0, cost) >= .30*maximum)
+    return ((affordable or b["hunger"] == 0) and food.get("health_delta", -1) >= 0
+            and food.get("hunger_delta", 0) > 0)
+
+
 def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False, skip=()):
     """Interrupt chores for a safe meal, even when the model requested the fire."""
     if now<retry or "eat" not in o.get("capabilities",()):return
@@ -1011,7 +1050,7 @@ def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False, skip=()
     recent=(last_build is not None and 0<=now-last_build<6) or done_fire
     solo_roast=bool(not has_teammates and o.get("host_manager") and b.get("prefab")=="wendy" and (done_fire or near_fire))
     bag = b.get("inventory") or {}
-    urgent = b["hunger"] <= .10 * b["hunger_max"]
+    urgent = b["hunger"] <= (.15 if b.get("prefab") == "wathgrithr" else .10) * b["hunger_max"]
     nut = bool(bag.get("acorn") and o.get("can_roast_acorn") is True)
     if solo_roast:
         if b["hunger"]>=.6*b["hunger_max"]:return
@@ -1023,6 +1062,12 @@ def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False, skip=()
         if t.get("type") not in ("eat", "hunger_ratio"):
             continue
         item = t.get("prefab")
+        if (t.get("type") == "eat" and item in ROAST_ONLY_MEATS and bag.get(item)
+                and not near_fire and not recent and has_teammates
+                and b.get("prefab") == "wathgrithr" and t.get("count",1) == 1):
+            # A pending single meat order without a cooker cannot suppress
+            # the fire preparation needed to execute that order.
+            continue
         if not urgent or t["type"] == "hunger_ratio" or (bag.get(item)
                 and (near_fire or (item != "acorn" and item not in ROAST_ONLY_MEATS))):
             return
@@ -1040,10 +1085,25 @@ def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False, skip=()
     if choice and choice[0]=="eat":
         p=choice[1]
     else:
+        # Still request the native roast. The server checks for a real fire
+        # first, then rechecks health, sanity and freshness at the bite.
+        if not near_fire and not recent and not any(f["distance"] <= 6 for f in fires):
+            bite = next((f for f in foods if _guard_bite(b, f)), None)
+            if bite:
+                return "eat", dict(prefab=bite["prefab"], total_count=1,
+                                   roast_nearby=True, task_key=uuid.uuid4().hex)
         p=next((f["prefab"] for f in foods if f.get("prefab") in ROAST_ONLY_MEATS
                 and (b.get("inventory") or {}).get(f["prefab"]) and not f.get("container_guid")
                 and not f.get("spoiled") and not f.get("stale") and f.get("count",1)>0
                 and f.get("hunger_delta",0)>0 and f.get("health_delta",-1)>=0),None)
+        if not p and near_fire and has_teammates and b.get("prefab") == "wathgrithr":
+            # Native COOK can use stale meat. Lua rejects the raw bite if
+            # the cooker disappears, so never extend the raw-food exception.
+            p=next((f["prefab"] for f in o.get("foods") or ()
+                    if f.get("prefab") in ROAST_ONLY_MEATS and f["prefab"] not in reserved
+                    and bag.get(f["prefab"],0)>need[f["prefab"]] and f.get("freshness")=="stale"
+                    and not f.get("spoiled") and not f.get("container_guid") and f.get("count",1)>0
+                    and f.get("health_delta",-1)>=0 and f.get("hunger_delta",0)>0),None)
         if not p and nut and not nut_reserved:
             p = "acorn"
         if b["hunger"] <= .20*b["hunger_max"] and not (p and (near_fire or recent)):
@@ -1081,7 +1141,10 @@ def field_meal(o, tasks, now, last_build, retry, *, has_teammates=False, skip=()
                     and _ready_recipe(o,("campfire",),placement=True)):
                 pos=b.get("position") or {}
                 if number(pos.get("x")) and number(pos.get("z")):
-                    return "place",dict(recipe_id="campfire",x=pos["x"],z=pos["z"],radius=2.5)
+                    # Native placement tries 2 and 2.5 first, then the next
+                    # rings in this same request. Do not widen a player order.
+                    radius = _cooking_radius(o) if p in ROAST_ONLY_MEATS else 2.5
+                    return "place",dict(recipe_id="campfire",x=pos["x"],z=pos["z"],radius=radius)
             return
     args=dict(prefab=p,total_count=1,task_key=uuid.uuid4().hex)
     if p in ROAST_ONLY_MEATS or p=="acorn":args["roast_nearby"]=True
@@ -1597,7 +1660,7 @@ class ActorRunner:
                 if action["status"] == "completed" and (action.get("reason") in {
                         "one_item_transferred", "one_item_dropped", "inventory_increased", "equipped", "unequipped",
                         "work_progressed", "work_finished", "new_structure_observed", "arrived", "building_arrived",
-                        "target_killed", "combat_progressed", "rabbit_trap_set", "pot_loaded", "pot_started", "tree_ignited",
+                        "target_killed", "combat_progressed", "rabbit_trap_set", "pot_loaded", "pot_started", "tree_ignited", "fish_caught",
                         "water_refilled","weed_removed","mound_levelled","giant_split","farm_loot_stored","giant_on_ground","tended","fertilized_soil","watered","plow_deployed", "tilled", "sown", "produce_in_inventory", "food_eaten", "healed", "fuel_added"}
                         or str(action.get("reason") or "").startswith("meal_harvested:")):
                     self.failures = 0  # Only real progress breaks a consecutive failure streak.
@@ -1827,7 +1890,10 @@ class ActorRunner:
                     return
                 if terminal and time.monotonic()-self.idle_since>=6:
                     self.idle_since=time.monotonic()
-                    step=idle_leg(observed,self.buddy_id,self.idle_points,search=self.tasks.search)
+                    trio = (self.buddy_id == "buddy4" and self.team_positions_provider
+                            and set(self.team_positions_provider()) == {"buddy1","buddy2","buddy4"})
+                    step=idle_leg(observed,self.buddy_id,self.idle_points,search=self.tasks.search,
+                                  managed_hunter=bool(trio))
                     if step:
                         op,args=step
                         action=await self.rpc("buddy_action",op=op,observation_id=packet["observation_id"],args=args)
@@ -2102,7 +2168,7 @@ class ActorRunner:
                     pos=(observed.get("buddy") or {}).get("position") or {}
                     if (number(pos.get("x")) and number(pos.get("z"))
                             and math.hypot(pos["x"]-args["x"],pos["z"]-args["z"])<=.25):
-                        args=dict(args,radius=min(2.5,args["radius"]))
+                        args=dict(args,radius=min(_cooking_radius(observed),args["radius"]))
                 if field_fire and self.field_built is not None and 0<=self.task_time()-self.field_built<45:
                     self.continue_other_tasks(task["id"],"field_fire_already_placed",keep_blocked=True)
                     self.external_review_reason="field_fire_already_placed"

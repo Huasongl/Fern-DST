@@ -12,7 +12,7 @@ from team_capabilities.runtime.buddy_config import buddy_slots, camp_manager_slo
 from team_capabilities.camp.buddy_foundation import idle_foundation, survival_goal, can_work_at_cap
 from team_capabilities.survival.buddy_evening import at_camp, light, spare_torch, spectator
 from team_capabilities.runtime.buddy_roles import Router
-from team_capabilities.food.buddy_fields import field_plan
+from team_capabilities.food.buddy_fields import field_plan, near_farm
 from team_capabilities.expedition.buddy_ponds import PondDispatch, TITLES as POND_TITLES
 from team_capabilities.combat.buddy_hunts import field_food, guard_needs_protein, guard_short, optional_watch, sister_window, wait_for_frog
 from team_capabilities.camp.buddy_camp_dispatch import CAMP_PREFIX, CampDispatch, camp_constraint, duplicate_build, on_duty, needs_rescue, expedition_view
@@ -109,6 +109,8 @@ def clear_pack_clutter(row, slot, restricted):
     slots = b.get("free_slots")
     if not isinstance(slots, int):
         slots = max(0, 15 - max(len(inv), len(b.get("items") or ())))
+    if type(b.get("pack_free_slots")) is int:
+        slots += max(0, b["pack_free_slots"])
     caps = set(o.get("capabilities") or ())
     all_tasks = (row.get("current_task_board") or {}).get("tasks") or []
     hh = row.get("household") or {}
@@ -145,6 +147,21 @@ def clear_pack_clutter(row, slot, restricted):
         and num(home.get("x")) and num(home.get("z")) and num(pos.get("x")) and num(pos.get("z"))
         and math.hypot(pos["x"] - home["x"], pos["z"] - home["z"]) <= 8
     )
+    if (slots <= 1 and "storage" in caps and not {"storage","deposit"}.intersection(restricted)
+            and (hh.get("members", {}).get(slot) or {}).get("verified")
+            and hh.get("world_id") and hh["world_id"] == w.get("world_id")
+            and not row.get("active_task_id") and not row.get("paused")
+            and not hh.get("transfers") and not (hh.get("alerts") or {}).get(slot)
+            and not any(j.get("kind") in ("deposit","withdraw","give_buddy")
+                        for m in hh["members"].values() for j in m.get("jobs",()))):
+        from team_capabilities.camp.buddy_warehouse import warehouse_hint
+        from team_capabilities.camp.buddy_camp_dispatch import stage_material
+        target = (warehouse_hint(row,slot).get("候选动作") if slot == "buddy2"
+                  else stage_material(row,slot))
+        if target and target["type"] == "deposit" and target["prefab"] not in reserved:
+            return "余料入公箱", target
+    if near_farm(o) or row.get("_near_team_farm") or not pos:
+        return None
     if slots <= 1 and not at_home and "drop_item" in caps and "drop_item" not in restricted:
         needs_fert = bool(inv.get("dug_berrybush") or inv.get("dug_grass"))
         hunger_ratio = (b.get("hunger", 0) / b["hunger_max"]) if b.get("hunger_max") else 1.0
@@ -695,6 +712,9 @@ class Forager:
     def patch(self, row, now, *, manager=None, restricted=()):
         o, control = row["observation"], row["interaction"]
         world, b = o.get("world") or {}, o["buddy"]
+        # Reuse the hunter's checked hunt/cook routes, without changing camp roles.
+        if row.get("_trio_hunter"):
+            row = dict(row, _independent_cook=True)
         key = (world.get("world_id"), b.get("guid"), row["intent_version"])
         if self.key != key:
             self.__init__(self.slot)
@@ -799,6 +819,23 @@ class Forager:
         # An idle hunter can use the last daylight and early dusk even while
         # a planner is pending. Preserve scheduled lighting and all active work.
         left=world.get("seconds_until_next_phase") or 0
+        # A single checked urgent action may run before a fresh planning turn.
+        # Keep lighting, player commands and the ordinary board validator in charge.
+        meal = row.get("_trio_meal")
+        if (meal and not live and not carried_snack and not row.get("_ai_turn")
+                and not row.get("_offer") and not row.get("_pond_offer")
+                and not row.get("active_task_id") and not row.get("paused") and not danger(o)
+                and not board.get("residence_constraint") and not control.get("instruction")
+                and not control.get("messages") and row.get("review_reason") not in DUE
+                and now >= max(self.voice_until,self.cooldown,self.dodge_until)
+                and meal["type"] not in restricted and not (row.get("_urgent_offers") or {}).get("营地照明")
+                and (phase=="day" or light(o) and b.get("in_light"))):
+            task=dict(id=PREFIX+uuid4().hex[:12],title="肉食支援",priority=1,focus=True,target=meal,
+                      search_budget_distance=90 if meal["type"]=="return_home" else 48,search_budget_seconds=25)
+            patch=dict(goal=control.get("goal") or "自主生存",tasks=[task],
+                       cancel_task_ids=[t["id"] for t in all_tasks if t["id"] in self.owned])
+            _validate_patch(patch,row)
+            return patch
         late_day=phase=="day" and 30<=left<60 and ratio<=.20 and not live
         if ((phase=="dusk" or late_day) and self.slot=="buddy4" and b.get("prefab")=="wathgrithr" and row.get("_independent_cook")
                 and ratio<=.25 and guard_needs_protein(row) and not alarms and not carried_snack
@@ -1421,7 +1458,11 @@ class Forager:
                 order=(first,other,"carrot")
                 product=next((p for p in order if p not in skip),None)
                 if product and "inventory" not in restricted and "collect" in o["capabilities"]:
-                    target=dict(type="inventory",prefab=product,count=1,allow_search=True)
+                    if row.get("_lab_short_food"):
+                        # A remembered bush can draw the actor far beyond the frontier budget.
+                        target=dict(type="explore",cells=4,stop_on_products=[p for p in order if p not in skip])
+                    else:
+                        target=dict(type="inventory",prefab=product,count=1,allow_search=True)
         if (not target and dusk and self.hungry and ratio<=.25 and light(o)
                 and not live and world.get("seconds_until_next_phase",0)>=30
                 and "inventory" not in restricted):
@@ -1467,6 +1508,25 @@ class Forager:
                 target["stop_on_pois"]=["pond"]
         if not target or target["type"] in restricted:
             return
+        # The trio planner can be gathering the final ingredient while this
+        # local snack would consume the last berry or the rabbit meat.
+        if (row.get("_lab_short_food") and self.slot == "buddy1" and b.get("prefab") == "wendy"
+                and phase == "day" and not alarms and not danger(o) and b["hunger"] >= 40
+                and control.get("mode") == "autonomous" and not control.get("instruction")
+                and not control.get("messages") and "cook_meal" not in restricted
+                and target.get("type") == "eat" and target.get("prefab") in ("berries", "smallmeat")):
+            bag = b.get("inventory") or {}
+            if bag.get(target["prefab"]) == 1 and bag.get("green_cap", 0) >= 2 and bag.get("berries"):
+                from team_capabilities.camp.buddy_camp import menu
+                offer = menu(o, live)
+                dish = offer.get("可做") or {}
+                if ((dish.get("product") == "meatballs" and target["prefab"] in dish["ingredients"])
+                        or (offer.get("候选菜") == "meatballs"
+                            and offer.get("还缺") in ({"smallmeat": 1}, {"monstermeat": 1})
+                            and any(m.get("product") == "meatballs" and
+                                    m.get("ingredients") == ["berries", "green_cap", "green_cap", "smallmeat"]
+                                    for m in o["camp_work"].get("meals") or []))):
+                    return
         carried = target["type"] in {"eat","heal"}
         # receive_item waits for a human. In autonomous survival the hungry
         # recipient can eat or pick visible food without cancelling that wait.
@@ -1905,6 +1965,14 @@ class Forager:
             patch = self.patch(dict(r,_team_berries=shared,_raw_meat_at_home=raw,
                                     _pond_offer=pond_offer,
                                     _offer=offer), now, manager=manager, restricted=restricted)
+            if patch and r.get("_trio_hunter"):
+                # A generic food search used to renew itself until starvation.
+                # Allow a bounded scouting trip with actual POI stops. Do not
+                # overwrite a pending decision with another speculative trip.
+                target = patch["tasks"][0]["target"]
+                if (target.get("type") == "explore" and not (offer and offer[1] == target)
+                        and (waiting or self.hunt_trips or not target.get("stop_on_pois"))):
+                    return False
             if protected:
                 if not patch or len(patch["tasks"])!=1:
                     return False

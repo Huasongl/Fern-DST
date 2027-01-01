@@ -178,6 +178,9 @@ def _stash_at_home(row, home, bag, free, caps, denied, needed=None):
     """At home with a full pack, keep only high-priority active items and drop any other unneeded stack."""
     o = row["observation"]
     b = o["buddy"]
+    from team_capabilities.food.buddy_fields import near_farm
+    if near_farm(o) or row.get("_near_team_farm") or (b.get("pack_free_slots") or 0) > 1:
+        return None
     if not home or _distance(b.get("position"), home) > 8:
         return None
     can_drop = "drop_item" in caps and "drop_item" not in denied

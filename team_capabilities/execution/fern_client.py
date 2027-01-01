@@ -1,5 +1,6 @@
 """Session-specific extension of Fern's existing planning client."""
 import time
+from team_capabilities.execution.independent_turns import IndependentTurns
 from team_capabilities.camp.buddy_camp_dispatch import CampDispatch, SLOTS, duplicate_build
 from team_capabilities.camp.buddy_foundation import survival_goal
 from team_capabilities.combat.buddy_hunts import guard_short, optional_watch
@@ -48,6 +49,9 @@ def with_foraging(base, *, persist_goals=False):
             self.pond_receivers = set()
             self.offers={}
             self.review_after={}
+            self.individual = IndependentTurns()
+            self.burn_reviews = {}
+            self.individual_enabled = False
             from team_capabilities.broadcast.state import PresenterState
             from team_capabilities.voice.buddy_exchange import SoloRemarks
             self.remarks = SoloRemarks()
@@ -63,11 +67,23 @@ def with_foraging(base, *, persist_goals=False):
                     pass
 
         def close(self):
+            self.individual.stop()
             self._publish_state({},None)
             self.director.stop()
             if self.goal_journal is not None:
                 self.goal_journal.close()
             super().close()
+
+        async def _dispatch_independent(self, snapshot, requested):
+            if not self.individual_enabled:
+                return False
+            requested = list(requested)
+            for k,r in snapshot["members"].items():
+                if (r.get("_burn_window") and r.get("ready") and k not in requested
+                        and self.finished.get(k) != r.get("intent_version")):
+                    requested.append(k)
+            await self.individual.dispatch(self, snapshot, requested)
+            return True
 
         async def cycle(self):
             self.first_snapshot = True
@@ -135,9 +151,25 @@ def with_foraging(base, *, persist_goals=False):
                 rows=data.get("members") or {}
                 from team_capabilities.runtime.buddy_config import for_roster
                 cfg = for_roster(load_config(), rows)
+                from team_capabilities.runtime.buddy_config import backend_for
+                self.individual_enabled = bool(
+                    cfg.get("managed_trio") and not data.get("paused")
+                    and getattr(self, "external_backend", None) is not None and not self.pending
+                    and not cfg.get("shared_codex_planner")
+                    and all(backend_for(k, cfg).get("type") == "codex"
+                            and backend_for(k, cfg).get("session_mode", "persistent") == "persistent"
+                            and (r.get("interaction") or {}).get("mode") == "autonomous"
+                            and not (r["interaction"].get("instruction") or r["interaction"].get("messages"))
+                            for k,r in rows.items()))
+                if not self.individual_enabled:
+                    self.individual.stop()
                 self._publish_state(data,cfg)
                 for slot,row in rows.items():
+                    row.pop("_burn_window",None)
                     row.pop("_ai_turn",None)
+                    row.pop("_avoid_blind_search", None)
+                    row.pop("_trio_hunter", None)
+                    row.pop("_trio_meal", None)
                     if row.get("observation"):
                         row["observation"].setdefault("buddy_id",slot)
                 for s in buddy_slots(cfg):
@@ -193,20 +225,43 @@ def with_foraging(base, *, persist_goals=False):
                 ready_answer = self.pending is not None and self.pending.done() and not self.pending.cancelled()
                 owners = {k:decision_owner(r,answer_ready=ready_answer and self.versions.get(k)==r.get("version")
                                              and k in self.versions) for k,r in local.items()}
+                if self.individual_enabled and not coordinated:
+                    from team_capabilities.execution.charcoal_window import opportunity
+                    for k,r in local.items():
+                        if owners[k] not in ("executor","local"):
+                            continue
+                        window = opportunity(r, restricted[k])
+                        if window and (k in self.individual.active or
+                                self.burn_reviews.get(k) != (r.get("intent_version"), window[0])):
+                            r["_burn_window"] = window
+                            owners[k] = "model"
                 squad=cfg.get("independent_squad") and set(local)==SLOTS
                 has_planner = brain is not None or getattr(self,"companion_model",None) is not None
                 solo_ai = has_planner and cfg.get("solo_wendy") and set(local)=={"buddy1"}
                 duo_ai = has_planner and cfg.get("duo_wendy") and set(local)=={"buddy1","buddy2"}
+                food_review = set()
+                if has_planner and cfg.get("managed_trio"):
+                    from team_capabilities.planning.food_handoff import trio_food_review
+                    food_review = trio_food_review(local)
+                    if food_review and not coordinated and not self.pending:
+                        from team_capabilities.survival.trio_meals import first_meal
+                        busy_slots = {k for k,v in owners.items() if v not in ("local","survival")}
+                        busy_slots.update(self.individual.active)
+                        meal = first_meal(local, restricted, busy_slots)
+                        if meal:
+                            actor,target = meal
+                            local[actor]["_trio_meal"] = target
+                            self.urgent_offers.setdefault(actor,{})["三人救急"] = target
                 review=set()
                 if self.local_routines and not self.pending and now >= self.retry_at:
                     for k,r in local.items():
-                        if (coordinated or owners[k]!="local" or not r.get("ready") or not survival_goal(r)
+                        if (coordinated or owners[k]!="local" or r.get("_trio_meal") or not r.get("ready") or not survival_goal(r)
                                 or self.finished.get(k)==r.get("intent_version")):
                             continue
                         changed = self.marker(r)!=self.handled.get(k)
                         if not changed and not (k in self.blocked_until and now >= self.blocked_until[k]):
                             continue
-                        idle = (squad or solo_ai or duo_ai) and decision_point(r)
+                        idle = (squad or solo_ai or duo_ai or self.individual_enabled or k in food_review) and decision_point(r)
                         # Completed work is a fresh choice even inside the retry
                         # cooldown. Unchanged blocked boards still back off.
                         previous = None if idle and changed else self.review_after.get(k)
@@ -215,6 +270,10 @@ def with_foraging(base, *, persist_goals=False):
                                 review.add(k)
                             else:
                                 owners[k]="model"
+                for k in self.individual.active.keys() & local.keys():
+                    local[k]["_ai_turn"] = True
+                    if owners[k] == "local":
+                        owners[k] = "model"
                 busy={k for k,v in owners.items() if v in ("player","model","executor")}
                 camp_light_only=set()
                 handoff_only=review.copy()

@@ -375,6 +375,8 @@ class LabController:
                 while not self._stop.is_set():
                     self._drain_events()
                     if self._pause.is_set():
+                        if getattr(planner, "individual", None) is not None:
+                            planner.individual.stop()
                         if planner.cancel:
                             planner.cancel.set()
                         if planner.pending:

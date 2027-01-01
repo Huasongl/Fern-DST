@@ -235,6 +235,9 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"ice","ice","ice","plantmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","carrot","plantmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","carrot","carrot","plantmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"ice","ice","ice","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"green_cap","green_cap","red_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","green_cap","green_cap","smallmeat"},cook_seconds=15},
 }
 local DEFAULT_RECIPES={"researchlab3","researchlab4","dragonflychest","siestahut","tent","firesuppressor","icebox","lightning_rod","meatrack","coldfire","coldfirepit","umbrella","rainhat","grass_umbrella","strawhat","beefalohat","hambat","transistor","bandage","healingsalve","hammer","farm_plow_item","farm_hoe","wateringcan","earmuffshat","winterhat","heatrock","treasurechest","cookpot","shovel","rope","boards","cutstone","researchlab2","researchlab","firepit","campfire","footballhat","backpack","armorwood","spear","fishingrod","torch","pickaxe","axe"}
 local NON_COMBAT_ALLY={chester=true,hutch=true,glommer=true,abigail=true,bernie_active=true,bernie_big=true}
@@ -720,14 +723,23 @@ function M.new(G,E)
         if args.roast_nearby and item.prefab=="monstermeat" then
             return false,"need_lit_fire"
         end
-        -- The planner already chose this meal. At starvation, a missing
-        -- cooker must not make a fresh, edible portion impossible to eat.
+        -- Keep the original starvation rescue. A meat-only companion may
+        -- take a single earlier bite if the sanity cost is affordable.
         local emergency=false
         if args.roast_nearby and roast_meat[item.prefab] then
             local function can_eat_now()
                 local c=item.components
+                local h,s=a.components.hunger,a.components.sanity
+                if not h or not finite(h.current) then return false end
+                if h.current>0 then
+                    if a.prefab~="wathgrithr" or r.is_self or not finite(h.max) or h.max<=0
+                        or h.current>0.15*h.max or not s or not finite(s.current)
+                        or not finite(s.max) or s.max<=0 or not c.edible or not c.edible.GetSanity
+                        or not a.components.eater or not finite(a.components.eater.sanityabsorption) then return false end
+                    local delta=c.edible:GetSanity(a)*a.components.eater.sanityabsorption
+                    if not finite(delta) or s.current+math.min(0,delta)<0.30*s.max then return false end
+                end
                 return args.total_count==1 and not q.cooked and (not r.is_self or managed_host(a,r))
-                    and a.components.hunger and a.components.hunger.current<=0
                     and c.perishable and c.perishable:IsFresh()
                     and c.edible:GetHunger(a)>0 and c.edible:GetHealth(a)>=0
             end

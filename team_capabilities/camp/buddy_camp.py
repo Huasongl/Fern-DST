@@ -270,7 +270,10 @@ def base_plan(o,other,board,portal=None,*,budget=None,peer_budget=None,skip=(),a
         plan.insert(plan.index('meatrack'),'icebox')
     status['外出装备']='平时背背包，优先头盔。木甲仅在缺头盔且确需战斗时考虑，勿为穿甲扔下背包。'
     solo = solo_pot_priority(o, household)
-    first_pot = solo and 'cookpot' not in nearby and bool({'researchlab','researchlab2'} & nearby.keys())
+    trio_kitchen = (not late and team_size == 3 and world.get("season") == "autumn"
+                    and {b.get("prefab"), *((p.get("buddy") or {}).get("prefab") for _,_,p in alive_peers)}
+                    == {"wickerbottom", "wendy", "wathgrithr"})
+    first_pot = (solo or trio_kitchen) and 'cookpot' not in nearby and bool({'researchlab','researchlab2'} & nearby.keys())
     if not _owned_items(o) & PACKS:
         if solo and ground_pack(o):
             status['外出装备']='背包已落地，安全时先脱下木甲，捡回背包并确认穿戴，不要重做。'
@@ -505,7 +508,7 @@ def notes(ctx):
         if not isinstance(slots_left, int):
             slots_left = max(0, 15 - max(len(inv_now), len((o.get('buddy') or {}).get('items') or ())))
         if slots_left <= 2 or int(inv_now.get('petals') or 0) > 0:
-            info['背包腾格']='身上零散花瓣(petals，无骨灰罐/花环需求时)可直接 eat 吃掉(+1血并腾格，别放到腐烂)；野外满包(≤1空位)可用 drop_item 丢掉松果/桦栗果/腐烂物/蜂刺/普通种子等低价值杂物腾位装金矿和大肉。'
+            info['背包腾格']='计入背包空位。余料优先按权限存公箱，农田及田边禁丢物。无骨灰罐或花环需求可吃零散花瓣。野外满包才丢低价值杂物，别马上捡回。'
         aid=remedy(o,jobs,row.get("household"))
         if aid:info['自救']=aid
         hh=row.get('household') or {}

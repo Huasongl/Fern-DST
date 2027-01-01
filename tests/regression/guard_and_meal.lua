@@ -110,6 +110,29 @@ do
     assert(job.receipt.count==1)
     local replay={op="eat",args=job.args}
     assert(A.start(a,replay,r) and pushed[#pushed]==bite)
+    -- Day six. A failed field fire should not force another long detour.
+    local early={op="eat",args={prefab="smallmeat",total_count=1,task_key="day6bite",roast_nearby=true}}
+    c.hunger.current,c.hunger.max=18,120
+    c.sanity={current=57,max=120}
+    c.eater.sanityabsorption=1
+    snack.components.edible.GetSanity=function() return -10 end
+    assert(A.start(a,early,r))
+    local guarded=pushed[#pushed]
+    assert(guarded.action=="EAT" and guarded.validfn())
+    c.hunger.current=18.1
+    assert(not guarded.validfn())
+    c.hunger.current=16.3
+    c.sanity.current=45
+    assert(not guarded.validfn())
+    c.sanity.current=57
+    snack.components.perishable.IsFresh=no
+    assert(not guarded.validfn())
+    snack.components.perishable.IsFresh=yes
+    a.prefab="wendy"
+    assert(not guarded.validfn())
+    a.prefab="wathgrithr"
+    assert(guarded.validfn())
+    c.sanity,c.hunger.max,c.eater.sanityabsorption=nil,nil,nil
     c.hunger.current=1
     inv.items={meat}
 end

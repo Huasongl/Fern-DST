@@ -204,6 +204,29 @@ def _wendy_capabilities(cfg):
     return actor
 
 
+def _owned_peers(members, host_id, expected):
+    host = members[host_id]["observation"]["buddy"]
+    seen = {host["guid"]}
+    for slot, prefab in expected.items():
+        row = members[slot] or {}
+        obs = row.get("observation") or {}
+        actor = obs.get("buddy") or {}
+        guid = actor.get("guid")
+        if (row.get("is_self") or obs.get("is_self") or obs.get("host_manager")
+                or actor.get("prefab") != prefab or not guid or guid in seen
+                or (obs.get("owner") or {}).get("guid") != host["guid"]):
+            return False
+        seen.add(guid)
+    return True
+
+
+def _storage_capabilities(actor, blocked):
+    if set(actor.get("restricted_actions") or ()) != set(blocked):
+        return actor
+    return {**actor, "restricted_actions": [
+        action for action in blocked if action not in ("withdraw", "deposit", "inspect_storage")]}
+
+
 def for_roster(cfg: dict, members: dict) -> dict:
     """Project the actual managed roster without changing other worlds' defaults."""
     if set(members or {}) == set(VALID_SLOTS) and set(VALID_SLOTS) <= set(cfg.get("buddies", {})):
@@ -215,14 +238,23 @@ def for_roster(cfg: dict, members: dict) -> dict:
             roster = dict(cfg["buddies"])
             roster["buddy1"] = _wendy_capabilities(cfg)
             for slot, blocked in (("buddy3",DEFAULT_TRANSPLANTER_BLOCKED), ("buddy4",DEFAULT_COMBAT_SCOUT_BLOCKED)):
-                if set(roster[slot].get("restricted_actions") or ()) == set(blocked):
-                    roster[slot] = {**roster[slot], "restricted_actions": [
-                        action for action in blocked if action not in ("withdraw","deposit","inspect_storage")]}
+                roster[slot] = _storage_capabilities(roster[slot], blocked)
             peer = ((members["buddy2"] or {}).get("observation") or {}).get("buddy") or {}
             if peer.get("prefab") in ("wilson","wickerbottom"):
                 roster["buddy2"] = {**roster["buddy2"], "character":peer["prefab"]}
             cfg["buddies"] = roster
         return cfg
+    if (set(members or {}) == {"buddy1", "buddy2", "buddy4"}
+            and set(members) <= set(cfg.get("buddies") or {})
+            and _managed_host(members["buddy2"] or {}, "wickerbottom")
+            and _owned_peers(members, "buddy2", {"buddy1": "wendy", "buddy4": "wathgrithr"})):
+        # Keep the small-team meat handoff. Four-slot dispatch assumes a transplanter.
+        roster = {"buddy1": {**_wendy_capabilities(cfg), "character": "wendy"},
+                  "buddy2": {**cfg["buddies"]["buddy2"], "character": "wickerbottom"},
+                  "buddy4": {**_storage_capabilities(cfg["buddies"]["buddy4"], DEFAULT_COMBAT_SCOUT_BLOCKED),
+                             "character": "wathgrithr"}}
+        return {**cfg, "buddies": roster, "shared_codex_planner": False,
+                "team_strategy": False, "local_routines": True, "managed_trio": True}
     if set(members or {}) == {"buddy1", "buddy2"} and set(members) <= set(cfg.get("buddies") or {}):
         for host_id, character, peer_id, allowed in (
                 ("buddy1", "wendy", "buddy2", ("wilson", "wickerbottom")),

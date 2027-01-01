@@ -28,6 +28,9 @@ function M.new(options)
     if wicker or options.team=="host_duo_wicker" then
         roster={roles[1],librarian,roles[3],roles[4]}
     end
+    if options.team=="host_wicker_trio" then
+        host_id,size,roster=librarian.id,3,{roles[1],librarian,roles[4]}
+    end
     if options.team=="host_wicker" then
         host_id,size,roster=librarian.id,1,{librarian}
     end
@@ -117,7 +120,7 @@ function M.new(options)
             pending=missing.id
             issued[pending]=true
             deadline=now+25
-            if not client:summon(missing.name.." "..missing.prefab,missing.id==host_id) then
+            if not client:summon(missing.name.." "..missing.prefab,missing.id==host_id,missing.id) then
                 return stop("自动召唤未受理，请在伙伴面板重试。")
             end
             return
@@ -157,7 +160,7 @@ function M.host(G,get,notice)
         notice("双人托管请选择温蒂或薇克巴顿，并启用召唤并自主生存。未额外召唤。")
         return
     end
-    local wicker=team=="host_wicker_squad" or team=="host_wicker" or (pair and selected==librarian.prefab)
+    local wicker=team=="host_wicker_squad" or team=="host_wicker_trio" or team=="host_wicker" or (pair and selected==librarian.prefab)
     local wendy=team=="host_wendy" or team=="host_duo" or (pair and selected==roles[1].prefab)
     if not (wendy or wicker or team=="squad" or team=="duo" or team=="feiyu") then
         notice("该队伍选项已移除，请在模组设置中重新选择。四人托管请选房主小克（薇克巴顿）。")
@@ -183,7 +186,7 @@ function M.host(G,get,notice)
     local flow=M.new({mode=mode,team=team,goal=goal,host_prefab=selected})
     local review=get("duo_review")
     local milestones
-    if (team=="host_duo_wicker" or team=="host_duo" or team=="host_wicker")
+    if (team=="host_duo_wicker" or team=="host_duo" or team=="host_wicker" or team=="host_wicker_trio")
         and (review==true or review=="milestones") then
         local session=net.GetSessionIdentifier and net:GetSessionIdentifier()
         local daily=require("jev_daily_review")

@@ -19,6 +19,10 @@ FILLERS = (
 )
 NEW = [{"product": "meatballs", "ingredients": items + ["plantmeat"], "cook_seconds": 15}
        for items in FILLERS]
+ICE_RABBIT = {"product": "meatballs", "ingredients": ["ice"] * 3 + ["smallmeat"], "cook_seconds": 15}
+CAP_RABBIT = {"product": "meatballs", "ingredients": ["green_cap"] * 2 + ["red_cap", "smallmeat"], "cook_seconds": 15}
+BERRY_CAP_RABBIT = {"product": "meatballs", "ingredients": ["berries", "green_cap", "green_cap", "smallmeat"], "cook_seconds": 15}
+ADDITIONS = NEW + [ICE_RABBIT, CAP_RABBIT, BERRY_CAP_RABBIT]
 
 
 def read_catalog():
@@ -56,11 +60,11 @@ class PlantmeatMeals(unittest.TestCase):
         cls.state = observe(cls.rows)
 
     def test_ordered_catalog(self):
-        self.assertEqual(len(self.rows), 209)
+        self.assertEqual(len(self.rows), 204 + len(ADDITIONS))
         # Original 204 lines at b256ad7, joined with LF without a trailing newline.
         self.assertEqual(hashlib.sha256("\n".join(self.lines[:204]).encode()).hexdigest(),
                          "d49f53e2f66ac30ae3820e513301a756fc5e300ba386ebf3ab2a657b6f24ed3c")
-        self.assertEqual(self.rows[204:], NEW)
+        self.assertEqual(self.rows[204:], ADDITIONS)
         for row in self.rows:
             self.assertEqual(len(row["ingredients"]), 4, row)
 
@@ -69,7 +73,7 @@ class PlantmeatMeals(unittest.TestCase):
         self.assertEqual(camp_work.query_meals(work)["meals"], self.rows)
         filtered = camp_work.query_meals(work, "meatballs")["meals"]
         self.assertEqual(filtered, [r for r in self.rows if r["product"] == "meatballs"])
-        self.assertEqual(filtered[-5:], NEW)
+        self.assertEqual(filtered[-len(ADDITIONS):], ADDITIONS)
 
     def test_lua_observation_matches_parsed_rows(self):
         expected = "\n".join(",".join([r["product"], *r["ingredients"], str(r["cook_seconds"])])
@@ -77,13 +81,25 @@ class PlantmeatMeals(unittest.TestCase):
         run_lua(r"""
 local A = require("jev_companion_actions").new({}, {})
 local work = A.camp_work({prefab="wathgrithr"}, {})
-assert(work.available and #work.meals == 209)
+assert(work.available and #work.meals == %d)
 local rows = {}
 for i, meal in ipairs(work.meals) do
     rows[i] = meal.product .. "," .. table.concat(meal.ingredients, ",") .. "," .. meal.cook_seconds
 end
 assert(table.concat(rows, "\n") == [=[%s]=])
-""" % expected)
+""" % (len(self.rows), expected))
+
+    def test_two_green_caps_one_red_cap_and_rabbit(self):
+        meal = target(["smallmeat", "green_cap", "red_cap", "green_cap"])
+        self.assertIn("not verified", camp_work.target_error(meal, observe(self.rows[:210])))
+        self.assertEqual(camp_work.recipe_option(self.state, meal), CAP_RABBIT)
+        self.assertEqual(camp_work.target_error(meal, self.state), "")
+
+    def test_rabbit_meat_with_ice_requires_advertised_recipe(self):
+        meal = target(["smallmeat", "ice", "ice", "ice"])
+        self.assertIn("not verified", camp_work.target_error(meal, observe(self.rows[:209])))
+        self.assertEqual(camp_work.recipe_option(self.state, meal), ICE_RABBIT)
+        self.assertEqual(camp_work.target_error(meal, self.state), "")
 
     def test_exact_counts_and_old_client(self):
         old = observe(self.rows[:204])

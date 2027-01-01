@@ -48,6 +48,60 @@ class Trials(unittest.TestCase):
         self.rows["buddy1"]["observation"].update(host_manager=True,owner=dict(guid=21))
         self.assertNotIn("withdraw", restricted_actions_for("buddy1", for_roster(base,self.rows)))
 
+    def test_managed_trio_uses_shared_storage_without_a_fourth_actor(self):
+        del self.rows["buddy3"]
+        squad_base = load_config(Path(__file__).resolve().parents[2]/"team_config.example.json")
+        cfg = for_roster(squad_base, self.rows)
+        self.assertEqual(set(cfg["buddies"]), set(self.rows))
+        self.assertEqual(cfg["buddies"]["buddy2"]["character"], "wickerbottom")
+        for slot in ("buddy1", "buddy4"):
+            limits = restricted_actions_for(slot, cfg)
+            self.assertFalse({"withdraw", "deposit", "inspect_storage", "attack"} & limits)
+            self.assertIn("give_owner", limits)
+            self.assertIn("withdraw", restricted_actions_for(slot, squad_base))
+        self.assertFalse(cfg.get("independent_squad"))
+        self.assertFalse(cfg.get("shared_codex_planner"))
+        self.assertNotIn("duo_wendy", cfg)
+        for slot in ("buddy1", "buddy4"):
+            squad_base["buddies"][slot]["restricted_actions"] = ["attack", "withdraw"]
+            self.assertEqual(restricted_actions_for(slot, for_roster(squad_base, self.rows)), {"attack", "withdraw"})
+
+    def test_hungry_guard_defers_blind_patrol_but_can_still_take_meat(self):
+        from team_capabilities.planning.food_handoff import guard_meat_gap
+        from team_capabilities.planning.buddy_routine import next_job
+        del self.rows["buddy3"]
+        row = self.rows["buddy4"]
+        obs = row["observation"]
+        obs.update(nearby=[], work_targets=[], capabilities=["search", "collect"], enemies=[])
+        obs["buddy"].update(inventory={"torch": 1}, hunger=6, hunger_max=120)
+        self.o["buddy"]["inventory"] = {"seeds": 8}
+        donor = self.rows["buddy1"]["observation"]
+        donor["buddy"]["inventory"] = {"froglegs": 3}
+        self.assertEqual(guard_meat_gap(self.rows), {"buddy1": {"froglegs": 3}})
+        self.assertEqual(next_job(row, "buddy4", (), 1)[1]["type"], "explore")
+        row["_avoid_blind_search"] = True
+        self.assertIsNone(next_job(row, "buddy4", (), 1))
+        obs["nearby"] = [dict(guid=95, prefab="froglegs", product="froglegs", distance=1, can_take=True,
+                              x=0, z=2)]
+        self.assertEqual(next_job(row, "buddy4", (), 1)[1]["prefab"], "froglegs")
+        obs["buddy"]["inventory"]["cookedmeat"] = 1
+        self.assertFalse(guard_meat_gap(self.rows))
+        del obs["buddy"]["inventory"]["cookedmeat"]
+        donor["world"]["world_id"] = "other"
+        self.assertFalse(guard_meat_gap(self.rows))
+
+    def test_trio_requires_two_distinct_owned_peers_and_host(self):
+        del self.rows["buddy3"]
+        base = load_config(Path(__file__).resolve().parents[2]/"team_config.example.json")
+        peer = self.rows["buddy4"]["observation"]
+        for obj, key, value in ((peer["owner"], "guid", 88), (peer["buddy"], "guid", 21),
+                                (peer["buddy"], "prefab", "winona"), (peer, "is_self", True),
+                                (self.o, "host_manager", False)):
+            old = obj[key]
+            obj[key] = value
+            self.assertIs(for_roster(base, self.rows), base)
+            obj[key] = old
+
     def test_day_one_and_parallel_cooking(self):
         self.bag.update(farm_plow_item=1,seeds=1)
         self.f.update(has_field=False,fields=0,options=[dict(id="plow_6_2",x=6,z=2,action="farm_plow")])

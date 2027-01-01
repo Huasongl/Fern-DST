@@ -522,7 +522,7 @@ function M.new_team(env)
         end
     end
     local ALLOWED_CHARACTERS={wilson=true,wendy=true,wickerbottom=true,winona=true,wathgrithr=true}
-    function self:summon(raw,host_manager)
+    function self:summon(raw,host_manager,preset_id)
         local trimmed=(raw or ""):match("^%s*(.-)%s*$")
         local name_raw,char_raw=trimmed:match("^(%S+)%s+(%S+)$")
         local char
@@ -534,7 +534,8 @@ function M.new_team(env)
         local name=name_raw~="" and Names.name(name_raw) or nil
         if name_raw~="" and not name then notice("名字须为 1–12 字、不能含空格或 @，且不能叫全体／all／自己（可选角色：wilson / wendy / wickerbottom / winona / wathgrithr）。");return end
         if #self.summon_queue>=6 then notice("召唤请求正在处理，请稍候。");return end
-        self.summon_queue[#self.summon_queue+1]={name=name or "",character=char,host_manager=host_manager==true}
+        if preset_id and not Names.is_buddy_id(preset_id) then return end
+        self.summon_queue[#self.summon_queue+1]={name=name or "",character=char,host_manager=host_manager==true,preset_id=preset_id}
         self:next_summon()
         return true
     end
@@ -555,9 +556,11 @@ function M.new_team(env)
                 -- Hosted players have reserved identities even on an empty roster.
                 local host_id=type(req)=="table" and req.host_manager and
                     ((char=="wickerbottom" and "buddy2") or (char=="wendy" and "buddy1"))
-                if host_id then
-                    if occupied[host_id] then notice("房主位置已占用，请检查名册。");finished();return end
-                    selected={id=host_id,name=name}
+                -- A preset may skip a slot, e.g. the trio uses buddy1, buddy2 and buddy4.
+                local reserved=host_id or (type(req)=="table" and req.preset_id)
+                if reserved then
+                    if occupied[reserved] then notice("预设位置已占用，请检查名册。");finished();return end
+                    selected={id=reserved,name=name}
                 else
                     for i=1,Names.MAX do if not occupied["buddy"..i] then selected={id="buddy"..i,name=name or Names.DEFAULT_NAMES["buddy"..i] or ("伙伴"..i)};break end end
                 end
