@@ -187,10 +187,11 @@ function M.host(G,get,notice)
     local review=get("duo_review")
     local milestones
     if (team=="host_duo_wicker" or team=="host_duo" or team=="host_wicker" or team=="host_wicker_trio")
-        and (review==true or review=="milestones") then
+        and (review==true or review=="nightly30" or review=="milestones") then
         local session=net.GetSessionIdentifier and net:GetSessionIdentifier()
         local daily=require("jev_daily_review")
-        if daily.install(G,{session=session,days=20,milestones=review=="milestones",death=true},notice) then milestones=daily end
+        local days=review=="nightly30" and 30 or 20
+        if daily.install(G,{session=session,days=days,milestones=review=="milestones",death=true},notice) then milestones=daily end
     elseif team=="host_wicker_squad" or team=="host_wendy" then
         local enabled,settings=G.pcall(require,"jev_local_review_settings")
         if enabled then require("jev_daily_review").install(G,settings,notice) end

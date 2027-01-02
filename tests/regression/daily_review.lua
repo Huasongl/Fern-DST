@@ -99,3 +99,16 @@ assert(count==12)
 team.children.buddy1.snapshot.buddy.dead=true
 check();check()
 assert(count==13)
+
+G.TheWorld=fresh()
+w=G.TheWorld
+assert(review.install(G,{session="local",days=30,death=true}))
+for day=1,30 do
+    enter(w,day)
+    assert(w.fire)
+    w.fire()
+    enter(w,day)
+    assert(not w.fire)
+end
+enter(w,31)
+assert(not w.fire and count==43)

@@ -36,7 +36,7 @@ function M.install(G,settings,notice)
     local milestones=settings.milestones==true
     if milestones or settings.death then world._jev_milestone_deaths={} end
     local last
-    local limit=settings.days==40 and 40 or 20
+    local limit=(settings.days==30 or settings.days==40) and settings.days or 20
     world:WatchWorldState("isnight",function(w,night)
         if not night or G.TheWorld~=w or not w.state.cycles then return end
         local day=w.state.cycles+1

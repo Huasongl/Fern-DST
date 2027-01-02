@@ -48,8 +48,9 @@ configuration_options =
     },
     {
         name="duo_review", label="托管暂停复盘",
-        hover="适用三人、双人或单人薇克巴顿。入夜15秒后暂停，可选前20天每晚或仅第10、20夜及阵亡。",
-        options={{description="关闭",data=false},{description="每晚",data=true},
+        hover="适用三人、双人或单人薇克巴顿。入夜15秒后暂停，开启后阵亡也会暂停。",
+        options={{description="关闭",data=false},{description="前20天每晚",data=true},
+                 {description="前30天每晚",data="nightly30"},
                  {description="第10、20夜及阵亡",data="milestones"}},default=false
     },
     {
