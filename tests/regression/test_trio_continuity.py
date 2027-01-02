@@ -85,6 +85,10 @@ class TrioContinuity(TestCase):
     def setUp(self):
         self.rows = make_squad4()
         del self.rows["buddy3"]
+        # Match the simulated trio even when the local config defaults to two buddies.
+        roster = patch("team_capabilities.execution.buddy_forage.buddy_slots", return_value=tuple(self.rows))
+        roster.start()
+        self.addCleanup(roster.stop)
         self.ctx = dict(members=self.rows, request_ids=["buddy2"])
         host = self.rows["buddy2"]["observation"]
         host["capabilities"] += ["refuel", "drop_item"]

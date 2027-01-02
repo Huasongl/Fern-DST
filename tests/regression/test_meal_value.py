@@ -42,8 +42,10 @@ class MealValue(unittest.TestCase):
         options = {tuple(sorted(m["ingredients"])) for m in catalog() if m["product"] == "meatballs"}
         for fourth in ("froglegs", "monstermeat"):
             self.assertIn(tuple(sorted(["froglegs"] * 3 + [fourth])), options)
-        for fourth in ("ice", "monstermeat"):
-            self.assertIn(tuple(sorted(["froglegs", "ice", "ice", fourth])), options)
+        self.assertIn(("froglegs", "ice", "ice", "monstermeat"), options)
+        self.assertNotIn(("froglegs", "ice", "ice", "ice"), options)
+        stews = [m["ingredients"] for m in catalog() if m["product"] == "bunnystew"]
+        self.assertIn(["froglegs", "ice", "ice", "ice"], stews)
         self.assertNotIn(("froglegs", "ice", "monstermeat", "monstermeat"), options)
 
     def test_native_meat_recipes_cover_caps_crops_and_drumsticks(self):

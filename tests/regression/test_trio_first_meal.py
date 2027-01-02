@@ -1,7 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from executor.team_runner import idle_leg
 from team_capabilities.combat.buddy_hunts import guard_loot
@@ -15,6 +15,10 @@ class FirstMeal(TestCase):
     def setUp(self):
         self.rows = make_squad4()
         del self.rows["buddy3"]
+        # Match the simulated trio even when the local config defaults to two buddies.
+        roster = patch("team_capabilities.execution.buddy_forage.buddy_slots", return_value=tuple(self.rows))
+        roster.start()
+        self.addCleanup(roster.stop)
         self.restricted = {k:set() for k in self.rows}
         for r in self.rows.values():
             r.update(version="v1",intent_version=1)

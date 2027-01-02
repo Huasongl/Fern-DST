@@ -19,10 +19,9 @@ FILLERS = (
 )
 NEW = [{"product": "meatballs", "ingredients": items + ["plantmeat"], "cook_seconds": 15}
        for items in FILLERS]
-ICE_RABBIT = {"product": "meatballs", "ingredients": ["ice"] * 3 + ["smallmeat"], "cook_seconds": 15}
+ICE_RABBIT = {"product": "bunnystew", "ingredients": ["ice"] * 3 + ["smallmeat"], "cook_seconds": 10}
 CAP_RABBIT = {"product": "meatballs", "ingredients": ["green_cap"] * 2 + ["red_cap", "smallmeat"], "cook_seconds": 15}
 BERRY_CAP_RABBIT = {"product": "meatballs", "ingredients": ["berries", "green_cap", "green_cap", "smallmeat"], "cook_seconds": 15}
-ADDITIONS = NEW + [ICE_RABBIT, CAP_RABBIT, BERRY_CAP_RABBIT]
 
 
 def read_catalog():
@@ -48,8 +47,8 @@ def observe(meals):
     })
 
 
-def target(items):
-    raw = dict(type="cook_meal", building_id=POT, product="meatballs", ingredients=items)
+def target(items, product="meatballs"):
+    raw = dict(type="cook_meal", building_id=POT, product=product, ingredients=items)
     return dict(type="cook_meal", **camp_work.validate_target(raw))
 
 
@@ -60,11 +59,15 @@ class PlantmeatMeals(unittest.TestCase):
         cls.state = observe(cls.rows)
 
     def test_ordered_catalog(self):
-        self.assertEqual(len(self.rows), 204 + len(ADDITIONS))
-        # Original 204 lines at b256ad7, joined with LF without a trailing newline.
+        self.assertEqual(len(self.rows), 204 + len(NEW) + 16 + 2)
+        # Original 204 entries with the verified frog leg and three ice correction.
         self.assertEqual(hashlib.sha256("\n".join(self.lines[:204]).encode()).hexdigest(),
-                         "d49f53e2f66ac30ae3820e513301a756fc5e300ba386ebf3ab2a657b6f24ed3c")
-        self.assertEqual(self.rows[204:], ADDITIONS)
+                         "1a24aac2d96cdb4eea610a1f5d8e48fb1cad95a73a07cb8c5eebd141bb41b8a0")
+        self.assertEqual(self.rows[204:209], NEW)
+        self.assertEqual(self.rows[-2:], [CAP_RABBIT, BERRY_CAP_RABBIT])
+        self.assertIn(ICE_RABBIT, self.rows[209:])
+        combinations = [tuple(sorted(r["ingredients"])) for r in self.rows[209:]]
+        self.assertEqual(len(set(combinations)), len(combinations))
         for row in self.rows:
             self.assertEqual(len(row["ingredients"]), 4, row)
 
@@ -73,7 +76,8 @@ class PlantmeatMeals(unittest.TestCase):
         self.assertEqual(camp_work.query_meals(work)["meals"], self.rows)
         filtered = camp_work.query_meals(work, "meatballs")["meals"]
         self.assertEqual(filtered, [r for r in self.rows if r["product"] == "meatballs"])
-        self.assertEqual(filtered[-len(ADDITIONS):], ADDITIONS)
+        self.assertEqual(filtered[-2:], [CAP_RABBIT, BERRY_CAP_RABBIT])
+        self.assertIn(ICE_RABBIT, camp_work.query_meals(work, "bunnystew")["meals"])
 
     def test_lua_observation_matches_parsed_rows(self):
         expected = "\n".join(",".join([r["product"], *r["ingredients"], str(r["cook_seconds"])])
@@ -96,7 +100,9 @@ assert(table.concat(rows, "\n") == [=[%s]=])
         self.assertEqual(camp_work.target_error(meal, self.state), "")
 
     def test_rabbit_meat_with_ice_requires_advertised_recipe(self):
-        meal = target(["smallmeat", "ice", "ice", "ice"])
+        items = ["smallmeat", "ice", "ice", "ice"]
+        self.assertIsNone(camp_work.recipe_option(self.state, target(items)))
+        meal = target(items, "bunnystew")
         self.assertIn("not verified", camp_work.target_error(meal, observe(self.rows[:209])))
         self.assertEqual(camp_work.recipe_option(self.state, meal), ICE_RABBIT)
         self.assertEqual(camp_work.target_error(meal, self.state), "")

@@ -19,7 +19,7 @@ local FERTILIZERS={spoiled_food=true,poop=true,guano=true,compost=true,glommerfu
 local DRYABLE_MEATS={meat=true,smallmeat=true,monstermeat=true,drumstick=true,froglegs=true,fishmeat=true,fishmeat_small=true}
 local FUEL_PREFABS={log=true,charcoal=true,pinecone=true,twiggy_nut=true,twigs=true,cutgrass=true,nitre=true,poop=true,guano=true}
 local SAFE_MEALS={
-    meatballs=true,ratatouille=true,perogies=true,baconeggs=true,bonestew=true,
+    meatballs=true,ratatouille=true,perogies=true,baconeggs=true,bonestew=true,bunnystew=true,
     honeyham=true,honeynuggets=true,taffy=true,trailmix=true,dragonpie=true,
     frogglebunwich=true,talleggs=true,vegstinger=true,salsa=true,mashedpotatoes=true,potatotornado=true,
 }
@@ -33,7 +33,7 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"berries","berries","berries","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"ice","ice","ice","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"froglegs","ice","ice","monstermeat"},cook_seconds=15},
-    {product="meatballs",ingredients={"froglegs","ice","ice","ice"},cook_seconds=15},
+    {product="bunnystew",ingredients={"froglegs","ice","ice","ice"},cook_seconds=10},
     {product="meatballs",ingredients={"froglegs","froglegs","froglegs","monstermeat"},cook_seconds=15},
     {product="meatballs",ingredients={"froglegs","froglegs","froglegs","froglegs"},cook_seconds=15},
     {product="meatballs",ingredients={"acorn","acorn","acorn","monstermeat"},cook_seconds=15},
@@ -235,7 +235,22 @@ local MEAL_CATALOG={
     {product="meatballs",ingredients={"ice","ice","ice","plantmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","berries","carrot","plantmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","carrot","carrot","plantmeat"},cook_seconds=15},
-    {product="meatballs",ingredients={"ice","ice","ice","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"ice","ice","ice","meat"},cook_seconds=15},
+    {product="bunnystew",ingredients={"ice","ice","ice","smallmeat"},cook_seconds=10},
+    {product="bunnystew",ingredients={"drumstick","ice","ice","ice"},cook_seconds=10},
+    {product="meatballs",ingredients={"berries","ice","ice","meat"},cook_seconds=15},
+    {product="bunnystew",ingredients={"berries","ice","ice","smallmeat"},cook_seconds=10},
+    {product="bunnystew",ingredients={"berries","drumstick","ice","ice"},cook_seconds=10},
+    {product="meatballs",ingredients={"berries","berries","ice","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","ice","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"berries","berries","drumstick","ice"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","ice","ice","meat"},cook_seconds=15},
+    {product="bunnystew",ingredients={"carrot","ice","ice","smallmeat"},cook_seconds=10},
+    {product="bunnystew",ingredients={"carrot","drumstick","ice","ice"},cook_seconds=10},
+    {product="meatballs",ingredients={"carrot","ice","ice","monstermeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","carrot","green_cap","meat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","carrot","green_cap","smallmeat"},cook_seconds=15},
+    {product="meatballs",ingredients={"carrot","carrot","green_cap","drumstick"},cook_seconds=15},
     {product="meatballs",ingredients={"green_cap","green_cap","red_cap","smallmeat"},cook_seconds=15},
     {product="meatballs",ingredients={"berries","green_cap","green_cap","smallmeat"},cook_seconds=15},
 }
@@ -505,7 +520,7 @@ function M.new(G,E)
             wild_ready=kind=="DIG" and Nursery.wild(e) or nil}
     end
     local WATHGRITHR_RECIPES={
-        "tent","spear_wathgrithr","wathgrithrhat","birdcage","papyrus","featherpencil",
+        "tent","spear_wathgrithr","wathgrithrhat","birdcage","papyrus","featherpencil","razor",
         "wathgrithr_improvedhat","wathgrithr_shield","spear_wathgrithr_lightning","saddle_wathgrithr",
         "battlesong_container","battlesong_durability","battlesong_healthgain","battlesong_sanitygain",
         "battlesong_sanityaura","battlesong_instant_taunt","battlesong_instant_panic",
@@ -1742,6 +1757,11 @@ function M.new(G,E)
             if a.prefab=="wickerbottom" then
                 for _,id in ipairs({"birdtrap","birdcage","papyrus","book_horticulture","farm_plow_item","farm_hoe","wateringcan",
                     "cookpot","cutstone","shovel","rope","torch"}) do watch(a,id) end
+            elseif a.prefab=="wathgrithr" then
+                local st=G.TheWorld and G.TheWorld.state
+                if st and (st.iswinter or (st.isautumn and (st.remainingdaysinseason or 99)<=5)) then
+                    for _,id in ipairs({"razor","earmuffshat","winterhat","beefalohat","heatrock"}) do watch(a,id) end
+                end
             end
             watch(a,"backpack")
             watch(a,"axe");local bytes=0
