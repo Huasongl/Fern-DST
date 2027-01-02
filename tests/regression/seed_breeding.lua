@@ -371,6 +371,31 @@ do
         if row.action=="farm_feed" then feeds[row.tile_x]=true end
     end
     assert(waters[0] and waters[4] and feeds[0] and feeds[4])
+    do
+        local oldhand,oldEquip=inv.GetEquippedItem,inv.Equip
+        local hand,swaps=entity(90,"farm_hoe"),0
+        inv.GetEquippedItem=function() return hand end
+        inv.Equip=function(_,i) swaps=swaps+1;hand=i end
+        can.components.equippable={equipslot=G.EQUIPSLOTS.HANDS}
+        G.ACTIONS.POUR_WATER_GROUNDTILE="pour"
+        local passed
+        local watering=require("jev_home_farm").new(G,E,function(actor,job,act)
+            assert(hand==can and act.item==can and act.action=="pour" and act.validfn())
+            passed=act
+            return push(actor,job,act)
+        end)
+        local function pour()
+            return watering.start(a,{op="farm_water",args={target_guid=plants[1].GUID}})
+        end
+        assert(pour() and swaps==1)
+        assert(pour() and swaps==1)
+        hand=entity(91,"torch")
+        assert(not passed.validfn() and not pour() and hand.prefab=="torch" and swaps==1)
+        hand=nil
+        inv.Equip=no
+        assert(not pour())
+        inv.GetEquippedItem,inv.Equip=oldhand,oldEquip
+    end
     assert(r.giant_checks[1].stage==2 and r.giant_checks[1].cell==5 and r.giant_checks[1].dry)
     assert(r.giant_checks[2].tile_x==4 and r.grid[2].demand[1]==2)
     plants[1].components.growable.stage=3

@@ -176,6 +176,7 @@ def _wendy_facts(facts, obs, tasks, stock, board):
 def winter_facts(obs):
     """Read live evidence only. Never promise an item from an uninspected trap or another pack."""
     from team_capabilities.planning.wendy_outlook import fields
+    from team_capabilities.combat.buddy_hunts import visible_trap_holes
     work = obs.get("camp_work") or {}
     stock = obs["buddy"].get("inventory") or {}
     thermal = obs.get("thermal") or {}
@@ -197,8 +198,7 @@ def winter_facts(obs):
         "暖石": thermal.get("stones") or [],
         "随身活兔": stock.get("rabbit", 0),
         "随身陷阱": stock.get("trap", 0),
-        "可布设洞口": [fields(h, "guid x z distance") for h in work.get("rabbit_holes") or ()
-                      if stock.get("trap") and "deploy_structure_item" in caps][:4],
+        "可布设洞口": [fields(h, "guid x z distance") for h in visible_trap_holes(obs)][:4],
         "本人陷阱待核收获": [fields(t, "guid x z ready") for t in work.get("rabbit_traps") or ()][:8],
         "可见钟表怪": [fields(e, "prefab guid distance x z") for e in obs.get("enemies") or ()
                     if e.get("prefab") in {"knight","bishop","rook","knight_nightmare","bishop_nightmare","rook_nightmare"}][:6],
@@ -208,13 +208,14 @@ def winter_facts(obs):
     if "recipes" in caps:
         result["尚未观测可用query_recipe"] = [k for k in ("icebox","meatrack","trap","earmuffshat","winterhat","sewing_kit")
                                                 if k not in recipes]
+    if result["可布设洞口"]:
+        result["草陷阱用法"] = "用 deploy_structure_item，prefab=trap，x,z 取当前洞口坐标。会自动靠近，放完继续觅食。"
     return result
 
 
-def _free_rations(obs, tasks):
-    """Carried portions only. A pending handoff is not a second person's meal."""
+def unreserved_stock(obs, tasks):
+    """Subtract the same promises for meal, recovery and travel estimates."""
     from common.camp_work import pending_food
-    from team_capabilities.perception.buddy_household import safe_ration
     stock = Counter(obs["buddy"].get("inventory") or {})
     held = pending_food(obs, tasks)
     for task in tasks:
@@ -224,7 +225,15 @@ def _free_rations(obs, tasks):
         if target.get("type") in {"give_owner", "give_buddy", "deposit", "drop_item", "drop_item_stack"}:
             key = target.get("prefab")
             held[key] += target.get("count") or (stock[key] if target["type"] == "drop_item_stack" else 1)
-    left = stock - held
+    return stock - held
+
+
+def _free_rations(obs, tasks, *, free=None):
+    """Carried portions only. A pending handoff is not a second person's meal."""
+    from team_capabilities.perception.buddy_household import safe_ration
+    if free is None:
+        free = unreserved_stock(obs, tasks)
+    left = free.copy()
     portions = Counter()
     hunger = 0
     stable = [0., 0.]
@@ -256,7 +265,7 @@ def _free_rations(obs, tasks):
                              "两天后仍新鲜的饱食":round(stable[1],1),
                              "优先吃":dict(urgent), "说明":"两数不可相加，未计未知保质期、温度和湿度变化"},
             "即食回理智":recovery[:6], "未分配即食": dict(portions), "可补饱食": round(hunger, 1),
-            "另留种子": {k: n for k, n in (stock - held).items() if k == "seeds" or k.endswith("_seeds")}}
+            "另留种子": {k: n for k, n in free.items() if k == "seeds" or k.endswith("_seeds")}}
 
 
 def serving_facts(obs, tasks=()):
@@ -424,6 +433,11 @@ def camp_facts(row, *, peer=None, peers=()):
             facts["建设试算"] = budget
         if options := _meal_options(obs, tasks, free):
             facts["备餐估算（扣除试算用料，任选其一）"] = options
+            facts["观察到空锅（使用前复核占用）"] = any(
+                p.get("prefab") == "cookpot" and p.get("phase") in ("open", "closed")
+                and p.get("contents_known") and not p.get("items")
+                for p in (obs.get("camp_work") or {}).get("fixtures") or ()
+            )
         if wicker:
             from team_capabilities.camp.buddy_warehouse import keeper_moves
             if transfers := keeper_moves(obs):

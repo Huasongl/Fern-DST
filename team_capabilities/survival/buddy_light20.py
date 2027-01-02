@@ -157,6 +157,9 @@ def light_step(row, slot, restricted, *, min_search_hunger=None):
             if "move" in caps and "move_to" not in restricted:
                 return dict(type="move_to", x=home["x"], z=home["z"], arrival_radius=3)
     # The caller caps this at one short search. Never leave for a spare kit.
+    from team_capabilities.survival.dusk_camp import avoid_light_search
+    if avoid_light_search(o):
+        return
     if not can_collect or stocked or phase not in ("day", "dusk") or (left < 42 and not short_search) or "search" not in caps:
         return
     if min_search_hunger is None and len(missing) == 1:

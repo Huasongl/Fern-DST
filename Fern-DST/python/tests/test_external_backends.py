@@ -145,6 +145,13 @@ class ExternalBackendTests(unittest.TestCase):
             )
 
             def fake_run(cmd, *, input_text=None, cancel=None, timeout=120, cwd=None):
+                prompt = cmd[cmd.index("-p") + 1]
+                files = list((Path(tmp) / "tmp").glob("agy_prompt_*.txt"))
+                if files:
+                    self.assertEqual(len(files), 1)
+                    self.assertIn(str(files[0]), prompt)
+                    prompt = files[0].read_text(encoding="utf-8")
+                self.assertIn("采两根草", prompt)
                 cmds.append((cmd, input_text))
                 return 0, json.dumps({
                     "conversation_id": "agy-conv-42",
@@ -170,8 +177,7 @@ class ExternalBackendTests(unittest.TestCase):
             self.assertNotIn("--conversation", cmds[0][0])
             self.assertIn("--conversation", cmds[1][0])
             self.assertIn("agy-conv-42", cmds[1][0])
-            prompt_arg = cmds[0][0][cmds[0][0].index("-p") + 1]
-            self.assertIn("采两根草", prompt_arg)
+            self.assertEqual(list((Path(tmp) / "tmp").glob("agy_prompt_*.txt")), [])
             self.assertIsNone(cmds[0][1])
             self.assertEqual(backend.sessions.get("world_agy", "agy", "companion"), "agy-conv-42")
             # Temporary schema files must be cleaned up after invocation
@@ -236,7 +242,7 @@ class ExternalBackendTests(unittest.TestCase):
                 "    if not line:\n"
                 "        continue\n"
                 "    msg = json.loads(line)\n"
-                "    assert msg.get('event') == 'user' and isinstance(msg.get('text'), str)\n"
+                "    assert msg.get('event') == 'user' and isinstance(msg['message']['content'], str)\n"
                 "    turn += 1\n"
                 "    plan = {'assignments': {'buddy1': {'reply': f'pid={pid} turn={turn}', 'tasks': [{'type': 'collect', 'prefab': 'cutgrass', 'count': turn}]}}}\n"
                 "    print(json.dumps({'event': 'step_update', 'step_update': {'text_delta': 'working...'}}), flush=True)\n"

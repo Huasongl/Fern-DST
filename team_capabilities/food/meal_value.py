@@ -13,6 +13,46 @@ def _gap(diner, stat):
     return max(0, cap - now), now < .70 * cap
 
 
+_COOKED_CROPS = {"tomato": (12.5, 20, 0), "potato": (25, 20, 0),
+                 "corn": (12.5, 3, 0), "carrot": (12.5, 3, 0)}
+
+
+def food_choices(obs):
+    """One serving at current vitals. Raw effects come from the actor's own edible list."""
+    actor = obs.get("buddy") or {}
+    stats = ("hunger", "health", "sanity")
+    gaps = [_gap(actor, s)[0] if _valid(actor.get(s)) and _valid(actor.get(s + "_max"))
+            else None for s in stats]
+
+    def effective(values):
+        return [round(min(v, gap) if gap is not None else v, 2) if _valid(v) else None
+                for v, gap in zip(values, gaps)]
+
+    result = {}
+    comparisons = []
+    for item in obs.get("foods") or ():
+        name = item.get("prefab")
+        if (name not in _COOKED_CROPS or item.get("container_guid")
+                or not (actor.get("inventory") or {}).get(name) or not item.get("count")):
+            continue
+        choice = dict(食材=name, 鲜度=item.get("freshness"),
+                      生吃=effective(item.get(s + "_delta") for s in stats),
+                      烤熟按新鲜估算=effective(_COOKED_CROPS[name]))
+        if name in ("tomato", "potato") and obs.get("can_roast_produce") is True and not obs.get("is_self"):
+            choice["可指定现烤eat"] = name + "_cooked"
+        comparisons.append(choice)
+    if comparisons:
+        result["每份饱食生命理智（已扣溢出）"] = comparisons
+        result["三格内见热火"] = any(
+            p.get("lit") and not p.get("is_cold") and p.get("prefab") in ("campfire", "firepit")
+            and _valid(p.get("distance")) and 0 <= p["distance"] <= 3
+            for p in (obs.get("refueling") or {}).get("targets") or ())
+    if _gap(actor, "sanity")[1] and _gap(actor, "hunger")[1]:
+        result["兼顾理智"] = ("先估空腹前能否吃到现餐。番茄和烤土豆不回理智，可另外找顺路的花或恢复餐。"
+                            "缺餐时比较动用种子与就地烤食的代价，别让找蘑菇成为进食或返营的前置。")
+    return result
+
+
 def meal_rank(product, items, diner, need=None, missing=0):
     """Lower is better. Clamp each stat separately and preserve costly ingredients."""
     recipe = RECIPES.get(product)

@@ -19,6 +19,23 @@ class SixthNight(TestCase):
     def run_meal(self, tasks=()):
         return field_meal(self.o, tasks, 100, None, 0, has_teammates=True)
 
+    def test_leaf_meat_before_long_return(self):
+        self.o["world"]["phase"]="night"
+        self.b.update(inventory={"plantmeat":2},hunger=3.28,sanity=21,in_light=True)
+        self.food.update(prefab="plantmeat",count=2,sanity_delta=-10)
+        route=[dict(status="ready",target=dict(type="return_home")),
+               dict(status="blocked",target=dict(type="eat",prefab="plantmeat",count=1))]
+        op,args=self.run_meal(route)
+        self.assertEqual((op,args["prefab"],args["total_count"],args["roast_nearby"]),("eat","plantmeat",1,True))
+        for change in (dict(in_light=False),dict(hunger=12),dict(inventory={})):
+            before=self.b.copy()
+            self.b.update(change)
+            self.assertIsNone(self.run_meal(route))
+            self.b.update(before)
+        self.assertIsNone(self.run_meal([dict(status="ready",target=dict(type="give_buddy",prefab="plantmeat"))]))
+        self.food["freshness"]="stale"
+        self.assertIsNone(self.run_meal(route))
+
     def test_lost_fire_preempts_detour_and_rechecks_native_roast(self):
         action,args=self.run_meal([dict(status="blocked",target=dict(type="eat",prefab="froglegs",count=1))])
         self.assertEqual((action,args["prefab"],args["total_count"],args["roast_nearby"]),("eat","froglegs",1,True))
@@ -41,6 +58,53 @@ class SixthNight(TestCase):
         self.assertIsNone(self.run_meal([dict(status="ready",target=dict(type="deposit",prefab="froglegs",count=1))]))
         self.o["escape"]=True
         self.assertIsNone(self.run_meal())
+
+    def test_failed_fire_at_same_spot_does_not_consume_the_last_meal_window(self):
+        self.o["recipes"]=dict(campfire=dict(supported=True,ready=True,placement=True))
+        self.o["refueling"]=dict(targets=[dict(lit=True,prefab="firepit",distance=100)])
+        self.b.update(hunger=17,sanity=51)
+        pot=dict(type="cook_meal",building_id="building:1",ingredients=["froglegs","red_cap","twigs","twigs"])
+        jobs=[dict(status="blocked",target=pot)]
+        def decide(*jobs):
+            return field_meal(self.o,jobs,100,None,0,has_teammates=True,failed_fire=(92,0,0))
+        self.assertEqual(self.run_meal(jobs)[0],"place")
+        self.b["free_slots"]=0
+        self.assertEqual(self.run_meal(jobs)[0],"eat")
+        self.b.update(hunger=30,free_slots=1)
+        self.assertIsNone(decide(*jobs))
+        self.b["position"]["x"]=8
+        self.assertEqual(decide(*jobs)[0],"place")
+        self.b.update(hunger=17,position=dict(x=0,z=0))
+        self.assertEqual(decide(*jobs)[0],"eat")
+        self.assertIsNone(decide(dict(status="ready",target=pot)))
+        self.assertIsNone(decide(*jobs,dict(status="ready",target=dict(type="give_buddy",prefab="froglegs"))))
+        self.o["places"]=dict(buildings=[dict(id="building:1",status="observed",distance=5)])
+        self.assertIsNone(decide(*jobs))
+        self.o.pop("places")
+        self.b.update(sanity=30)
+        self.assertIsNone(decide(*jobs))
+        self.b["position"]["x"]=10
+        self.assertEqual(decide(*jobs)[0],"place")
+        self.o["refueling"]["targets"][0]["distance"]=2
+        self.assertEqual(decide(*jobs)[0],"eat")
+        self.o["escape"]=dict(threat_prefab="spiderden")
+        self.assertIsNone(decide(*jobs))
+
+    def test_day_seven_blocked_cook_does_not_require_starvation(self):
+        self.o["world"]["phase"]="night"
+        self.b.update(hunger=1.09, sanity=29, in_light=True, free_slots=0)
+        route=[dict(status="blocked",target=dict(type="move_to",x=-309.92,z=-185.27)),
+               dict(status="blocked",target=dict(type="cook_meal",ingredients=["froglegs"]+["berries_juicy"]*3)),
+               dict(status="blocked",target=dict(type="eat",prefab="meatballs"))]
+        op,args=self.run_meal(route)
+        self.assertEqual((op,args["prefab"],args["total_count"],args["roast_nearby"]),("eat","froglegs",1,True))
+        for key,value in [("in_light",False),("sanity",27),("hunger",6.1)]:
+            before=self.b[key]
+            self.b[key]=value
+            self.assertIsNone(self.run_meal(route))
+            self.b[key]=before
+        self.o["escape"]={"threat_prefab":"frog"}
+        self.assertIsNone(self.run_meal(route))
 
     def test_outer_ring_only_in_daylight(self):
         self.b["hunger"]=23
@@ -148,6 +212,7 @@ class SixthNight(TestCase):
                 ctx=dict(members=rows,request_ids=[slot],interaction=rows[slot]["interaction"],long_term_goal="test")
                 prompt=backend._build_companion_prompt(ctx,"existing")
                 self.assertIn('"三人口粮"',prompt)
+                self.assertIn('"三人补给路线"',prompt)
                 self.assertIn('"厨房备料估算"',prompt)
                 self.assertIn('"锅和石火坑合计还缺原石":10',prompt)
                 if slot=="buddy2":

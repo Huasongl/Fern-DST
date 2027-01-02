@@ -46,6 +46,17 @@ class NativeBridgeTests(unittest.TestCase):
     def action(self, op, args):
         return self.bridge.action(op, self.bridge.observe()["observation_id"], args)
 
+    def test_tomato_cook_requires_live_mod_capability(self):
+        state = self.state["companion"]
+        state["capabilities"].append("eat")
+        args = dict(prefab="tomato", roast_nearby=True, total_count=1, task_key="tomato1")
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("eat", args)
+        state["can_roast_produce"] = True
+        self.exchange()
+        self.action("eat", args)
+
     def test_bell_checks_host_and_current_animal_before_sending(self):
         s = self.state["companion"]
         cow = dict(guid=90, can_bind=True, can_release=False, can_attack=False)
@@ -142,6 +153,25 @@ class NativeTaskTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             board(dict(type="query_recipe",recipe_id="../fake"))
 
+    def test_prepare_only_verified_carried_rabbit(self):
+        for ready, guid in ((False, 19), (True, 20), (True, 19)):
+            o = snapshot()
+            o["capabilities"].append("prepare_rabbit")
+            o["buddy"]["inventory"] = {"rabbit": 1}
+            o["camp_work"] = dict(rabbit_meal=dict(guid=guid, ready=ready))
+            runtime = CompanionTasks()
+            runtime.adopt(board(dict(type="prepare_rabbit", target_guid=19)), o)
+            _, op, args = runtime.next_action(o)
+            if not ready or guid != 19:
+                self.assertEqual(op, "needs_replan")
+                continue
+            self.assertEqual((op,args), ("prepare_rabbit",dict(target_guid=19)))
+            result = dict(status="completed", reason="rabbit_prepared", data=dict(target_guid=19, prefab="monstermeat"))
+            self.assertFalse(runtime.on_result("t0", result, o))
+            result["data"]["prefab"] = "smallmeat"
+            self.assertTrue(runtime.on_result("t0", result, o))
+            self.assertEqual(runtime.next_action(o)[1], "completed")
+
     def test_only_check_observed_ready_trap_in_daylight(self):
         for phase, ready, expected in (("night",True,False),("day",False,False),("dusk",True,True)):
             o = snapshot()
@@ -212,6 +242,44 @@ class NativeTaskTests(unittest.TestCase):
         o["transfer_receipts"] = [receipt["data"]]
         self.assertEqual(runtime.view(o)["status"], "completed")
 
+
+    def test_day11_two_potatoes_use_separate_idempotent_servings(self):
+        o = snapshot()
+        o["capabilities"].append("eat")
+        o["buddy"].update(prefab="wickerbottom", inventory={"potato": 2}, hunger=28, sanity=72)
+        o["foods"] = [dict(prefab="potato", count=2)]
+        o["refueling"] = dict(targets=[dict(prefab="firepit", lit=True, distance=2.54)])
+        rt = CompanionTasks()
+        rt.adopt(board(dict(type="eat", prefab="potato", count=2)), o)
+        _, op, first = rt.next_action(o)
+        self.assertEqual((op, first["total_count"]), ("eat", 1))
+        self.assertNotIn("roast_nearby", first)
+        self.assertEqual(rt.next_action(o)[2]["task_key"], first["task_key"])
+        receipt = self.meal_receipt(first["task_key"])
+        rt.on_result("t0", receipt, o)
+        o["transfer_receipts"] = [receipt["data"]]
+        o["buddy"]["inventory"]["potato"] = o["foods"][0]["count"] = 1
+        _, op, second = rt.next_action(o)
+        self.assertEqual((op, second["total_count"]), ("eat", 1))
+        self.assertNotEqual(second["task_key"], first["task_key"])
+        rt.on_result("t0", self.meal_receipt(second["task_key"]), o)
+        self.assertEqual(rt.view(o)["status"], "completed")
+
+    def test_cooked_crop_is_an_explicit_choice(self):
+        for crop in ("tomato", "potato"):
+            o = snapshot()
+            o["capabilities"].append("eat")
+            o["buddy"]["inventory"] = {crop: 1}
+            o["foods"] = [dict(prefab=crop, count=1)]
+            for capable, cooked in ((True, False), (False, True), (True, True)):
+                o["can_roast_produce"] = capable
+                rt = CompanionTasks()
+                rt.adopt(board(dict(type="eat", prefab=crop + ("_cooked" if cooked else ""), count=1)), o)
+                _, op, args = rt.next_action(o)
+                if cooked and not capable:
+                    self.assertEqual(op, "needs_replan")
+                else:
+                    self.assertEqual((op, args["prefab"], bool(args.get("roast_nearby"))), ("eat", crop, cooked))
 
     def test_wicker_sanity_roasts_require_live_stock(self):
         for cap in ("green_cap", "blue_cap"):

@@ -28,7 +28,7 @@ M.CAPABILITIES = {
     "ignite_ground_item",
     "drop_item_stack",
     "deploy_structure_item",
-    "check_rabbit_trap",
+    "check_rabbit_trap", "prepare_rabbit",
     "give_entity",
     "kite_to_landmark",
     "sleep_in_tent",
@@ -39,7 +39,7 @@ M.OPS = {
     ignite_ground_item = true,
     drop_item_stack = true,
     deploy_structure_item = true,
-    check_rabbit_trap = true,
+    check_rabbit_trap = true, prepare_rabbit = true,
     give_entity = true,
     kite_to_landmark = true,
     sleep_in_tent = true,
@@ -985,6 +985,71 @@ function M.new(G, E, Storage)
         return traps
     end
 
+    -- Use the same actor/leader and nightmare checks as the native rabbit loot table.
+    -- The native action consumes whole stacks, so only accept a single carried rabbit.
+    local function held_rabbit(a,guid)
+        local entries=find_carried_entries(a,function(i)
+            return i.prefab=="rabbit" and (not guid or i.GUID==guid)
+        end)
+        for _,entry in ipairs(entries) do
+            local i=entry.item
+            local c=i.components
+            if stack_size(i)==1 and not i._fixedloot and not i:HasTag("player")
+                    and c.health and not c.health:IsDead() and c.inventoryitem
+                    and not c.inventoryitem.islockedinslot and c.inventoryitem:GetGrandOwner()==a and c.lootdropper
+                    and c.timer and not c.timer:TimerExists("forcenightmare")
+                    and c.cookable and type(c.cookable.product)=="function" then
+                local leader=a.components.follower and a.components.follower:GetLeader() or a
+                local product=c.cookable.product
+                local ready=product(i,nil,a)=="cookedsmallmeat"
+                    and (leader==a or product(i,nil,leader)=="cookedsmallmeat")
+                return i,ready
+            end
+        end
+    end
+
+    function P.rabbit_meal(a)
+        local item,ready=held_rabbit(a)
+        if item then return {guid=item.GUID,ready=ready} end
+    end
+
+    local function meal_target(a,q,r)
+        if r.is_self or r.player==a or r.buddy~=a or r.lease_expired or r.escape
+                or not q.args.target_guid or #E.threats(a,r)>0 then return end
+        if G.TheWorld.state.isnight and not (a.LightWatcher and a.LightWatcher:IsInLight()) then return end
+        local item,ready=held_rabbit(a,q.args.target_guid)
+        if ready then return item end
+    end
+
+    local function smallmeat_count(a)
+        local count=0
+        for _,entry in ipairs(find_carried_entries(a,function(i) return i.prefab=="smallmeat" end)) do
+            count=count+stack_size(entry.item)
+        end
+        return count
+    end
+
+    local function step_prepare_rabbit(a,q,r)
+        if q.rabbit_done then
+            if not q.rabbit_item:IsValid() and smallmeat_count(a)>q.rabbit_before then
+                return "completed","rabbit_prepared",{target_guid=q.args.target_guid,prefab="smallmeat"}
+            end
+            return "failed","rabbit_meat_unconfirmed"
+        end
+        if q.rabbit_failed then return "failed","rabbit_action_failed" end
+        if q.rabbit_item or is_busy(a) then return end
+        local item=meal_target(a,q,r)
+        if not item then return "failed","rabbit_unavailable" end
+        E.stop(a)
+        local act=G.BufferedAction(a,nil,G.ACTIONS.MURDER,item)
+        act.validfn=function() return meal_target(a,q,r)==item end
+        act:AddSuccessAction(function() q.rabbit_done=true end)
+        act:AddFailAction(function() q.rabbit_failed=true end)
+        q.rabbit_before=smallmeat_count(a)
+        q.rabbit_item=item
+        a.components.locomotor:PushAction(act,true)
+    end
+
     local function step_check_trap(a,q,r)
         if q.checked then return "completed","rabbit_trap_checked" end
         if q.check_failed then return "failed","trap_check_failed" end
@@ -1922,6 +1987,9 @@ function M.new(G, E, Storage)
         if op == "use_inventory_item" then return start_use_inventory_item(a, q, r)
         elseif op == "ignite_ground_item" then return start_ignite_ground_item(a, q, r)
         elseif op == "drop_item_stack" then return start_drop_item_stack(a, q, r)
+        elseif op == "prepare_rabbit" then
+            if not meal_target(a,q,r) then return false,"rabbit_unavailable" end
+            return true
         elseif op == "check_rabbit_trap" then
             if not own_trap(a,G.Ents[q.args.target_guid]) then return false,"trap_unavailable" end
             return true
@@ -1938,6 +2006,7 @@ function M.new(G, E, Storage)
         if op == "use_inventory_item" then return step_use_inventory_item(a, q, r)
         elseif op == "ignite_ground_item" then return step_ignite_ground_item(a, q, r)
         elseif op == "drop_item_stack" then return step_drop_item_stack(a, q, r)
+        elseif op == "prepare_rabbit" then return step_prepare_rabbit(a,q,r)
         elseif op == "check_rabbit_trap" then return step_check_trap(a,q,r)
         elseif op == "deploy_structure_item" then return step_deploy_structure_item(a, q, r)
         elseif op == "give_entity" then return step_give_entity(a, q, r)

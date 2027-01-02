@@ -299,6 +299,61 @@ class TimedReturnTests(unittest.TestCase):
 
 
 class AgentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_personal_cook_trip_follows_pot_not_traveling_owner(self):
+        from executor.team_runner import ActorRunner
+        peer = FakePeer()
+        o = peer.state["companion"]
+        peer.state["control"].update(mode="autonomous", messages=[], instruction=None, goal="自主生存")
+        o.update(world=dict(day=7,phase="day",world_id="farm"))
+        o["capabilities"] += ["visit_building","eat","cook_meal"]
+        o["buddy"].update(prefab="wathgrithr", position=dict(x=-345,z=-168), owner_distance=111,
+                          hunger=30, hunger_max=120, inventory={"froglegs":1,"twigs":2,"red_cap":1})
+        o["owner"]["position"] = dict(x=-416,z=-82)
+        pot = dict(id="building:101177",prefab="cookpot",x=-435,z=-91,status="unconfirmed")
+        o["places"] = dict(buildings=[pot])
+        agent = ActorRunner(peer,None,execute=True,external_board=True,buddy_id="buddy4")
+        self.addAsyncCleanup(agent.close)
+        await agent.cycle()
+        jobs = [
+            dict(id="rejoin",title="会合",target=dict(type="return_owner")),
+            dict(id="pot",title="回锅边",target=dict(type="visit_building",building_id=pot["id"]),depends_on=["rejoin"]),
+            dict(id="meal",title="下锅",target=dict(type="cook_meal",building_id=pot["id"],
+                 ingredients=["froglegs","red_cap","twigs","twigs"],product="frogglebunwich"),depends_on=["pot"]),
+            dict(id="eat",title="吃饭",target=dict(type="eat",prefab="frogglebunwich",count=1),depends_on=["meal"])]
+        agent.plan = agent.tasks.adopt(dict(day=7,goal="生存",tasks=jobs),o)
+        await agent.cycle()
+        ops = [args["op"] for name,args in peer.calls if name=="buddy_action"]
+        self.assertEqual(ops,["visit_building"])
+        live = {t["id"]:t for t in agent.board()["tasks"]}
+        self.assertNotIn("rejoin",live)
+        self.assertEqual(live["meal"]["status"],"blocked")
+        self.assertEqual(live["eat"]["depends_on"],["meal"])
+
+    async def test_kitchen_rendezvous_progress_and_exceptions(self):
+        from executor.team_runner import _kitchen_shortcut, ActorRunner
+        o = state()["companion"]
+        o.update(world=dict(phase="day"))
+        o["buddy"].update(hunger=30,hunger_max=120,inventory=dict(froglegs=1),owner_distance=100)
+        pot = dict(id="building:1",status="known",x=0,z=0)
+        o["places"] = dict(buildings=[pot])
+        back = dict(id="back",target=dict(type="return_owner"))
+        visit = dict(id="pot",target=dict(type="visit_building",building_id="building:1"),depends_on=["back"])
+        cook = dict(id="cook",target=dict(type="cook_meal",ingredients=["froglegs"],building_id="building:1"),depends_on=["pot"])
+        plan = dict(tasks=[back,visit,cook])
+        for change in [dict(at="night"), dict(team_depends_on=["ally:bring"]), dict(deadline=1)]:
+            self.assertIsNone(_kitchen_shortcut(dict(tasks=[dict(back,**change),visit,cook]),back,o,stalled=True))
+        self.assertIsNone(_kitchen_shortcut(dict(tasks=[back,visit,cook,dict(target=dict(type="receive_item"))]),back,o,stalled=True))
+        pot["status"]="missing"
+        self.assertIsNone(_kitchen_shortcut(plan,back,o,stalled=True))
+        pot["status"]="observed"
+        clock=[0]
+        agent=SimpleNamespace(plan=plan,task_time=lambda:clock[0],trace=lambda *a,**kw:None,
+                              tasks=SimpleNamespace(goals=SimpleNamespace(records={"back":{}},adopt=lambda plan:None)))
+        for now,d,skip in [(0,100,False),(9,78,False),(12,80,False),(20,93,True)]:
+            clock[0]=now
+            o["buddy"].update(owner_distance=d,position=dict(x=now,z=12))
+            self.assertEqual(ActorRunner.direct_kitchen_route(agent,back,o),skip)
+
     async def test_enemy_interrupt_pauses_the_action_and_resumes_the_same_board(self):
         await self._resume_after_escape("enemy_targeting", "tallbird")
 

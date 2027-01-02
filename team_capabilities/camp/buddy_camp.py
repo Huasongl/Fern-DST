@@ -572,7 +572,7 @@ def notes(ctx):
                 has_battle_spear='spear_wathgrithr' in own_items
                 has_battle_hat='wathgrithrhat' in own_items
                 scout_brief["职责"]="兼任猎人和护卫。猎犬来袭先拦截，平时自己备战、猎肉，队友供肉兜底。"
-                scout_brief["前期猎肉路线"]="备光后做镐找金矿，先战斗长矛(spear_wathgrithr)，再战斗头盔。装备齐全可在矿区猎落单高脚鸟，先捡肉再取无守卫的蛋。没有安全单鸟就循蛙塘找蛙腿、猎普通蜘蛛取丝和锅料，大群交阿比盖尔。空闲再做草陷阱(trap)。"
+                scout_brief["前期猎肉路线"]="备光后做镐找金矿，先战斗长矛(spear_wathgrithr)，再战斗头盔。装备齐全可在矿区外围引高脚鸟，先捡肉再取无守卫的蛋。比较全程收益，少量青蛙顺手打、猎普通蜘蛛取丝和锅料，大群交阿比盖尔。空闲再做草陷阱(trap)。"
                 scout_brief["战后休养"]="优先复用帐篷，缺帐篷再收6丝4枝3绳，靠近炼金引擎搭建。安全且饱食≥60%、可回血≥10点时黄昏或有光夜间睡。"
                 if not has_battle_hat or not has_battle_spear:
                     rid="wathgrithrhat" if has_battle_spear else "spear_wathgrithr"
@@ -586,7 +586,7 @@ def notes(ctx):
                             and (own_recipes.get(rid) or {}).get("ready") and "craft" in own_caps):
                         scout_brief["自造神装候选"]=dict(type="inventory",prefab=rid,recipe_id=rid,count=1)
                 else:
-                    scout_brief["女武神自造神装"]="矛盔已齐，白天血量至少65%时可逐只猎普通蛙或猎一两只普通蜘蛛。饱食过半且白天剩至少90秒可猎落单高脚鸟，不追混群、不拆巢。先捡肉再取无守卫的蛋，怪物肉只入锅。"
+                    scout_brief["女武神自造神装"]="矛盔已齐，白天血量至少65%时可逐只猎普通蛙或猎一两只普通蜘蛛。白天核对退路和往返消耗，可选两三只高脚鸟的外围目标，错峰躲啄，有其他敌种就撤、不拆巢。先捡肉再取无守卫的蛋，怪物肉只入锅。"
                     if int(own_inv.get("trap",0) or 0)>=1:
                         scout_brief["草陷阱用法"]="白天或黄昏尽早用 deploy_structure_item 把 trap 放到实测空兔洞坐标，放完继续原任务，不守洞。"
                 missing_hat=[]

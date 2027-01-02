@@ -226,6 +226,13 @@ def _claim(t, o):
     remaining = max(0, _qty(g.get("count", 1)) - _qty(progress.get("current")))
     if kind in {"give_buddy", "give_owner", "deposit", "drop_item", "eat", "heal", "deploy", "dry_meat"}:
         need[g.get("prefab")] = remaining
+        if (kind == "eat" and g.get("prefab") in ("tomato_cooked", "potato_cooked")
+                and o.get("can_roast_produce") is True and not o.get("is_self")):
+            cooked = g["prefab"]
+            bag = _counts((o.get("buddy") or {}).get("inventory"))
+            if remaining > bag[cooked]:
+                need[cooked] = bag[cooked]
+                need[cooked.removesuffix("_cooked")] = remaining - bag[cooked]
     elif kind == "cook_meal" and not t.get("meal_started"):
         need.update(g.get("ingredients") or [])
         for fixture in (o.get("camp_work") or {}).get("fixtures") or []:
@@ -241,6 +248,46 @@ def _claim(t, o):
             for item in recipe.get("ingredients") or []:
                 need[item.get("prefab")] += _qty(item.get("count"))
     return _counts(need)
+
+
+def personal_food(obs):
+    """Observed safe food only. No credit for plans, ingredients or teammates."""
+    b = obs.get("buddy") or {}
+    if not (_valid(b.get("hunger")) and b["hunger"] >= 0 and isinstance(b.get("inventory"), dict)):
+        return {}
+    out = {"hunger": round(b["hunger"], 2)}
+    if not isinstance(obs.get("foods"), list):
+        return out
+    remaining = _counts(b["inventory"])
+    calories = 0
+    seen = set()
+    for f in obs["foods"]:
+        if not isinstance(f, dict) or not safe_ration(f):
+            continue
+        if type(f.get("guid")) is int:
+            if f["guid"] in seen:
+                continue
+            seen.add(f["guid"])
+        p = f["prefab"]
+        n = min(remaining[p], _qty(f.get("count", 1)))
+        calories += f["hunger_delta"] * n
+        remaining[p] -= n
+    out.update(ready=round(calories, 2), total=round(b["hunger"] + calories, 2))
+    return out
+
+
+def transfer_busy(household, slot):
+    """Unknown endpoints stay conservative. Only a proven third party is free."""
+    members = household.get("members") or {}
+    for tx in household.get("transfers") or ():
+        if not isinstance(tx, dict):
+            return True
+        src, dst = tx.get("sender"), tx.get("recipient")
+        if (not isinstance(src, str) or not isinstance(dst, str) or src == dst
+                or src not in members or dst not in members or slot not in members
+                or slot in (src, dst)):
+            return True
+    return False
 
 
 class Household:

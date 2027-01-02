@@ -30,7 +30,7 @@ def trio_provisions(members, slot):
         return
     def stock(actor):
         bag = actor.get("inventory") or {}
-        return {p:_qty(bag[p]) for p in RATIONS if _qty(bag.get(p))}
+        return {p:_qty(bag[p]) for p in (*RATIONS, "monstermeat") if _qty(bag.get(p))}
     portions = stock(buddy)
     help_from = {}
     for key, row in members.items():
@@ -41,17 +41,50 @@ def trio_provisions(members, slot):
             continue
         help_from[key] = {"随身":stock(b), "在交接距离":dist(buddy.get("position"), b.get("position")) <= HANDOFF_DISTANCE}
     task = {
-        "buddy1":"自己有照明和口粮，小妮没肉时，先用姐姐和已有陷阱找已见的小猎物，第一份肉及时带回营地。保留一份小妮能吃的肉，优先用素食自给。"
-                 "在交接距离且双方安全时再给，核对入包，不等人。没攒下下一顿先别远行烧炭。",
+        "buddy1":"按自己的照明和口粮决定是否和姐姐找肉、收蛛丝，返程可顺路带肉。"
+                 "在交接距离且双方安全时再给，核对入包，不等人。不绕路接人，普通交接排在自己的任务后。",
         "buddy2":"缺粮先看成熟菜和近处能摘的食物，短搜无果换来源。近营补石，复查地面和公箱的炭，先解决首锅和固定火点，再扩田。不要重复烧已够的炭。",
         "buddy4":"清晨先找第一餐，先捡现肉、查陷阱、看当前猎物和队友新鲜目击。短搜无果换来源，不追未经确认能吃的节庆食品。趁有余粮继续近猎，先保下一顿再做其他事。火灭立刻复查附近活火，不反复跑旧火点。"
-                 "低饱食时让本地补餐优先，别在空塘间往返。"
+                 "采花、陷阱和叶肉适合顺路补充。优先在近处安全单挑，留路粮再找大肉。"
+                 "空锅不是一顿饭，没新食物线索不要反复回锅。短搜无果就换来源。"
     }.get(slot)
-    return {"小妮随身肉食":portions,"队友持有未交接":help_from,"优先事项":task}
+    hint = {"小妮随身肉食":portions,"队友持有未交接":help_from,"优先事项":task}
+    if (obs.get("world") or {}).get("phase") == "dusk" and any(
+            p["随身"].get("monstermeat") for p in help_from.values()):
+        hint["黄昏食材"] = ("怪物肉是锅料，不能当即食储备。小妮缺餐时先核实锅和配菜。"
+                         "各自回同一火坑，近身交齐缺料再核对入包，交接中断别追着队友跑。")
+    return hint
+
+
+def optional_transfer(members, slot, target):
+    """Let a planner weigh normal deliveries. Preserve a nearby emergency bite."""
+    kind = target.get("type")
+    if kind == "return_home":
+        return slot != "buddy4"  # carrier trip, not the hunter returning to cook
+    if kind != "give_buddy":
+        return False
+    peer = members.get(target.get("target_buddy_id")) or {}
+    donor = (members.get(slot) or {}).get("observation") or {}
+    receiver = peer.get("observation") or {}
+    b = receiver.get("buddy") or {}
+    h, cap = b.get("hunger"), b.get("hunger_max")
+    return not (_valid(h) and _valid(cap) and cap > 0 and 0 <= h <= .20*cap
+                and target.get("prefab") != "rabbit"
+                and dist((donor.get("buddy") or {}).get("position"), b.get("position")) <= HANDOFF_DISTANCE)
 
 
 def trio_food_review(members):
     """Reserve the next free planning turn before the last meal runs out."""
+    # The foreground trio has the same bounded snack searches as the lab.
+    # A freshly minted patrol after every short probe evades that budget.
+    for slot in ("buddy1", "buddy2"):
+        member = members.get(slot) or {}
+        obs = member.get("observation") or {}
+        actor = obs.get("buddy") or {}
+        h, cap = actor.get("hunger"), actor.get("hunger_max")
+        if (obs.get("bound") and not member.get("paused") and not actor.get("dead")
+                and _valid(h) and _valid(cap) and cap > 0 and 0 <= h <= .30 * cap):
+            member["_avoid_blind_search"] = True
     row = members.get("buddy4") or {}
     control = row.get("interaction") or {}
     if (not hunter_restock(row) or row.get("paused") or row.get("is_self")
@@ -61,7 +94,10 @@ def trio_food_review(members):
     row["_avoid_blind_search"] = True
     row["_trio_hunter"] = True
     # An actual deficit can also prompt a carrier. It cannot suppress hunting.
-    return {"buddy4", *guard_meat_gap(members)}
+    buddy = row["observation"]["buddy"]
+    nearby = {s for s in guard_meat_gap(members)
+              if dist(buddy.get("position"), members[s]["observation"]["buddy"].get("position")) <= HANDOFF_DISTANCE}
+    return {"buddy4"} | nearby
 
 
 def guard_meat_gap(members):
@@ -129,7 +165,7 @@ def spare_for_peer(slot, members):
     world = (obs.get("world") or {}).get("world_id")
     b = obs.get("buddy") or {}
     if (not world or not live(row) or b.get("prefab") not in ("wendy","wickerbottom")
-            or b["hunger"] <= .40*b["hunger_max"] or _threat(obs) or b.get("freezing")
+            or b["hunger"] <= .30*b["hunger_max"] or _threat(obs) or b.get("freezing")
             or b.get("overheating") or not _valid(b.get("health")) or not _valid(b.get("health_max"))
             or b["health"] <= .45*b["health_max"]):
         return
@@ -141,6 +177,16 @@ def spare_for_peer(slot, members):
                and not any(t.get("status") not in ("done","cancelled","expired","failed")
                            and (t.get("target") or {}).get("prefab") == f["prefab"] for t in tasks)]
     if not choices:
+        return
+    # At 52/150 Wendy used to auto-eat the only cooked meal while Wigfrid
+    # had no meat. Only reserve a safe portion, never count it as delivered.
+    hunter = members.get("buddy4") or {}
+    if (hunter.get("_trio_hunter") and live(hunter) and slot in guard_meat_gap(members)):
+        from team_capabilities.combat.buddy_hunts import COOKED
+        meals = [f for f in choices if f["prefab"] in COOKED]
+        if meals:
+            return max(meals, key=lambda f: f["hunger_delta"])["prefab"]
+    if b["hunger"] <= .40*b["hunger_max"]:
         return
     for other, peer in members.items():
         source = peer.get("observation") or {}

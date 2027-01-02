@@ -113,6 +113,49 @@ class IndependentPlanning(IsolatedAsyncioTestCase):
         self.assertFalse(self.actors.active)
         self.client._apply.assert_not_awaited()
 
+    async def test_hungry_planner_stays_visible_during_cooldown(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from .test_buddy_autonomy import SnapshotClient, make_squad4, fern_client, load_config
+        rows = make_squad4()
+        del rows["buddy3"]
+        for slot, row in rows.items():
+            row.update(intent_version=1, version="v1", review_reason=None, ready=True)
+            row["observation"].update(owner=dict(guid=2),host_manager=slot=="buddy2")
+            row["observation"]["buddy"].update(guid=int(slot[-1]))
+        wendy = rows["buddy1"]
+        wendy["observation"]["buddy"].update(hunger=23, hunger_max=150, inventory={"torch":2})
+        cfg=load_config(Path(__file__).resolve().parents[2]/"team_config.example.json")
+        cfg.update(default_backend={"type":"codex","session_mode":"persistent"},local_routines=True)
+        for entry in cfg["buddies"].values():
+            entry.pop("backend",None)
+        with (patch.object(fern_client,"load_config",return_value=cfg),
+              patch.object(fern_client,"buddy_slots",return_value=list(rows)),
+              patch.object(fern_client.work,"buddy_slots",return_value=list(rows)),
+              patch.object(fern_client,"review_cooldown",return_value=True)):
+            client=fern_client.with_foraging(SnapshotClient)(rows)
+            client.roles.take=AsyncMock(return_value=set())
+            client.external_backend=object()
+            client.plan=self.client.plan
+            for actor in client.local_actors.values():
+                actor.step=AsyncMock(return_value=False)
+            snap=await client.rpc("get_planning_state")
+            self.assertTrue(wendy["_avoid_blind_search"])
+            self.assertTrue(wendy["ready"])
+            await client._dispatch_independent(snap,["buddy1"])
+            try:
+                turn=client.individual.active["buddy1"]
+                await turn.future
+                client.first_snapshot=True
+                snap=await client.rpc("get_planning_state")
+                self.assertTrue(wendy["ready"])
+                client._apply=AsyncMock()
+                await client._dispatch_independent(snap,[])
+                client._apply.assert_awaited_once()
+                self.assertFalse(turn.cancel.is_set())
+            finally:
+                client.individual.stop()
+
     async def test_managed_trio_rechecks_once_and_yields_to_player(self):
         from pathlib import Path
         from unittest.mock import patch

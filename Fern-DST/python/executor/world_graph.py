@@ -20,7 +20,7 @@ MAX_POIS = 128
 CLOCKWORK_SIGHTINGS = {"knight", "bishop", "rook"}
 FIELD_SITES = {"pigking", "pighouse", "spiderden", "pighead", "resurrectionstone",
                "tallbirdnest", "blue_mushroom", "green_mushroom", "statueglommer"}
-FIELD_CLUES = FIELD_SITES | {"beefalo"}
+FIELD_CLUES = FIELD_SITES | {"beefalo", "beehive", "beebox"}
 SAVE_INTERVAL_SECONDS = 15.0
 
 POI_ROOM_KEYWORDS = {
@@ -443,8 +443,17 @@ class WorldGraph:
             })
         poi_rows.sort(key=lambda r: (r.get("hops") if r.get("hops") is not None else 999, r["prefab"]))
         sites = [p for p in reversed(self.pois.values()) if p["prefab"] in FIELD_CLUES]
-        notes = [{k:p[k] for k in ("prefab","x","z","seen_day","open_phase","depleted") if k in p}
-                 for kind in sorted(FIELD_CLUES) for p in [s for s in sites if s["prefab"] == kind][:3]]
+        notes = []
+        for kind in sorted(FIELD_CLUES):
+            for p in [s for s in sites if s["prefab"] == kind][:3]:
+                note = {k:p[k] for k in ("prefab","x","z","seen_day","open_phase","depleted") if k in p}
+                if kind == "tallbirdnest":
+                    # Historical resources in this room, never a claim that an egg is in the nest.
+                    products = (self.nodes.get(p.get("node_id")) or {}).get("products") or ()
+                    resources = sorted({"ice", "tallbirdegg"}.intersection(products))
+                    if resources:
+                        note["resources"] = resources
+                notes.append(note)
         notes.extend(dict(p) for p in list(reversed(self.sightings.values()))[:5])
         return {
             **({"field_notes": notes} if notes else {}),

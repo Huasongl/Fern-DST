@@ -3,7 +3,7 @@
 Usage:
   python configure_brain.py                 # interactive
   python configure_brain.py --show          # print current routing
-  python configure_brain.py --provider deepseek --model deepseek-chat [--key sk-...] [--test]
+  python configure_brain.py --provider deepseek [--model deepseek-flash] [--effort high] [--test]
 Keys are stored as Windows *user* environment variables, never in team_config.json.
 """
 from team_capabilities.paths import PROJECT_ROOT
@@ -17,7 +17,7 @@ EXAMPLE = BASE / "team_config.example.json"
 PROVIDERS = {
     "codex":    dict(label="Codex CLI（需安装并登录 Codex）", type="codex"),
     "deepseek": dict(label="DeepSeek API", type="deepseek", url="https://api.deepseek.com/chat/completions",
-                     model="deepseek-chat", env="DEEPSEEK_API_KEY"),
+                     model="deepseek-flash", effort="high", env="DEEPSEEK_API_KEY"),
     "qwen":     dict(label="千问 / 阿里云百炼 DashScope", type="openai",
                      url="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
                      model="qwen-plus", env="DASHSCOPE_API_KEY"),
@@ -60,9 +60,11 @@ def get_user_env(name):
     return None
 
 
-def test_api(url, model, key, timeout=30):
+def test_api(url, model, key, timeout=30, *, effort=None):
     body = {"model": model, "messages": [{"role": "user", "content": 'Reply with JSON {"ok": true}'}],
             "response_format": {"type": "json_object"}, "max_tokens": 20, "stream": False}
+    if effort:
+        body.update(reasoning_effort=effort, max_tokens=4096)
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
@@ -76,7 +78,7 @@ def test_api(url, model, key, timeout=30):
         return False, f"{type(e).__name__}: {e}"
 
 
-def apply(cfg, provider, url=None, model=None, env=None):
+def apply(cfg, provider, url=None, model=None, env=None, *, effort=None):
     p = PROVIDERS[provider]
     d = dict(cfg.get("default_backend") or {})
     d["type"] = p["type"]
@@ -85,13 +87,20 @@ def apply(cfg, provider, url=None, model=None, env=None):
         d.update(command=None, api_url=None, session_mode="persistent",
                  model=model or (d.get("model") if prev_codex else None),
                  effort=d.get("effort") if prev_codex and d.get("effort") else "high")
+    elif provider == "deepseek":
+        d.update(api_url=url or p["url"], model=model or p["model"], api_key_env=env or p["env"],
+                 command=None, effort=effort or p["effort"], session_mode="ephemeral")
     else:
         d.update(api_url=url, model=model, api_key_env=env, command=None, effort=None,
                  session_mode="ephemeral")
     d.setdefault("timeout", 120)
     cfg["default_backend"] = d
     for b in (cfg.get("buddies") or {}).values():
-        b["backend"] = {"type": p["type"]}  # inherit everything else from default_backend
+        b["backend"] = {"type": p["type"]}
+        # load_config merges built-in per-character CLI presets before backend_for.
+        # An explicit API selection must replace those model and effort values.
+        if provider == "deepseek":
+            b["backend"].update(model=d["model"], effort=d["effort"])
     return cfg
 
 
@@ -110,6 +119,7 @@ def ask(prompt, default=""):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--provider", choices=PROVIDERS)
+    ap.add_argument("--effort", choices=("none","low","high","max"), help="DeepSeek 推理强度，默认 high")
     ap.add_argument("--url"); ap.add_argument("--model"); ap.add_argument("--key"); ap.add_argument("--env")
     ap.add_argument("--test", action="store_true"); ap.add_argument("--show", action="store_true")
     a = ap.parse_args()
@@ -127,6 +137,8 @@ def main():
         provider = keys[int(choice) - 1] if choice.isdigit() and 1 <= int(choice) <= len(keys) else "codex"
     p = PROVIDERS[provider]
 
+    if a.effort and provider != "deepseek":
+        ap.error("--effort 仅适用于 DeepSeek")
     if p["type"] == "codex":
         save(apply(cfg, provider, model=a.model))
         print("已设置为 Codex CLI。请确保已安装并登录 Codex。")
@@ -146,11 +158,11 @@ def main():
     if not key:
         print(f"缺少 API Key（环境变量 {env}）。"); return 2
     set_user_env(env, key)
-    save(apply(cfg, provider, url=url, model=model, env=env))
+    save(apply(cfg, provider, url=url, model=model, env=env, effort=a.effort))
     print(f"已设置为 {p['label']}，Key 存于用户环境变量 {env}。")
     show(cfg)
     if a.test or interactive:
-        ok, msg = test_api(url, model, key)
+        ok, msg = test_api(url, model, key, effort=cfg["default_backend"]["effort"])
         print(("连通测试通过：" if ok else "连通测试失败：") + msg)
         return 0 if ok else 3
     return 0

@@ -709,6 +709,21 @@ class GuardHunter(TestCase):
         self.hh["hunt_marks"].append(dict(kind="frog",x=-209,z=-280))
         trip("pond_last_daylight_05")
 
+    def test_single_frog_detour_vs_quarry_and_on_route_prey(self):
+        self.b.update(hunger=82, hunger_max=120, position=dict(x=0,z=0))
+        self.o["places"]["home"].update(x=0,z=0)
+        self.o["world"].update(day=7, seconds_until_next_phase=280)
+        self.kit()
+        frog = dict(kind="frog", x=96, z=0, age=3)
+        self.hh["hunt_marks"] = [frog, dict(kind="tallbirdnest",x=0,z=52,age=5)]
+        self.assertGreater(route(self.row, "buddy4", ())["z"], 0)
+        # Same prey en route to camp costs much less than a dedicated trip.
+        self.o["places"]["home"].update(x=100)
+        self.assertGreater(route(self.row, "buddy4", ())["x"], 0)
+        self.o["places"]["home"].update(x=0)
+        self.hh["hunt_marks"] = [frog]
+        self.assertGreater(route(self.row, "buddy4", ())["x"], 0)
+
     def test_opening_bank_on_home_side_then_verify_frogs_locally(self):
         self.row["_independent_cook"]=True
         self.b.update(position=dict(x=-330,z=-214),hunger=45,hunger_max=120)

@@ -131,6 +131,12 @@ function M.new(G,E)
         end
         return true
     end
+    -- A melee dodge is shorter than a routing cell. Its caller checks land
+    -- and the pathfinder, but must still avoid fire and nearby hazards.
+    function P.clear_dodge(a,point,entities)
+        local x,z=E.position(a)
+        return clear_hazards(x,z,point.x,point.z,hazards(a,entities,true),true)
+    end
     local function segment(a,x,z,dangers,escaping)
         local ax,az=E.position(a)
         if not finite(x) or not finite(z) then return false end
@@ -384,10 +390,12 @@ function M.new(G,E)
     -- A swarm can close every strictly outward heading. Only relax the
     -- exclusion circles of the swarm already surrounding us. Keep all other
     -- segment checks, including new bees, nests, fire, land and pathfinding.
-    local function swarm_gap(a,x,z,dangers,escape,kind,risks)
+    local spiders={spider=true,spider_warrior=true}
+    local function swarm_gap(a,x,z,dangers,escape,kind,risks,jammed)
         local swarm,hard={},{}
         for _,h in ipairs(dangers) do
-            if h.prefab==kind and h.kind~="fire" and (x-h.x)^2+(z-h.z)^2<h.radius^2 then
+            if (h.prefab==kind or kind=="spider" and spiders[h.prefab])
+                    and h.kind~="fire" and (x-h.x)^2+(z-h.z)^2<h.radius^2 then
                 swarm[#swarm+1]=h
             else
                 hard[#hard+1]=h
@@ -411,13 +419,13 @@ function M.new(G,E)
                     near=near+math.max(0,4-d)
                     exit=math.min(exit,math.sqrt((px-h.x)^2+(pz-h.z)^2))
                 end
-                if gap>=0 and exit>1.5 and segment(a,px,pz,hard,true) then
+                if gap>=0 and exit>1.5 and not jammed(px,pz) and segment(a,px,pz,hard,true) then
                     local rank=4*gap-near+math.min(exit,14)+length*.1
                     if not pond_exit(x,z,px,pz,risks) then rank=rank-50 end
                     if escape and escape.gap_heading==i then rank=rank+.75 end
                     if not score or rank>score then
                         score=rank
-                        local prefix=kind=="frog" and "frog_gap:" or "bee_gap:"
+                        local prefix=kind=="frog" and "frog_gap:" or kind=="spider" and "spider_gap:" or "bee_gap:"
                         best={x=px,z=pz,id=prefix..i..":"..length,heading=i}
                     end
                 end
@@ -515,6 +523,11 @@ function M.new(G,E)
         end
         local x,z=E.position(a)
         local function jammed(px,pz)
+            -- Changing just the distance along a stalled ray leaves us in the same trap.
+            for _,v in ipairs(escape and escape.failed_exits or {}) do
+                local dx,dz=px-x,pz-z
+                if dx*v.dx+dz*v.dz > .94*math.sqrt(dx*dx+dz*dz) then return true end
+            end
             local t=escape and escape.tree
             if t then
                 for _,p in ipairs(t.blocked) do
@@ -530,6 +543,10 @@ function M.new(G,E)
         local goal=escape and escape.goal
         local clearance_goal=12
         local detour,value,side,bee_flank
+        local shadow_flank=goal and #threats>0
+        for _,h in ipairs(threats) do
+            if h.prefab~="crawlinghorror" and h.prefab~="terrorbeak" then shadow_flank=false;break end
+        end
         local dx,dz,length
         if goal then
             for _,h in ipairs(threats) do
@@ -543,7 +560,7 @@ function M.new(G,E)
                     if h.targeting_buddy then goal=nil;break end
                     bee_flank=true
                     clearance_goal=math.max(clearance_goal,14)
-                elseif h.prefab~="knight" and h.prefab~="rook" then goal=nil;break end
+                elseif not shadow_flank and h.prefab~="knight" and h.prefab~="rook" then goal=nil;break end
             end
         end
         if goal then
@@ -644,10 +661,17 @@ function M.new(G,E)
                 return best
             end
         end
+        local tested={}
         for _,h in ipairs(threats) do
-            if h.prefab=="killerbee" or h.prefab=="frog" then
-                local gap=swarm_gap(a,x,z,data.hazards,escape,h.prefab,risks)
-                if gap then return gap end
+            if h.prefab=="killerbee" or h.prefab=="frog" or spiders[h.prefab] or h.prefab=="spiderden" then
+                -- Treat warriors and ordinary spiders as one pack. Dens, fire,
+                -- unrelated enemies, water and blocked terrain remain hard constraints.
+                local kind=(spiders[h.prefab] or h.prefab=="spiderden") and "spider" or h.prefab
+                if not tested[kind] then
+                    tested[kind]=true
+                    local gap=swarm_gap(a,x,z,data.hazards,escape,kind,risks,jammed)
+                    if gap then return gap end
+                end
             end
         end
     end

@@ -124,7 +124,13 @@ do
     c.hunger.current=16.3
     c.sanity.current=45
     assert(not guarded.validfn())
-    c.sanity.current=57
+    c.hunger.current,c.sanity.current=1.09,29
+    assert(guarded.validfn(),"critical fresh meat while retaining 15% sanity")
+    c.sanity.current=27
+    assert(not guarded.validfn())
+    c.hunger.current,c.sanity.current=6.1,29
+    assert(not guarded.validfn())
+    c.hunger.current,c.sanity.current=16.3,57
     snack.components.perishable.IsFresh=no
     assert(not guarded.validfn())
     snack.components.perishable.IsFresh=yes
@@ -206,6 +212,109 @@ do
     inv.items={meal,helmet,spear}
     local pot=item("cookpot",28)
     do
+        -- Day 12: a low-sanity hunter repeatedly interrupted on short legs to the fire.
+        local state,worldmap=G.TheWorld.state,G.TheWorld.Map
+        local equip,move,health,hand,head,oldtarget=inv.Equip,E.move,c.health.currenthealth,inv.hands,inv.head,c.combat.target
+        local clear=a.ClearBufferedAction
+        a.ClearBufferedAction=yes
+        G.TheWorld.state={isdusk=true}
+        G.TheWorld.Map={IsPassableAtPoint=yes,IsAboveGroundAtPoint=yes}
+        local s=item("crawlinghorror",804)
+        local dist,windup=2,false
+        s.components.combat={target=a}
+        s.components.health={IsDead=no}
+        s.sg={HasStateTag=function(_,tag) return windup and tag=="attack" end}
+        s.Transform={GetWorldPosition=function() return dist,0,0 end}
+        local old_distance=E.distance
+        E.distance=function(actor,target) if target==s then return dist end;return old_distance(actor,target) end
+        nearby={s}
+        local rec={buddy=a,portal_auto=true,revision=1,active={op="search",x=-8,z=4}}
+        a._jev_companion_places={home={x=-40,z=2},rows={}}
+        assert(E.shadow_route(rec,0).x==-40,"interrupted return keeps the real goal")
+        rec.active=nil
+        assert(E.shadow_route(rec,2).x==-40 and not E.shadow_route(rec,13),"short-lived bearing")
+        rec.active={op="move",x=10,z=3}
+        assert(E.shadow_route(rec,14).x==10,"do not redirect outbound trips")
+        rec.revision=2;rec.active=nil
+        assert(not E.shadow_route(rec,15),"never carry over to a new order")
+        a._jev_companion_places=nil
+        c.health.currenthealth=161.5;c.hunger.current=5
+        local function target(now)
+            rec.personal_dog_scan=nil
+            return E.guard_target(rec,now)
+        end
+        inv.Equip=function(self,i)
+            if not self.fail then self[i==helmet and "head" or "hands"]=i end
+        end
+        inv.head=nil;inv.hands=torch
+        G.TheWorld.state={isnight=true}
+        assert(not target(1) and inv.hands==torch,"keep the only night light")
+        G.TheWorld.state={isdusk=true}
+        inv.fail=true
+        assert(not target(2),"failed equip")
+        inv.fail=nil
+        s.components.combat.target=nil
+        assert(not target(3),"ignore passive nightmares")
+        s.components.combat.target=a
+        nearby={s,enemy}
+        assert(not target(4),"mixed threats")
+        nearby={s}
+        c.health.currenthealth=30
+        assert(not target(5),"too hurt")
+        c.health.currenthealth=161.5
+        G.TheWorld.Map.IsPassableAtPoint=no
+        assert(not target(6),"no exit")
+        G.TheWorld.Map.IsPassableAtPoint=yes
+        local flame=item("evergreen",805)
+        flame.Transform={GetWorldPosition=function() return -3,0,0 end}
+        flame.components.burnable={IsBurning=yes}
+        nearby={s,flame}
+        assert(not target(6.5),"do not sidestep into fire")
+        nearby={s}
+        rec.active={op="eat"}
+        assert(not target(7),"do not preempt a bite")
+        rec.active={op="search",x=-8,z=4}
+        assert(target(8)==s and inv.head==helmet and inv.hands==spear,"armed dusk counter")
+        rec.active=nil
+        E.guard_fight(rec,s,8)
+        local strike=pushed[#pushed]
+        assert(strike.action=="ATTACK" and strike.validfn(),"native strike")
+        dist=11
+        assert(not strike.validfn() and not target(8.5),"do not chase a teleport")
+        dist=2
+        assert(not target(12.1),"low hunger limits combat time")
+        s.prefab="terrorbeak"
+        local moves=0
+        E.move=function(_,x,z) assert(x<0);moves=moves+1;return true end
+        windup=true
+        assert(target(17)==s)
+        E.guard_fight(rec,s,17)
+        a.Transform.GetWorldPosition=function() return -2.5,0,0 end
+        E.distance=function(actor,target) if target==s then return dist+2.5 end;return old_distance(actor,target) end
+        assert(target(17.1)==s,"do not flee halfway through our own dodge")
+        E.guard_fight(rec,s,17.1)
+        assert(moves==1,"one dodge per windup")
+        windup=false
+        assert(target(17.9)==s)
+        E.guard_fight(rec,s,17.9)
+        assert(pushed[#pushed]~=strike and pushed[#pushed].action=="ATTACK","counter after dodge")
+        assert(pushed[#pushed].validfn())
+        dist=3.25
+        assert(not pushed[#pushed].validfn() and not target(18),"do not extend contact for a moved target")
+        dist=2
+        assert(not target(19),"opening expires")
+        a.Transform.GetWorldPosition=function() return 0,0,0 end
+        E.distance=function(actor,target) if target==s then return dist end;return old_distance(actor,target) end
+        for _,role in ipairs({"wilson","wickerbottom","wendy"}) do
+            a.prefab=role
+            assert(target(19.1)==s,"shared counter for "..role)
+        end
+        a.prefab="wathgrithr"
+        G.TheWorld.state,G.TheWorld.Map=state,worldmap
+        inv.Equip,E.move,c.health.currenthealth,inv.hands,inv.head,c.combat.target=equip,move,health,hand,head,oldtarget
+        c.hunger.current=80;E.distance=old_distance;a.ClearBufferedAction=clear
+    end
+    do
         local old_target,old_distance=E.place_target,E.distance
         E.place_target=function() return pot end
         E.distance=function() return 1 end
@@ -245,6 +354,110 @@ do
     hound.components.combat={}
     hound.components.health={IsDead=no}
     assert(not E.guard_target(r,11),"having a pot and gear alone is not enough")
+    do
+        local state=G.TheWorld.state
+        state.isday,state.isnight=true,false
+        local previous=G.TheWorld.Map
+        local saved_head=inv.head
+        inv.head=helmet
+        G.TheWorld.Map={IsPassableAtPoint=yes,IsAboveGroundAtPoint=yes}
+        hound.Transform=enemy.Transform
+        hound.components.combat.target=a
+        c.hunger.current=29
+        local second=item("hound",92)
+        second.Transform,second.components=hound.Transform,hound.components
+        nearby={hound,second}
+        assert(E.guard_target(r,11.3)==hound,"two close attackers, no previous meal required")
+        for _,role in ipairs({"wendy","wickerbottom","wilson"}) do
+            a.prefab=role
+            r.personal_dog_scan=nil
+            assert(E.guard_target(r,11.4)==hound,"shared gear defence: "..role)
+        end
+        r.player={userid="test"}
+        r.player.prefab="wilson"
+        r.personal_dog_scan=nil
+        assert(E.guard_target(r,11.42)==hound,"host character need not be Wendy")
+        r.player.userid="other"
+        r.personal_dog_scan=nil
+        assert(not E.guard_target(r,11.44),"unrelated host")
+        r.player=nil
+        a.prefab="wathgrithr"
+        r.personal_dog_scan=nil
+        nearby={hound,enemy}
+        assert(not E.guard_target(r,11.6),"mixed threats are not a clean counter")
+        nearby={hound,second,item("hound",93)}
+        nearby[3].Transform,nearby[3].components=hound.Transform,hound.components
+        assert(E.guard_target(r,11.9)==hound,"three on one flank, geared and healthy")
+        local third=nearby[3]
+        local saved_armor=helmet.components.armor.GetPercent
+        helmet.components.armor.GetPercent=function() return .36 end
+        r.personal_dog_scan=nil
+        assert(not E.guard_target(r,11.91),"three require more than worn-down headgear")
+        nearby={hound,second}
+        r.personal_dog_scan=nil
+        assert(E.guard_target(r,11.92)==hound,"two ordinary dogs still manageable")
+        nearby={hound,second,third}
+        helmet.components.armor.GetPercent=saved_armor
+        local hp=c.health.GetPercent
+        c.health.GetPercent=function() return .6 end
+        r.personal_dog_scan=nil
+        assert(not E.guard_target(r,11.93),"not healthy enough for three")
+        c.health.GetPercent=hp
+        local old_equip=inv.Equip
+        inv.head=nil;inv.Equip=no
+        r.personal_dog_scan=nil
+        assert(not E.guard_target(r,11.94),"a helmet in the bag that cannot be equipped is not protection")
+        inv.head=helmet;inv.Equip=old_equip
+        r.personal_dog_scan=nil
+        hound.sg={HasStateTag=yes};second.sg=hound.sg;third.sg=hound.sg
+        assert(E.guard_target(r,11.95)==hound and r.dog_step,"short dodge also applies to three")
+        hound.sg=nil;second.sg=nil;third.sg=nil
+        r.personal_dog_scan=nil
+        third.Transform={GetWorldPosition=function() return -3,0,0 end}
+        assert(not E.guard_target(r,12.2),"flanked")
+        nearby={hound,second}
+        hound.sg={HasStateTag=yes};second.sg=hound.sg
+        local move,clear=E.move,a.ClearBufferedAction
+        local steps=0
+        E.move=function(actor,x,z)
+            assert(x<0 and z~=0 and x*x+z*z<7)
+            steps=steps+1
+        end
+        a.ClearBufferedAction=no
+        local target=E.guard_target(r,12.5)
+        assert(target==hound and r.dog_step,"hold the counter through two simultaneous windups")
+        E.guard_fight(r,target,12.5)
+        E.guard_fight(r,E.guard_target(r,12.6),12.6)
+        assert(steps==1,"no repeated long retreat")
+        hound.sg=nil;second.sg=nil
+        assert(E.guard_target(r,12.85)==hound and not r.dog_step,"resume on recovery")
+        E.move,a.ClearBufferedAction=move,clear
+        r.guard_enemy=nil;r.personal_dog_scan=nil
+        second.prefab="icehound"
+        assert(E.guard_target(r,12.87)==hound,"focus ordinary dog first")
+        nearby={second}
+        c.freezable={coldness=0,ResolveResistance=function() return 4 end}
+        assert(E.guard_target(r,13.1)==second,"first ice dog")
+        c.freezable.coldness=2
+        assert(not E.guard_target(r,13.4),"no chain freeze")
+        c.freezable=nil
+        second.prefab="firehound"
+        assert(E.guard_target(r,13.7)==second,"fire dog in open terrain")
+        nearby[2]=item("sapling",194);nearby[2].components.burnable={}
+        assert(not E.guard_target(r,14),"keep fire away from fuel")
+        nearby={second};second.prefab="mutatedhound"
+        assert(E.guard_target(r,14.3)==second,"mutated dog")
+        G.TheWorld.Map=previous
+        inv.head=saved_head
+        r.personal_dog_scan=nil; r.dog_yield=nil
+        nearby={hound}
+        c.hunger.current=0
+        assert(not E.guard_target(r,12.2),"starving")
+        c.hunger.current=80
+        hound.components.combat.target=nil
+        state.isday,state.isnight=false,true
+        r.guard_scan=nil
+    end
     local job={op="eat",args={prefab="meatballs",total_count=1,task_key="guardmeal"}}
     assert(A.start(a,job,r))
     assert(not E.guard_target(r,12),"a queued meal does not count")
@@ -356,7 +569,22 @@ local function optional_meal(raw,cooked,lit)
     meat.prefab=raw
     a._jev_cooking_fire=lit and 7 or nil
     c.hunger.current=0
-    if not lit and raw=="monstermeat" then
+    if raw=="potato" then
+        job.args.roast_nearby=nil
+        meat.components.perishable={IsFresh=yes}
+        c.health.currenthealth=125
+        c.hunger.current=35
+        if not lit then
+            local before=#pushed
+            local ok,reason=B.start(a,job,host)
+            assert(not ok and reason=="need_lit_fire" and before==#pushed)
+            c.hunger.current=10
+            c.health.currenthealth=3
+            assert(not B.start(a,job,host))
+            c.health.currenthealth=125
+        end
+    end
+    if not lit and (raw=="monstermeat" or raw=="tomato") then
         local before=#pushed
         local ok,reason=B.start(a,job,host)
         assert(not ok and reason=="need_lit_fire" and before==#pushed)
@@ -373,7 +601,7 @@ local function optional_meal(raw,cooked,lit)
     end
     local meal=pushed[#pushed]
     assert(meal.action=="EAT" and meal.validfn(),tostring(lit)..":"..tostring(meal.action))
-    c.hunger.current=12.5
+    c.hunger.current=c.hunger.current+12.5
     meal:finish()
     local status,reason,receipt=B.progress(a,job,host)
     assert(status=="completed" and reason=="food_eaten" and receipt.eaten_prefab==meat.prefab)
@@ -381,6 +609,8 @@ end
 for _,lit in ipairs({true,false}) do
     optional_meal("plantmeat","plantmeat_cooked",lit)
     optional_meal("monstermeat","cookedmonstermeat",lit)
+    optional_meal("potato","potato_cooked",lit)
+    optional_meal("tomato","tomato_cooked",lit)
 end
 meat.prefab="froglegs"
 a._jev_cooking_fire=7

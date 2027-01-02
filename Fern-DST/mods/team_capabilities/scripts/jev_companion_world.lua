@@ -731,8 +731,9 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     end
     E.clear_duel=Duel.clear
     function E.single_bird(a,t,now)
-        if not Duel.safe(G,E,a,t,false) then return false end
-        return Duel.step(G,E,a,t,now)
+        local ok,reason,flock=Duel.safe(G,E,a,t,false)
+        if not ok then return false,reason end
+        return Duel.step(G,E,a,t,now,flock)
     end
     local native=Actions.new(G,E)
     function E.bin_save(a,owner_userid)
@@ -998,7 +999,9 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
     end
     -- Wigfrid guards the team and intercepts hounds. Abigail initiates hunts.
     local guard_hounds={hound=true,icehound=true,firehound=true,mutatedhound=true}
-    local guard_score
+    local guard_score,arm_guard
+    local THREAT_RADIUS=24
+    local DOG_CONTACT=5
     local function escorted_buddy(r,a)
         local owner=r.player
         return not r.is_self and r.portal_auto and not r.lease_expired and owner and owner~=a
@@ -1153,16 +1156,16 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         return dog
     end
-    local function wathgrithr_helmet(i)
+    local function guard_helmet(i)
         if not i or not i:IsValid() or not i.components.equippable or not i.components.armor then return false end
         return (i.prefab=="wathgrithr_improvedhat" or i.prefab=="wathgrithrhat" or i.prefab=="footballhat")
             and i.components.armor:GetPercent()>0
     end
-    local function best_wathgrithr_helmet(inv)
+    local function best_guard_helmet(inv)
         local head=inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)
         local function by_name(name)
-            if head and head.prefab==name and wathgrithr_helmet(head) then return head end
-            return inv:FindItem(function(i) return i.prefab==name and wathgrithr_helmet(i) end)
+            if head and head.prefab==name and guard_helmet(head) then return head end
+            return inv:FindItem(function(i) return i.prefab==name and guard_helmet(i) end)
         end
         return by_name("wathgrithr_improvedhat") or by_name("wathgrithrhat") or by_name("footballhat")
     end
@@ -1204,7 +1207,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         if not dog or not dog:IsValid() or not dog.components.combat or dog.components.combat.target~=a
             or not dog.components.health or dog.components.health:IsDead() then return end
         local head=inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)
-        local hat=best_wathgrithr_helmet(inv)
+        local hat=best_guard_helmet(inv)
         local power=guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
         for _,i in ipairs(inv:FindItems(function(v) return guard_score(v)>0 end)) do
             power=math.max(power,guard_score(i))
@@ -1226,8 +1229,304 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         return dog
     end
+    -- A personal counter is independent of camp meals and escort assignments.
+    -- Only act for a managed actor and against enemies already targeting it.
+    local function ice_safe(a)
+        local cold=a.components.freezable
+        if not cold then return true end
+        return cold.ResolveResistance and (cold.coldness or 0)+2<cold:ResolveResistance()
+    end
+    local function fire_clear(a,e)
+        local x,z=E.position(e)
+        for _,v in ipairs(G.TheSim:FindEntities(x,0,z,12,nil,{"INLIMBO","FX","DECOR"})) do
+            if v~=a and v~=e and (v:HasTag("player") or v:HasTag("structure")
+                or v:HasTag("farmplant") or v._jev_companion_owner
+                or v.prefab=="houndfire" or v.components.burnable) then return false end
+        end
+        return true
+    end
+    local function escape_lane(a,pack)
+        local x,z=E.position(a)
+        local u,v=0,0
+        for _,t in ipairs(pack) do
+            local d=math.max(.01,math.sqrt((x-t.x)^2+(z-t.z)^2))
+            u,v=u+(x-t.x)/d,v+(z-t.z)/d
+        end
+        local n=math.sqrt(u*u+v*v)
+        if n<.1 or not G.TheWorld.Map then return false end
+        u,v=u/n,v/n
+        for _,t in ipairs(pack) do
+            if (x-t.x)*u+(z-t.z)*v<0 then return false end
+        end
+        for j=1,5 do
+            if not E.valid_point(a,x+j*u,z+j*v,6) then return false end
+        end
+        local pf=G.TheWorld.Pathfinder
+        if pf and not pf:IsClear(x,0,z,x+5*u,0,z+5*v,a.components.locomotor and a.components.locomotor.pathcaps) then
+            return false
+        end
+        -- One bounded sidestep per overlapping wind-up. Prefer an oblique
+        -- lane where distance from every attacker is non-decreasing.
+        for _,side in ipairs({.6,-.6,0}) do
+            local f=side==0 and 1 or .8
+            local dx,dz=f*u-side*v,f*v+side*u
+            local safe=true
+            for _,t in ipairs(pack) do
+                if (x-t.x)*dx+(z-t.z)*dz<0 then safe=false end
+            end
+            local px,pz=x+dx*2.5,z+dz*2.5
+            if safe and E.valid_point(a,px,pz,3) and E.valid_point(a,x+dx,z+dz,3)
+                and (not pf or pf:IsClear(x,0,z,px,0,pz,a.components.locomotor and a.components.locomotor.pathcaps)) then
+                return {x=px,z=pz}
+            end
+        end
+        return false
+    end
+    -- Trace changes in the shared counter, not every server tick. A hold
+    -- is not a hit: the target must still approach and keep its aggro.
+    local function dog_decision(r,a,dog,now,reason,count)
+        if not trace then return end
+        local last=r.dog_decision
+        if last and last.guid==dog.GUID and last.reason==reason and now-last.time<5 then return end
+        r.dog_decision={guid=dog.GUID,reason=reason,time=now}
+        trace("guard_hound_decision",{buddy_guid=a.GUID,target_guid=dog.GUID,prefab=dog.prefab,
+            distance=E.distance(a,dog),reason=reason,threats=count,hunger=a.components.hunger and a.components.hunger.current})
+    end
+    -- Only counter a nightmare that has actually caught the managed actor.
+    -- A shadow can teleport after a hit. Never follow it across the map.
+    local function shadow_contact(r,a,e,now)
+        local d=E.distance(a,e)
+        if d<=4 then return true end
+        -- Our own sidestep may briefly move us out of contact. Allow one
+        -- follow-up only while the same attacker is still at its wind-up spot.
+        local w=r.shadow_window
+        if d>6 or not w or w.guid~=e.GUID or not w.opening or now>w.opening then return false end
+        local x,z=E.position(e)
+        return (x-w.attack_x)^2+(z-w.attack_z)^2<=1
+    end
+    local function shadow_counter(r,a,now,entities,enemy)
+        local c=a.components
+        local inv=c.inventory
+        local q=r.active
+        local ec=enemy.components
+        if not inv or not c.hunger or c.hunger.current<=0 or E.health_ratio(a)<.6
+            or (c.health.currenthealth or 0)<75 or c.health.takingfiredamage
+            or not ec.health or ec.health:IsDead() or not c.combat:CanTarget(enemy)
+            or (c.combat.IsAlly and c.combat:IsAlly(enemy))
+            or (q and q.op~="move" and q.op~="search" and q.op~="visit_building")
+            or (enemy.sg and (enemy.sg:HasStateTag("noattack") or enemy.sg:HasStateTag("hit")
+                or enemy.sg:HasStateTag("teleporting"))) then return end
+        if c.temperature then
+            local t=c.temperature:GetCurrent()
+            if t<=5 or t>=65 then return end
+        end
+        local pack=E.threats(a,r,false,entities)
+        if #pack~=1 or pack[1].guid~=enemy.GUID or not pack[1].targeting_buddy then return end
+        local hat=best_guard_helmet(inv)
+        if not hat or hat.components.armor:GetPercent()<.3 then return end
+        local function weapon(i) return guard_score(i)>=34 end
+        if not weapon(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)) and not inv:FindItem(weapon) then return end
+        local window=r.shadow_window
+        if window and now>=window.retry then window=nil;r.shadow_window=nil end
+        local x,z=E.position(a)
+        if window and (now>=window.until_time or window.guid~=enemy.GUID
+            or (x-window.x)^2+(z-window.z)^2>6^2) then return end
+        local lane=escape_lane(a,pack)
+        if not lane then return end
+        if not perception.clear_dodge(a,lane,G.TheSim:FindEntities(x,0,z,12,nil,{"INLIMBO","FX","DECOR"})) then return end
+        local state=G.TheWorld.state
+        if state.isnight and not state.isfullmoon then
+            local fire=find_lit_fire(a,8)
+            local ex,ez=E.position(enemy)
+            if not fire or fire.dist>2.5 or (ex-fire.x)^2+(ez-fire.z)^2>2.5^2
+                or (lane.x-fire.x)^2+(lane.z-fire.z)^2>2.5^2 then return end
+        end
+        if inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)~=hat then
+            inv:Equip(hat)
+            if inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)~=hat then return end
+        end
+        if not arm_guard(a,r,now) or not weapon(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)) then return end
+        if not window then
+            local limit=c.hunger.current<=10 and 4 or 10
+            window={guid=enemy.GUID,x=x,z=z,until_time=now+limit,retry=now+limit+4}
+            r.shadow_window=window
+        end
+        if enemy.sg and enemy.sg:HasStateTag("attack") then
+            if not window.step then
+                window.step=lane
+                window.attack_x,window.attack_z=E.position(enemy)
+                window.opening=now+1.8
+            end
+        else
+            window.step=nil
+        end
+        return enemy
+    end
+    local function personal_guard(r,a,now)
+        if not a or r.lease_expired or not a.components.combat or not a.components.health or E.dead(a)
+            or not G.TheWorld or not G.TheWorld.state then return end
+        local state=G.TheWorld.state
+        if not (state.isday or state.isdusk or state.isnight) then return end
+        if r.is_self then
+            if not r.host_return or a~=r.player or not E.is_host_manager(a) then return end
+        elseif not r.portal_auto or a==r.player or not a._jev_companion_owner
+            or (r.player and a._jev_companion_owner~=r.player.userid) then return end
+        if E.casting_sister(a) then return end
+        if not r.guard_enemy and now<(r.personal_dog_scan or 0) then return nil,r.dog_yield end
+        r.personal_dog_scan=now+.2
+        r.dog_yield=nil
+        local x,z=E.position(a)
+        local c=a.components
+        local wait=r.dog_wait
+        if wait and now>=wait.retry then r.dog_wait=nil;wait=nil end
+        local escaping=r.escape and r.escape.threat_prefab=="hound" and not r.escape.fire
+        local destination=escaping and r.escape.destination
+        local refuge=type(destination)=="string" and (destination:match("^herd:") or destination:match("^hound_trap:"))
+        -- Use the same scan as evasion from the very first sighting. Otherwise
+        -- a dog beyond melee range can keep driving the runner off course.
+        local entities=G.TheSim:FindEntities(x,0,z,THREAT_RADIUS,{"_combat"},{"INLIMBO","player","playerghost"})
+        local best,score,windups,shadow=nil,nil,0,nil
+        for _,e in ipairs(entities) do
+            local ec=e.components
+            if personal_shadow(e) and e:IsValid() and ec.combat and ec.combat.target==a
+                and shadow_contact(r,a,e,now) then
+                shadow=e
+            elseif not state.isnight and guard_hounds[e.prefab] and e:IsValid() and ec.combat and ec.combat.target==a
+                and not (ec.follower and ec.follower.leader) and ec.health and not ec.health:IsDead()
+                and c.combat:CanTarget(e) and not (c.combat.IsAlly and c.combat:IsAlly(e)) then
+                local d=E.distance(a,e)
+                if d<3.5 and e.sg and e.sg:HasStateTag("attack") then windups=windups+1 end
+                -- Finish the near attacker first. Prefer a non-explosive target at similar range.
+                local cost=d+(e.prefab=="hound" and 0 or .8)-(r.guard_enemy==e and .5 or 0)
+                -- A previous distant target must never outrank a dog in reach.
+                if d>DOG_CONTACT then cost=cost+THREAT_RADIUS end
+                if d<=THREAT_RADIUS and (not score or cost<score) then best,score=e,cost end
+            end
+        end
+        if shadow then
+            local target=shadow_counter(r,a,now,entities,shadow)
+            r.dog_yield=not target
+            return target,not target
+        end
+        if state.isnight then return end
+        if not best then
+            if wait and r.guard_enemy and r.guard_enemy.GUID==wait.guid and r.guard_enemy:IsValid() then
+                dog_decision(r,a,r.guard_enemy,now,"no_longer_targeted")
+                return nil,true
+            end
+            return
+        end
+        local pack=E.threats(a,r,false,entities)
+        local function evade(reason)
+            dog_decision(r,a,best,now,reason,#pack)
+            r.dog_yield=true
+            return nil,true
+        end
+        local distance=E.distance(a,best)
+        local approaching=distance>DOG_CONTACT
+        local special=false
+        for _,t in ipairs(pack) do
+            if not guard_hounds[t.prefab] then return evade("mixed_threats") end
+            if t.prefab~="hound" then special=true end
+            if approaching and not t.targeting_buddy then return evade("other_hostiles") end
+        end
+        if #pack==0 then return evade("unconfirmed") end
+        if approaching then
+            if special then return evade("special_at_range") end
+            if refuge then return evade("diversion") end
+            if wait and (wait.guid~=best.GUID or now>=wait.deadline) then return evade("approach_stalled") end
+        end
+        local lane
+        if #pack>1 or special then
+            lane=escape_lane(a,pack)
+            if not lane or (windups>=2 and (#pack>3 or special)) then return evade("unsafe_pack") end
+        end
+        if #pack>3 then
+            if not special and #pack==4 and managed_wendy(r,a) and r.is_self then
+                return -- established group defence with Abigail
+            end
+            return evade("outnumbered")
+        end
+        local inv=c.inventory
+        local q=r.active
+        if not inv or not c.hunger or c.hunger.current<=5
+            or (q and (q.op=="eat" or q.op=="attack" or q.op=="equip" or q.op=="kite_to_landmark")) then
+            if special or approaching then return evade((not c.hunger or c.hunger.current<=5) and "hungry" or "busy") end
+            return
+        end
+        if c.temperature then
+            local temp=c.temperature:GetCurrent()
+            if temp<=5 or temp>=65 then return evade("temperature") end
+        end
+        local demanding=special or #pack==3
+        local hat=best_guard_helmet(inv)
+        local function armed(minimum)
+            local function enough(i) return guard_score(i)>=minimum end
+            return enough(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)) or inv:FindItem(enough)
+        end
+        local protected=hat and hat.components.armor:GetPercent()>=(demanding and .5 or .3)
+        local solo=#pack==1 and not special and best.prefab=="hound"
+        local improvised=solo and (not protected or not armed(34))
+        if improvised then
+            -- One ordinary pursuer only. Recheck the exit and health on every
+            -- beat; the first sign of a pack cancels this tool-only option.
+            if E.health_ratio(a)<.8 or (c.health.currenthealth or 0)<90 or c.hunger.current<20
+                or not armed(27) then
+                if approaching then return evade("insufficient_for_tool_counter") end
+                return
+            end
+            lane=escape_lane(a,pack)
+            if not lane then return evade("no_exit") end
+        elseif E.health_ratio(a)<(demanding and .75 or .5) or not protected
+            or not armed(demanding and 50 or 34) then
+            if demanding or approaching then return evade("health_or_gear") end
+            return
+        end
+        if best.prefab=="firehound" and (#pack>1 or not fire_clear(a,best)) then return evade("fire_risk") end
+        if best.prefab=="icehound" and not ice_safe(a) then return evade("freeze_risk") end
+        if approaching then
+            if not lane and not escape_lane(a,pack) then return evade("no_exit") end
+            if not wait then
+                local nearby=G.TheSim:FindEntities(x,0,z,20,nil,{"INLIMBO","FX","DECOR"})
+                if perception.herd_exit(a,pack,nearby,nil) then return evade("herd_route") end
+            end
+        end
+        if hat and inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)~=hat then
+            inv:Equip(hat)
+            if inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)~=hat then return evade("helmet_failed") end
+        end
+        if approaching then
+            if not arm_guard(a,r,now) then return evade("weapon_failed") end
+            -- Renew only on real progress. Cap the entire approach, then
+            -- allow an escape leg before considering another hold.
+            if not wait then
+                r.dog_wait={guid=best.GUID,distance=distance,deadline=now+1.5,limit=now+4,retry=now+6}
+            elseif distance<=wait.distance-1 then
+                wait.distance=distance
+                wait.deadline=math.min(wait.limit,now+1.5)
+            end
+            r.dog_step=nil
+            dog_decision(r,a,best,now,"hold",#pack)
+            return best,false,true
+        end
+        if lane and windups>=(improvised and 1 or 2) then
+            if r.dog_step and now>r.dog_step.until_time+1 then return evade("step_stalled") end
+            if not r.dog_step then
+                lane.until_time=now+.32
+                r.dog_step=lane
+            end
+        elseif not r.dog_step or now>=r.dog_step.until_time or (solo and not improvised) then
+            r.dog_step=nil
+        end
+        dog_decision(r,a,best,now,r.dog_step and "dodge" or "counter",#pack)
+        return best
+    end
     function E.guard_target(r,now)
         local a=r.buddy
+        local dog,unsafe,hold=personal_guard(r,a,now)
+        if dog then r.hold_dog=hold and dog or nil;return dog end
+        r.dog_step=nil
+        if unsafe then return end
         if a and r.is_self and a.prefab=="wickerbottom" then return wicker_guard(r,a,now) end
         if a and (r.is_self or a==r.player) and a.prefab=="wathgrithr" then return wathgrithr_solo_guard(r,a,now) end
         if a and r.is_self and managed_wendy(r,a) then return hound_defense(r,a,now,false) end
@@ -1279,6 +1578,14 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             -- The explicit attack rechecks the herd on every swing. Do not let
             -- the automatic guard take over and bypass those checks.
             if e.prefab=="beefalo" then return end
+            if guard_hounds[e.prefab] and e.prefab~="hound" then return end
+            if e.prefab=="hound" and not G.TheWorld.state.isnight then
+                -- Personal defence already checked our attacker. Do not undo a
+                -- successful diversion by selecting the same dog as an escort.
+                local victim=c.combat.target
+                if not victim or victim==a or (victim~=r.player and
+                    victim._jev_companion_owner~=a._jev_companion_owner) then return false end
+            end
             if e.prefab=="frog" then
                 -- A second frog joining the same fight must not cancel the active swing.
                 local q=r.active
@@ -1334,7 +1641,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         return guard_rank[item.prefab] or 0
     end
-    local function arm_guard(a,r,now)
+    arm_guard=function(a,r,now)
         local inv=a.components.inventory
         if not inv then return true end
         local hand=inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)
@@ -1371,8 +1678,20 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             r.guard_swing=nil
             if trace then trace("guard_intercept",{buddy_guid=a.GUID,target_guid=target.GUID,prefab=target.prefab}) end
         end
+        local step=guard_hounds[target.prefab] and r.dog_step
+            or personal_shadow(target) and r.shadow_window and r.shadow_window.step
+        if step then
+            if not step.sent then
+                step.sent=true
+                a:ClearBufferedAction()
+                E.move(a,step.x,step.z)
+                r.guard_swing=nil
+            end
+            return
+        end
         if r.hold_dog==target then
-            if a.prefab=="wickerbottom" or ((r.is_self or a==r.player) and a.prefab=="wathgrithr") then arm_guard(a,r,now) end
+            if not (r.dog_wait and r.dog_wait.guid==target.GUID) and (a.prefab=="wickerbottom"
+                or ((r.is_self or a==r.player) and a.prefab=="wathgrithr")) then arm_guard(a,r,now) end
             E.stop(a)
             return
         end
@@ -1388,8 +1707,9 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
                 local item=inv:FindItem(function(i) return i.prefab==name and i.components.equippable~=nil end)
                 if item then inv:Equip(item) end
             end
-            if a.prefab=="wathgrithr" then
-                local hat=best_wathgrithr_helmet(inv)
+            if personal_shadow(target) or a.prefab=="wathgrithr" or guard_hounds[target.prefab] and target.components.combat
+                and target.components.combat.target==a then
+                local hat=best_guard_helmet(inv)
                 if hat and inv:GetEquippedItem(G.EQUIPSLOTS.HEAD)~=hat then inv:Equip(hat) end
             elseif a.prefab~="wickerbottom" then
                 wear("wathgrithrhat",G.EQUIPSLOTS.HEAD)
@@ -1416,7 +1736,17 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         local queued=a:GetBufferedAction()
         if queued and queued.action==G.ACTIONS.ATTACK and queued.target==target then return end
         if not c.combat:InCooldown() then
-            c.locomotor:PushAction(G.BufferedAction(a,target,G.ACTIONS.ATTACK),true)
+            local strike=G.BufferedAction(a,target,G.ACTIONS.ATTACK)
+            if personal_shadow(target) then
+                local tx,tz=E.position(target)
+                strike.validfn=function()
+                    if r.guard_enemy~=target or not target:IsValid() or not target.components.combat
+                        or target.components.combat.target~=a or not c.combat:CanTarget(target) then return false end
+                    local x,z=E.position(target)
+                    return (tx-x)^2+(tz-z)^2<=1 and shadow_contact(r,a,target,G.GetTime and G.GetTime() or now)
+                end
+            end
+            c.locomotor:PushAction(strike,true)
         end
     end
 
@@ -1453,10 +1783,10 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         local inv=a.components.inventory
         return inv and inv.GetEquippedItem and guard_score(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))>=27
     end
-    function E.threats(a,r,for_evasion)
+    function E.threats(a,r,for_evasion,entities)
         local x,z=E.position(a)
         local threats={}
-        local entities=G.TheSim:FindEntities(x,0,z,24,{"_combat"},{"INLIMBO","player","playerghost"})
+        entities=entities or G.TheSim:FindEntities(x,0,z,THREAT_RADIUS,{"_combat"},{"INLIMBO","player","playerghost"})
         local frog_alert=perception.frog_alert(a,entities)
         for _,e in ipairs(entities) do
             local c=e.components or {}
@@ -1565,9 +1895,75 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         end
         escape.tree=nil
     end
+    -- A local search point may be behind us after just a few seconds of
+    -- flight. Keep the known camp bearing only on a leg already heading home.
+    function E.shadow_route(r,now)
+        local a,q=r.buddy,r.active
+        local route=r.shadow_route
+        if route and (route.expires<=now or route.actor~=a or route.revision~=r.revision) then
+            r.shadow_route=nil;route=nil
+        end
+        if not q then return route and route.goal end
+        local memory=a._jev_companion_places
+        local goal
+        if (q.op=="move" or q.op=="search") and type(q.x)=="number" and type(q.z)=="number" then
+            goal={x=q.x,z=q.z}
+            local home=memory and memory.home
+            if home and type(home.x)=="number" and type(home.z)=="number" then
+                local x,z=E.position(a)
+                local before=(home.x-x)^2+(home.z-z)^2
+                if before>12^2 and (home.x-q.x)^2+(home.z-q.z)^2<before then
+                    goal={x=home.x,z=home.z}
+                end
+            end
+        elseif q.op=="visit_building" and q.args and memory and memory.rows then
+            local p=memory.rows[q.args.building_id]
+            if p and type(p.x)=="number" and type(p.z)=="number" then goal={x=p.x,z=p.z} end
+        end
+        r.shadow_route=goal and {actor=a,revision=r.revision,goal=goal,expires=now+12} or nil
+        return goal
+    end
     function E.escape_point(a,threats,escape)
         local x,z=E.position(a)
         return perception.escape_point(a,threats,G.TheSim:FindEntities(x,0,z,20,nil,{"INLIMBO","FX","DECOR"}),escape)
+    end
+    -- Finish one nearby ground pickup on the way out. The vanilla pair of
+    -- strikes lands at frames 7 and 17; cooldown starts before either hit.
+    function E.tentacle_pickup(a,q,threats,now)
+        if #threats~=1 or threats[1].prefab~="tentacle" or not q or q.op~="collect"
+            or not q.args or q.args.follow_guids or q.current_guid or q.berry or q.nursery_receipt
+            or not q.started or not q.product or not q.before
+            or not a.components.health or E.health_ratio(a)<.65
+            or (a.components.health.currenthealth or 0)<75 or a.components.health.takingfiredamage
+            or not a.components.hunger or a.components.hunger.current<=0
+            or G.TheWorld.state.isnight then return false end
+        local h=threats[1]
+        local e=G.Ents[h.guid]
+        if not e or not e:IsValid() or not e.sg or not e.sg.HasStateTag
+            or e.sg:HasStateTag("attack") or not e.components.combat then return false end
+        local t=E.collect_target(a,q.args.target_guid)
+        if not t or not t.can_take or t.set_aside or t.kind~="pickup" or t.product~=q.product
+            or t.distance>2 or not E.clear_collect_path(a,t) then return false end
+        local x,z=E.position(a)
+        local range=(G.TUNING or {}).TENTACLE_ATTACK_DIST or 4
+        local outer=range+.75
+        local here=(x-h.x)^2+(z-h.z)^2
+        local there=(t.x-h.x)^2+(t.z-h.z)^2
+        -- Outside melee allow a short approach along the edge. Inside,
+        -- finish only an item already at our feet after BOTH swings.
+        local limit=.75
+        if here<outer^2 or there<outer^2 or h.targeting_buddy then
+            local c=e.components.combat
+            if not c.GetCooldown or c:GetCooldown()<1.1 or e.sg:HasStateTag("busy")
+                or t.distance>1 or here<(range-.4)^2 or there<here-.01 then return false end
+            limit=.35
+        end
+        if q.tentacle_guid and q.tentacle_guid~=h.guid then return false end
+        q.tentacle_guid=h.guid
+        q.tentacle_until=math.min(q.tentacle_until or now+limit, now+limit)
+        if now>=q.tentacle_until or now-q.started>=8 then return false end
+        local exit=E.escape_point(a,threats,{})
+        return exit~=nil and (exit.x-x)*(x-h.x)+(exit.z-z)*(z-h.z)>0
     end
     function E.search_found(a,products,claimed)
         local wanted={};for _,name in ipairs(products) do wanted[name]=true end
@@ -1735,6 +2131,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
             end
         end
         if native.can_roast_acorn then state.can_roast_acorn=native.can_roast_acorn(a) end
+        state.can_roast_produce=true
         if state.foods then
             state.capabilities[#state.capabilities+1]="eat"
             if c.hunger and c.hunger.max and c.hunger.max>0 then state.capabilities[#state.capabilities+1]="hunger" end
@@ -1779,6 +2176,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         if state.camp_work and not is_self then
             state.charcoal_progress=CampMemory.report(a,state.camp_work,nearby,counts.charcoal or 0,E.now(),x,z)
             state.camp_work.rabbit_traps=nextgen.rabbit_traps(a,entities)
+            if (counts.rabbit or 0)>0 then state.camp_work.rabbit_meal=nextgen.rabbit_meal(a) end
         end
         if state.camp_work and (counts.trap or 0)>0 then
             state.camp_work.rabbit_holes=nextgen.rabbit_holes(a,entities)
@@ -1840,7 +2238,7 @@ function M.new(G,reply,validate_text,encoded_size,trace,options)
         if c.builder then for _,name in ipairs({"recipes","craft","place"}) do state.capabilities[#state.capabilities+1]=name end end
         local is_insomniac=a.prefab=="wickerbottom" or (a.HasTag and a:HasTag("insomniac"))
         for _,name in ipairs(Nextgen.CAPABILITIES) do
-            if name~="sleep_in_tent" or not is_insomniac then
+            if (name~="sleep_in_tent" or not is_insomniac) and (name~="prepare_rabbit" or not is_self) then
                 state.capabilities[#state.capabilities+1]=name
             end
         end

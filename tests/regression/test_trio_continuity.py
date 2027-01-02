@@ -109,6 +109,35 @@ class TrioContinuity(TestCase):
         ]
         return dict(assignments=dict(buddy2=dict(goal="回营添火", reply="我回营添两根木头。", tasks=tasks)))
 
+    def test_day5_cookpot_with_explicit_site_only(self):
+        obs = self.rows["buddy2"]["observation"]
+        obs["capabilities"].append("place")
+        obs["recipes"] = dict(cookpot=dict(product="cookpot", supported=True, placement=True))
+        catalogs = {"buddy2": obs["recipes"]}
+        for kind in ("place", "inventory", "structure"):
+            task = dict(id="pot", type=kind, prefab="cookpot", recipe_id="cookpot",
+                        x=-433.5, z=-94, focus=True)
+            if kind != "place":
+                task["count"] = 1
+            raw = dict(assignments=dict(buddy2=dict(reply="我来架锅。", tasks=[task])))
+            self.assertTrue(normalize_task_arguments(raw, catalogs))
+            self.assertFalse(normalize_task_arguments(raw, catalogs))
+            self.assertEqual(task["type"], "structure")
+            self.assertNotIn("count", task)
+            validate_team_plan(raw, self.ctx, catalogs)
+
+    def test_do_not_invent_sites_or_change_quantities(self):
+        catalogs = {"buddy2": dict(cookpot=dict(product="cookpot", supported=True, placement=True))}
+        for patch_args in (dict(count=2), dict(count=True), dict(prefab="torch"),
+                           dict(recipe_id="unknown"), dict(type="collect")):
+            task = dict(id="pot", type="inventory", prefab="cookpot", recipe_id="cookpot", x=1, z=2)
+            raw = dict(assignments=dict(buddy2=dict(tasks=[task])))
+            self.assertFalse(normalize_task_arguments(raw, {"buddy1": catalogs["buddy2"]}))
+            task.update(patch_args)
+            self.assertFalse(normalize_task_arguments(raw, catalogs))
+        task = dict(id="pot", type="inventory", prefab="cookpot", recipe_id="cookpot", count=1)
+        self.assertFalse(normalize_task_arguments(dict(assignments=dict(buddy2=dict(tasks=[task]))), catalogs))
+
     def test_one_pass_for_mixed_board(self):
         for key in ("fuel", "prefab"):
             raw = self.plan(**{key: "log"})
@@ -155,6 +184,20 @@ class TrioContinuity(TestCase):
             with patch.dict(obj, {field: True}):
                 self.assertFalse(trio_food_review(self.rows))
                 self.assertNotIn("_trio_hunter", self.row)
+
+    def test_foreground_low_food_cannot_renew_idle_patrol_forever(self):
+        for slot in ("buddy1", "buddy2"):
+            row = self.rows[slot]
+            obs = row["observation"]
+            obs.update(nearby=[], work_targets=[], enemies=[])
+            obs["buddy"].update(hunger=24, hunger_max=150, inventory={"torch": 2})
+            self.assertEqual(next_job(row, slot, (), 0)[0], "常驻巡采")
+            trio_food_review(self.rows)
+            for turn in range(83):
+                self.assertIsNone(next_job(row, slot, (), turn))
+            obs["nearby"] = [dict(guid=101, prefab="berries", product="berries", x=1, z=2,
+                                  distance=1, can_take=True)]
+            self.assertEqual(next_job(row, slot, (), 83)[1]["prefab"], "berries")
 
     def test_lab_low_food_yields_to_planner_after_visible_pickups(self):
         for slot in ("buddy1", "buddy2"):

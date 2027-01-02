@@ -106,6 +106,225 @@ a:attacked({attacker=dog,damageresolved=4,original_damage=20})
 assert(listened==1 and events.buddy_hit.damage==4 and events.buddy_hit.raw_damage==20)
 assert(events.buddy_hit.armor_left==.8 and events.buddy_hit.attacker=="hound")
 
+-- Day seven: a farmer carrying only tools can defend an open return path.
+do
+    local axe=unit(71,"axe",0,0)
+    axe.components.equippable={equipslot="hands"}
+    local uses=10
+    axe.components.finiteuses={GetUses=function()return uses end}
+    local oldhead,oldhands,olditems=inv.head,inv.hands,inv.items
+    local move,clear=E.move,a.ClearBufferedAction
+    local steps=0
+    E.move=function(_,x,z) assert(x>0 and x*x+z*z<7);steps=steps+1 end
+    a.ClearBufferedAction=yes
+    local host={buddy=a,player=a,is_self=true,host_return=true}
+    inv.head,inv.hands,inv.items=nil,nil,{axe}
+    c.hunger={current=81}
+    G.TheWorld.state.isday=true
+    scene={dog}
+    dog.sg={HasStateTag=yes}
+    assert(E.guard_target(host,40)==dog and host.dog_step,"dodge a single bite")
+    E.guard_fight(host,dog,40)
+    E.guard_fight(host,E.guard_target(host,40.1),40.1)
+    assert(steps==1 and not inv.hands,"do not swing or spam steps during windup")
+    dog.sg=nil
+    assert(E.guard_target(host,40.6)==dog and not host.dog_step)
+    E.guard_fight(host,dog,40.6)
+    assert(inv.hands==axe and pushed[#pushed].target==dog,"equip and counter after the bite")
+    scene={dog,two}
+    assert(not E.guard_target(host,41),"a second attacker cancels the unarmored option")
+    scene={dog}
+    dog.prefab="icehound"
+    assert(not E.guard_target(host,42),"not for special hounds")
+    dog.prefab="hound"
+    c.health.currenthealth=85
+    assert(not E.guard_target(host,43),"low health")
+    c.health.currenthealth=125
+    c.hunger.current=10
+    assert(not E.guard_target(host,44),"low hunger")
+    c.hunger.current=81
+    G.TheWorld.Pathfinder.IsClear=no
+    assert(not E.guard_target(host,45),"no retreat lane")
+    G.TheWorld.Pathfinder.IsClear=yes
+    uses=0
+    assert(not E.guard_target(host,46),"broken tool")
+    uses=10
+    G.TheWorld.state.isnight=true
+    assert(not E.guard_target(host,47),"night")
+    G.TheWorld.state.isnight=false
+    dog.components.combat.target=nil
+    assert(not E.guard_target(host,48),"passing dog")
+    dog.components.combat.target=a
+    local peer={buddy=a,portal_auto=true,player={userid="local"}}
+    a.prefab="wilson"
+    assert(E.guard_target(peer,49)==dog,"same option for a companion")
+    -- A still-targeted dog just outside melee range should close the gap
+    -- itself. Neither an unprovoked chase nor a stalled hold is useful.
+    local far=unit(72,"hound",-9,0)
+    far.components.combat.target=a
+    scene={far}
+    local escape={threat_prefab="hound",destination="herd:5:6"}
+    peer.escape=escape
+    assert(not E.guard_target(peer,50),"keep a herd diversion")
+    escape.destination="hound_trap:23"
+    assert(not E.guard_target(peer,51),"keep a trap diversion")
+    escape.destination="escape:1"
+    local oldstop=E.stop
+    local halted=0
+    E.stop=function() halted=halted+1 end
+    local before=#pushed
+    inv.hands=nil
+    assert(E.guard_target(peer,52)==far and peer.hold_dog==far)
+    peer.escape=nil
+    E.guard_fight(peer,far,52)
+    assert(halted==1 and #pushed==before and inv.hands==axe,"arm without chasing")
+    assert(E.guard_target(peer,52.4)==far and peer.hold_dog==far)
+    far.components.combat.target=u
+    assert(not E.guard_target(peer,52.5),"do not pull the dog back from cattle")
+    far.components.combat.target=a
+    far.Transform=dog.Transform
+    assert(E.guard_target(peer,52.8)==far and not peer.hold_dog)
+    E.guard_fight(peer,far,52.8)
+    assert(pushed[#pushed].target==far,"fight on contact")
+    far.Transform={GetWorldPosition=function()return -8,0,0 end}
+    assert(not E.guard_target(peer,53.6),"bound stationary wait")
+    peer.escape=escape
+    peer.guard_enemy=nil
+    assert(not E.guard_target(peer,54),"do not restart immediately")
+    scene={far,two}
+    assert(not E.guard_target(peer,58),"do not wait in a pack")
+    scene={far}
+    far.prefab="firehound"
+    assert(not E.guard_target(peer,59),"never wait on fire hounds")
+    far.prefab="hound"
+    G.TheWorld.Pathfinder.IsClear=no
+    assert(not E.guard_target(peer,60),"do not wait against a wall")
+    G.TheWorld.Pathfinder.IsClear=yes
+    E.stop=oldstop
+    a.prefab="wickerbottom"
+    inv.head,inv.hands,inv.items=oldhead,oldhands,olditems
+    E.move,a.ClearBufferedAction=move,clear
+    c.hunger=nil
+    G.TheWorld.state.isday=nil
+end
+
+-- Match the ordinary hound detection radius before the first escape tick.
+do
+    local saved={prefab=a.prefab,owner=a.userid,inv=c.inventory,hunger=c.hunger,
+                 stop=E.stop,sim=G.TheSim.FindEntities,day=G.TheWorld.state.isday}
+    local target=unit(104766,"hound",-23,0)
+    target.components.combat.target=a
+    scene={target}
+    function G.TheSim:FindEntities(x,y,z,radius)
+        local out={}
+        for _,e in ipairs(scene) do
+            if a:GetDistanceSqToInst(e)<=radius*radius then out[#out+1]=e end
+        end
+        return out
+    end
+    local spear=unit(117929,"spear_wathgrithr",0,0)
+    spear.components.equippable={equipslot="hands"}
+    local helmet=unit(117931,"wathgrithrhat",0,0)
+    helmet.components.equippable={equipslot="head"}
+    helmet.components.armor={GetPercent=function()return .98476 end}
+    local kit=setmetatable({items={spear,helmet}}, {__index=inv})
+    kit.hands,kit.head=false,false
+    c.inventory=kit
+    c.hunger={current=19.84}
+    G.TheWorld.state.isday=true
+    E.stop=function()end
+    local function at(d)
+        target.Transform={GetWorldPosition=function()return -d,0,0 end}
+    end
+    local function test_role(role,host)
+        a.prefab=role
+        a.userid=host and "local" or nil
+        local record={buddy=a,player=host and a or {userid="local"},is_self=host,
+                      host_return=host,portal_auto=not host}
+        local prev=#pushed
+        kit.hands,kit.head=false,false
+        at(24)
+        assert(E.guard_target(record,80)==target and record.hold_dog==target,role.." at 24")
+        E.guard_fight(record,target,80)
+        assert(#pushed==prev and kit.head==helmet and kit.hands==spear,"prepare without chasing")
+        for i,d in ipairs({19,14,11.64,9}) do
+            at(d)
+            assert(E.guard_target(record,80+i*.55)==target and record.hold_dog==target,"closing dog")
+        end
+        at(4)
+        assert(E.guard_target(record,82.6)==target and not record.hold_dog)
+        E.guard_fight(record,target,82.6)
+        assert(#pushed==prev+1 and pushed[#pushed].target==target)
+    end
+    test_role("wickerbottom",true)
+    for _,role in ipairs({"wathgrithr","wickerbottom","wendy","wilson"}) do test_role(role,false) end
+    local function peer() return {buddy=a,player={userid="local"},portal_auto=true} end
+    at(24.1)
+    assert(not E.guard_target(peer(),85),"outside perception")
+    at(19)
+    local parked=peer()
+    assert(E.guard_target(parked,86)==target)
+    E.guard_fight(parked,target,86)
+    assert(not E.guard_target(parked,87.6),"no endless wait when distance does not shrink")
+    assert(not E.guard_target(parked,88),"back off on stalled approach")
+    local other=unit(105,"hound",12,0)
+    other.components.combat.target=a
+    scene={target,other}
+    assert(not E.guard_target(peer(),90),"no stand between two dogs")
+    scene={target}
+    target.components.combat.target=u
+    assert(not E.guard_target(peer(),91),"leave redirected enemy alone")
+    target.components.combat.target=a
+    local manual=peer()
+    manual.portal_auto=false
+    assert(not E.guard_target(manual,92),"do not control a manual actor")
+    local busy=peer()
+    busy.active={op="eat"}
+    assert(not E.guard_target(busy,93),"do not take over a meal")
+    c.hunger.current=4
+    assert(not E.guard_target(peer(),94),"starving")
+    c.hunger.current=21
+    kit.hands=false
+    kit.Equip=no
+    assert(not E.guard_target(peer(),95),"do not wait with a failed weapon equip")
+    assert(events.guard_hound_decision.reason=="weapon_failed")
+    kit.Equip=nil
+    local converging=peer()
+    assert(E.guard_target(converging,96)==target)
+    E.guard_fight(converging,target,96)
+    scene={target,other}
+    assert(not E.guard_target(converging,96.2),"break hold when flanked")
+    scene={target}
+    local capped=peer()
+    for i=0,3 do
+        at(23-2*i)
+        assert(E.guard_target(capped,100+i)==target)
+        E.guard_fight(capped,target,100+i)
+    end
+    at(15)
+    assert(not E.guard_target(capped,104.1),"even a slow approach has a deadline")
+    assert(events.guard_hound_decision.reason=="approach_stalled")
+    assert(events.guard_hound_decision.distance==15)
+    -- The escort fallback must not pull a dog off cattle even with a fed guard.
+    a.prefab="wathgrithr"
+    local fed=peer()
+    c.hunger.current,c.hunger.max=90,120
+    a._jev_guard_fed=true
+    a._jev_guard_pot=unit(229,"cookpot",0,0).GUID
+    G.Ents[229].components.stewer={}
+    assert(E.guard_target(fed,110)==target)
+    E.guard_fight(fed,target,110)
+    target.components.combat.target=u
+    assert(not E.guard_target(fed,110.1))
+    fed.guard_enemy=nil
+    assert(not E.guard_target(fed,110.5),"no second intercept after redirection")
+    a._jev_guard_fed,a._jev_guard_pot=nil,nil
+    G.TheWorld.state.isday=saved.day
+    E.stop,G.TheSim.FindEntities=saved.stop,saved.sim
+    c.inventory,c.hunger=saved.inv,saved.hunger
+    a.prefab,a.userid=saved.prefab,saved.owner
+end
+
 -- Native hits, not command submissions, drive the bull's recovery window.
 local bull=cow(101001,2,0)
 scene={bull}

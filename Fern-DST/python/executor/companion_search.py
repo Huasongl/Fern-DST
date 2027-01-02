@@ -224,6 +224,11 @@ class ResourceSearch:
         self.sources = self.graph.sources
         self.paused = {}
         self.detours = deque(maxlen=8)
+        # Actor-local. Replacing the board must not turn an interrupted
+        # approach into a fresh shortcut; it is not a permanent map hazard.
+        self.autonomous_travel = False
+        self.pursuits = OrderedDict()
+        self.contested_goals = deque(maxlen=8)
         self.detour_cells = set()
         self.ponds = ()
         self.pond_cells = set()
@@ -273,6 +278,8 @@ class ResourceSearch:
             self.last_version = self.position = self.inflight = None
             self.paused.clear()
             self.detours.clear()
+            self.pursuits.clear()
+            self.contested_goals.clear()
             self.ponds = ()
             self.pond_cells.clear()
             self.detour_cells.clear()
@@ -291,7 +298,11 @@ class ResourceSearch:
         if version != self.last_version:
             self._area_choices.clear()
         self.last_version = version
-        self.actor = observed.get("buddy_id") or (observed.get("buddy") or {}).get("guid")
+        actor = observed.get("buddy_id") or (observed.get("buddy") or {}).get("guid")
+        if self.actor is not None and actor != self.actor:
+            self.pursuits.clear()
+            self.contested_goals.clear()
+        self.actor = actor
         buddy = observed.get("buddy") or {}
         bag = buddy.get("inventory")
         self._stocks = dict(bag) if isinstance(bag, dict) else {}
@@ -719,6 +730,34 @@ class ResourceSearch:
         entry = self.stalls.get(product)
         return bool(entry and entry[3] >= 2 and entry[0] > self.clock())
 
+    def remember_pursuit(self, landing):
+        if not self.autonomous_travel or not all(number(landing.get(k)) for k in ("x", "z")):
+            return
+        center = (landing["x"], landing["z"])
+        self.pursuits[center] = self.clock() + 90
+        self.pursuits.move_to_end(center)
+        if len(self.pursuits) > 8:
+            self.pursuits.popitem(last=False)
+
+    def note_contested_goal(self, target):
+        """Remember incidents by destination, independent of task IDs and intermediate legs."""
+        if self.autonomous_travel and all(number(target.get(k)) for k in ("x","z")):
+            self.contested_goals.append((self.clock(), (target["x"],target["z"])))
+
+    def goal_pressure(self, target):
+        if not self.autonomous_travel or not all(number(target.get(k)) for k in ("x","z")):
+            return 0
+        now = self.clock()
+        return sum(1 for when, pos in self.contested_goals
+                   if 0 <= now-when <= 45 and math.dist(pos,(target["x"],target["z"])) <= 12)
+
+    def pursuit_zones(self):
+        if self.autonomous_travel and self.pursuits:
+            now = self.clock()
+            for center, until in self.pursuits.items():
+                if until > now:
+                    yield until, center, CELL
+
     def _observe_clockworks(self, observed, now):
         # A pursuit closes a local corridor for this actor only, not the shared map.
         # Ranged and melee sightings have different lifetimes.
@@ -746,7 +785,7 @@ class ResourceSearch:
                     self.detours.remove(previous)
                 self.detours.append((now+(BISHOP_MEMORY if ranged else CLOCKWORK_MEMORY),center,radius))
         self.detour_cells.clear()
-        for _,(x,z),radius in self.detours:
+        for _,(x,z),radius in (*self.detours, *self.pursuit_zones()):
             gx,gz=cell_at(x,z)
             for i,j in (BISHOP_CELLS if radius==BISHOP_BUFFER else VISION):
                 if (CELL*(gx+i)-x)**2+(CELL*(gz+j)-z)**2 < radius**2:
@@ -759,12 +798,15 @@ class ResourceSearch:
             return 40
         return 0
 
-    def _crosses_detour(self, point):
-        if not self.position:return False
-        if not self.detours:return False
+    def _crosses_detour(self, point, *, pursuit_only=False):
+        if not self.position or not (self.detours or self.pursuits):
+            return False
+        zones = tuple(self.pursuit_zones())
+        if not pursuit_only and self.detours:
+            zones += tuple(self.detours)
         ax,az=self.position
         dx,dz=point["x"]-ax,point["z"]-az
-        for _,(x,z),radius in self.detours:
+        for _,(x,z),radius in zones:
             rx,rz=ax-x,az-z
             dot=rx*dx+rz*dz
             # Allow an actor still inside the buffer to move out, including sideways.
@@ -907,6 +949,33 @@ class ResourceSearch:
         if step and clearance(step)>=8:
             return step
 
+    def pursuit_detour(self, x, z, observed):
+        """A short offered leg outside the interrupted approach, not a new destination."""
+        grid = observed.get("perception") or {}
+        buddy = observed.get("buddy") or {}
+        if (not self.position or grid.get("cell_size") != CELL or observed.get("escape")
+                or observed.get("guarding") or grid.get("hazards")
+                or ((observed.get("world") or {}).get("phase") == "night" and not buddy.get("in_light"))
+                or any(e.get("hostile") or e.get("targeting_buddy") for e in observed.get("enemies") or ())):
+            return None
+        ax, az = self.position
+        distance = math.hypot(x-ax, z-az)
+        origin, offers, _ = self._offered_first_legs(grid.get("points") or (), 10)
+        choices = []
+        for p in offers.values():
+            dx, dz = p["x"]-ax, p["z"]-az
+            # At least 45 degrees off course, without retreating deep into the unknown.
+            if (abs(dx*(z-az) - dz*(x-ax)) < .707*distance*math.hypot(dx,dz)
+                    or math.hypot(x-p["x"], z-p["z"]) > distance+4
+                    or self.recent_legs.get((origin, p["id"]), -math.inf) > self.clock()
+                    or self._pond_cost(p)):
+                continue
+            choices.append(p)
+        if choices:
+            self.strategy = "waypoint"
+            return (self._pond_exit(grid, choices, 10)
+                    or min(choices, key=lambda p: math.hypot(x-p["x"], z-p["z"])))
+
     def building_detour(self, x, z, observed, trail):
         """Allow two short legs without progress, never back onto the recent path."""
         grid = observed.get("perception") or {}
@@ -932,6 +1001,70 @@ class ResourceSearch:
             short = [p for p in choices if math.dist(self.position, (p["x"], p["z"])) <= 10]
             return (self._pond_exit(grid, short, 7)
                     or min(short or choices, key=lambda p: math.hypot(p["x"]-x, p["z"]-z)))
+
+    def hungry_return(self, x, z, observed):
+        """Only extend the dry-land fallback for a hungry trip to a known hearth/home."""
+        b = observed.get("buddy") or {}
+        places = observed.get("places") or {}
+        if (not number(b.get("hunger")) or not number(b.get("hunger_max"))
+                or b["hunger_max"] <= 0 or not 0 <= b["hunger"] <= .25*b["hunger_max"]
+                or observed.get("guarding") or b.get("dead")):
+            return False
+        anchors = [places.get("home") or {}]
+        # Out of sight a remembered firepit is "unconfirmed". Its coordinates
+        # give a bearing only, never evidence of a cooker or a safe final leg.
+        anchors.extend(p for p in places.get("buildings") or () if p.get("prefab") == "firepit"
+                       and p.get("status") in ("observed", "known", "unconfirmed"))
+        return any(number(p.get("x")) and number(p.get("z"))
+                   and math.hypot(x-p["x"], z-p["z"]) <= 6 for p in anchors)
+
+    def building_retrace(self, x, z, observed, *, hungry=False):
+        """Prefer a recent trail. On an urgent return also use nearby verified dry cells."""
+        grid = observed.get("perception") or {}
+        phase = (observed.get("world") or {}).get("phase")
+        if (not self.position or grid.get("cell_size") != CELL or observed.get("escape")
+                or grid.get("hazards") or any(not hungry or e.get("hostile") is not False
+                    or e.get("targeting_buddy") for e in observed.get("enemies") or ())
+                or not (phase == "day" or hungry and phase == "dusk")):
+            return None
+        px, pz = self.position
+        origin = cell_at(px, pz)
+        land = {(c["gx"], c["gz"]) for c in grid.get("cells") or ()
+                if c.get("land") and number(c.get("gx")) and number(c.get("gz"))}
+        now = self.clock()
+        best = None
+        remaining = math.hypot(x-px, z-pz) - 2
+        rank = None
+        for gx, gz in sorted(land):
+            key = f"{gx}:{gz}"
+            visited = self.recent_points.get(key, (0, 0))[1] > now
+            if (not visited and not hungry) or self.recent_legs.get((origin, key), -math.inf) > now:
+                continue
+            tx, tz = gx*CELL, gz*CELL
+            distance = math.hypot(tx-px, tz-pz)
+            left = math.hypot(x-tx, z-tz)
+            if not 3 <= distance <= (10 if visited else 8) or left >= remaining:
+                continue
+            point = dict(id=key, x=tx, z=tz)
+            if self.point_paused(point) or self._crosses_detour(point) or self._pond_cost(point):
+                continue
+            steps = math.ceil(distance)
+            samples = [cell_at(px+(tx-px)*i/steps, pz+(tz-pz)*i/steps) for i in range(steps+1)]
+            path = set(samples)
+            if hungry:
+                for (ax, az), (bx, bz) in zip(samples, samples[1:]):
+                    path.update(((ax,bz), (bx,az)))
+                if any(self.paused.get(f"{i}:{j}", -math.inf)>now for i,j in path-{origin}):
+                    continue
+            if not path <= land or path & (self.detour_cells | self.pond_cells):
+                continue
+            if any(p.get("prefab") == "pond" and number(p.get("x")) and number(p.get("z"))
+                   and math.hypot(p["x"]-tx, p["z"]-tz) < 4 for p in grid.get("pois") or ()):
+                continue
+            score = (not visited, left)
+            if rank is None or score < rank:
+                rank, best = score, dict(x=tx, z=tz)
+        return best
 
     def building_stuck(self):
         entry = self.stalls.get("@visit_building")
@@ -1924,6 +2057,8 @@ class ResourceSearch:
             ],
             "remembered_sources": len(fresh),
             "paused_points": len(self.paused),
+            **({"pursuit_landings": points[-3:]} if (points := [
+                dict(x=x,z=z) for _,(x,z),_ in self.pursuit_zones()]) else {}),
             "sources": [
                 {
                     "product": r["product"],

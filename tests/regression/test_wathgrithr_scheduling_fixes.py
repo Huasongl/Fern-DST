@@ -54,6 +54,36 @@ class ReturnHomeEnemyTargetingTests(unittest.TestCase):
         self.assertFalse(supply_route_blocked(self._control(), obs, task, record, self._action(), 105.0))
         self.assertTrue(supply_route_blocked(self._control(), obs, task, record, self._action(), 110.0))
 
+    def test_hungry_short_move_takes_one_side_leg_after_real_interruption(self):
+        from executor.companion_tasks import CompanionTasks
+        from .test_duo_meal_rescue import row
+        obs=row("wathgrithr",-294.39,1.09)["observation"]
+        obs["buddy"]["position"]["z"]=-191.23
+        obs["world"].update(day=7)
+        obs["capabilities"].append("search")
+        obs["perception"]=dict(cell_size=4, cells=[
+            dict(gx=i,gz=j,land=True) for i in range(-79,-70) for j in range(-51,-44)],
+            points=[dict(id="straight",x=-302,z=-188),dict(id="side",x=-292,z=-184),
+                    dict(id="pond",x=-296,z=-200,pond_risk=True)])
+        tasks=CompanionTasks(clock=lambda:101)
+        tasks.adopt(dict(kind="task_board",schema=2,day=7,goal="自主生存",tasks=[
+            dict(id="cross",title="返营",priority=1,target=dict(type="move_to",x=-309.92,z=-185.27,arrival_radius=1))]),obs)
+        t,op,args=tasks.next_action(obs)
+        self.assertEqual(op,"move")
+        tasks.note_action(t,op,args)
+        action=dict(status="interrupted",reason="enemy_targeting")
+        tasks.on_result("cross",action,obs)
+        record=tasks.goals.records["cross"]
+        self.assertFalse(supply_route_blocked(self._control(),obs,t,record,action,100))
+        obs["perception"]["points"][1]["pond_risk"]=True
+        self.assertEqual(tasks.next_action(obs)[1],"needs_replan")
+        obs["perception"]["points"][1]["pond_risk"]=False
+        _,op,args=tasks.next_action(obs)
+        self.assertEqual((op,args["point_id"]),("search","side"))
+        tasks.note_action(t,op,args)
+        self.assertNotIn("contested_move_until",record)
+        self.assertTrue(supply_route_blocked(self._control(),obs,t,record,dict(action,op="search"),105,routing=True))
+
     def test_return_home_with_team_dependency_not_deferred(self):
         task = dict(id="retreat_dep", target=dict(type="return_home"), team_depends_on=["buddy2:camp"])
         record = {}

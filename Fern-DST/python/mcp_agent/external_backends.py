@@ -9,15 +9,16 @@ import queue
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 
-from executor.board_contract import team_plan_json_schema
+from executor.board_contract import AssignmentIdentityError, team_plan_json_schema
 from mcp_agent.agent_memory import DEFAULT_MEMORY_ROOT, sanitize_slug, sanitize_world_id
 from mcp_agent.companion_planner import (
-    COMPACT_FORMAT,
+    COMPACT_RULES,
     CompanionPlanningError,
     companion_profile,
     slim_planning_context,
@@ -439,7 +440,7 @@ class ExternalAgentBackend:
             "Your final response MUST be ONLY a single valid JSON object with top-level key \"assignments\" keyed by every buddy_id in request_ids.\n"
             f"Example (work): {{\"assignments\": {{\"{sample_id}\": {{\"reply\": \"...\", \"tasks\": [...]}}}}}} (1-6 tasks per actor)\n"
             f"Example (reply only): {{\"assignments\": {{\"{sample_id}\": {{\"reply\": \"...\", \"outcome\": \"reply\"}}}}}}\n"
-            + COMPACT_FORMAT
+            + COMPACT_RULES
             + "\n"
             + ("" if session_id else companion_profile(compact=True) + "\n")
         )
@@ -451,8 +452,20 @@ class ExternalAgentBackend:
     def _write_temp_file(self, prefix: str, suffix: str, content: str) -> Path:
         tmp_dir = self.sessions.root / "tmp"
         tmp_dir.mkdir(parents=True, exist_ok=True)
-        path = tmp_dir / f"{prefix}_{os.getpid()}_{int(time.monotonic() * 1000000)}{suffix}"
-        path.write_text(content, encoding="utf-8")
+        # Workers in this process can start within the same Windows clock tick.
+        # Reserve the path exclusively and close it before the CLI opens it.
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=tmp_dir, prefix=f"{prefix}_{os.getpid()}_",
+            suffix=suffix, delete=False,
+        ) as stream:
+            path = Path(stream.name)
+            try:
+                stream.write(content)
+                stream.flush()
+            except BaseException:
+                stream.close()
+                path.unlink(missing_ok=True)
+                raise
         return path
 
     def _invoke_claude(self, prompt: str, session_id: str | None, cancel, *, schema: dict | None = None) -> tuple[str, str | None]:
@@ -792,7 +805,8 @@ class ExternalAgentBackend:
             last_err: Exception | None = None
             for attempt in range(2):
                 call_prompt = prompt if attempt == 0 else (
-                    f"Your previous JSON plan failed semantic validation: {last_err}\n"
+                    (prompt + "\n" if isinstance(last_err, AssignmentIdentityError) else "")
+                    + f"Your previous JSON plan failed semantic validation: {last_err}\n"
                     "Return ONLY the corrected JSON object matching the schema. "
                     "Use type:'inventory' with prefab + count (1..100) + optional recipe_id for crafting/gathering."
                 )
@@ -801,6 +815,8 @@ class ExternalAgentBackend:
                     validated = validate_team_plan(raw, context, catalogs)
                     return {**validated, "_catalogs": catalogs, "_assistant_message": raw_json}
                 except ValueError as exc:
+                    if isinstance(exc, AssignmentIdentityError) and self.backend == "agy":
+                        self.close()  # Reload this worker's schema, retaining its conversation.
                     last_err = exc
                     if attempt == 1:
                         raise

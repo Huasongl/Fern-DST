@@ -400,6 +400,8 @@ class TaskService:
                 if previous.get("camp_site"):
                     raw["camp_site"] = previous["camp_site"]
                 board, runtime = self.prepare(actor, packet, raw, previous, replace=True)
+                if changes:
+                    runtime.confirm_route(task_id)
             else:
                 board, runtime = None, self._new_tasks()
             if self.stop_changed_action(actor, packet, board) and runtime:

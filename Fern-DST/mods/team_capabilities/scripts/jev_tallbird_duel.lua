@@ -19,7 +19,9 @@ function Duel.clear(a)
     if not s then return end
     a:RemoveEventCallback("onhitother",s.onhit)
     a:RemoveEventCallback("onmissother",s.onmiss)
-    a:RemoveEventCallback("newstate",s.onwindup,s.target)
+    for bird in pairs(s.watched) do
+        a:RemoveEventCallback("newstate",s.onwindup,bird)
+    end
     a._jev_bird_duel=nil
     if s.started and (s.mode=="open" or s.mode=="strike") then a:ClearBufferedAction() end
     local c=a.components.combat
@@ -33,14 +35,19 @@ local function armed(G,a)
         and hand.prefab~="torch" and hand.prefab~="lantern"
 end
 
-local function clear_area(G,E,a,target,except)
+local function clear_area(G,E,a,target,except,flock)
     local x,z=E.position(target)
     for _,e in ipairs(G.TheSim:FindEntities(x,0,z,18,{"_combat"},{"INLIMBO","player","playerghost"})) do
         local c=e.components
         if e~=target and e~=except and not (c.health and c.health:IsDead()) and not (E.passive_shadow and E.passive_shadow(a,e))
             and (e.prefab=="tallbird"
             or e:HasTag("hostile") or e:HasTag("monster") or c.combat and c.combat.target==a) then
-            return false
+            if not flock or e.prefab~="tallbird" or not e.GUID or not c.combat
+                or not c.health or not e.sg or not c.combat.GetCooldown
+                or (c.follower and c.follower.leader) or (c.combat.target and c.combat.target~=a) then
+                return false
+            end
+            flock[e]=true
         end
     end
     return true
@@ -124,10 +131,49 @@ local function hunt_kit(G,inv,daylight)
     return not c or c.equippable~=nil and armor_intact(c)
 end
 
+-- Pick a common escape lane. Score the worst clearance, including the
+-- approach to the landing point. A gap behind a second bird is not a lane.
+local function exit_lane(E,a,birds)
+    local x,z=E.position(a)
+    local best,bx,bz
+    local offsets={}
+    for e in pairs(birds) do
+        if not e.IsValid or e:IsValid() then
+            local ex,ez=E.position(e)
+            offsets[#offsets+1]={ex-x,ez-z}
+        end
+    end
+    if #offsets==0 then return end
+    for i=0,15 do
+        local angle=i*math.pi/8
+        local u,v=math.cos(angle),math.sin(angle)
+        local score=math.huge
+        for _,offset in ipairs(offsets) do
+            local dx,dz=offset[1],offset[2]
+            local ahead=math.max(0,math.min(5.5,dx*u+dz*v))
+            local closest=(dx-ahead*u)^2+(dz-ahead*v)^2
+            local finish=(dx-5.5*u)^2+(dz-5.5*v)^2
+            if closest<math.min(dx*dx+dz*dz,4)-.01 or finish<4.6^2 then
+                score=nil;break
+            end
+            score=math.min(score,finish)
+        end
+        if score and (not best or score>best) then
+            local land=true
+            for j=1,4 do
+                if not E.valid_point(a,x+u*5.5*j/4,z+v*5.5*j/4,7) then land=false;break end
+            end
+            if land then best,bx,bz=score,x+u*5.5,z+v*5.5 end
+        end
+    end
+    return bx,bz
+end
+
 function Duel.safe(G,E,a,target,guard)
     local hunt=not guard and a.prefab=="wathgrithr" and a._jev_companion_owner and G.TheWorld.state.isday
     if G.TheWorld.state.isnight or E.health_ratio(a)<(hunt and .25 or .4) or
         (not hunt and a.components.hunger and a.components.hunger:IsStarving()) then return false end
+    local flock
     if a.prefab=="wathgrithr" and a._jev_companion_owner then
         local inv=a.components.inventory
         local function ready(slot,prefab)
@@ -141,8 +187,31 @@ function Duel.safe(G,E,a,target,guard)
             local bat=inv and Duel.fresh_bat(inv:GetEquippedItem(G.EQUIPSLOTS.HANDS))
             local spear=ready(G.EQUIPSLOTS.HANDS,"spear_wathgrithr")
             if not (bat or spear) or not ready(G.EQUIPSLOTS.HEAD,"wathgrithrhat") then return false end
-        elseif not hunt_kit(G,inv,hunt) then return false end
-        if not clear_area(G,E,a,target) then return false end
+        elseif not hunt_kit(G,inv,hunt) then return false,"bird_gear_unavailable" end
+        -- Only a deliberate daytime hunt may share a dodge across birds.
+        -- Guards, nests and other characters retain their original checks.
+        if hunt then flock={} end
+        if not clear_area(G,E,a,target,nil,flock) then return false,"bird_area_not_clear" end
+        if flock and next(flock) then
+            local active,probe=is_wigfrid_active_hunt(a,target)
+            if not (active or probe) or not hunt_kit(G,inv,false) or E.health_ratio(a)<.5
+                or not a.components.hunger or a.components.hunger:IsStarving()
+                or not target.sg or not target.components.combat
+                or (target.components.combat.target and target.components.combat.target~=a) then
+                return false,"bird_group_unready"
+            end
+            local count=1
+            for e in pairs(flock) do
+                count=count+1
+                if count>3 then return false,"bird_group_too_large" end
+            end
+            flock[target]=true
+            if not a._jev_bird_duel or not a._jev_bird_duel.flock then
+                if not exit_lane(E,a,flock) then return false,"bird_no_escape_point" end
+            end
+        else
+            flock=nil
+        end
     elseif a.prefab=="wendy" then
         local bond=a.components.ghostlybond
         local pet=bond and bond.summoned and bond.ghost
@@ -152,19 +221,33 @@ function Duel.safe(G,E,a,target,guard)
             return WENDY_WEAPONS[i.prefab] and i.components.equippable~=nil
         end))
         if not pet_alive or not has_weapon then return false end
-        if not clear_area(G,E,a,target) then return false end
+        if not clear_area(G,E,a,target) then return false,"bird_area_not_clear" end
     elseif not armed(G,a) then
         local inv=a.components.inventory
         if not (guard and inv and inv:FindItem(function(i) return i.prefab=="spear_wathgrithr" end)) then return false end
     end
     for _,other in ipairs(E.threats(a)) do
-        if other.guid~=target.GUID then return false end
+        if other.guid~=target.GUID then
+            local tracked=false
+            if flock then
+                for e in pairs(flock) do if e.GUID==other.guid then tracked=true;break end end
+            end
+            if not tracked then return false,"bird_other_threat" end
+        end
     end
-    return true
+    return true,nil,flock
 end
 
 local function retreat(E,a,t,s,now)
     if s.mode=="out" and now<s.next_move then return true end
+    if s.flock then
+        local px,pz=exit_lane(E,a,s.flock)
+        a:ClearBufferedAction()
+        if not px then return false,"bird_no_escape_point" end
+        E.move(a,px,pz)
+        s.mode="out";s.next_move=now+.22
+        return true
+    end
     local x,z=E.position(a)
     local tx,tz=E.position(t)
     local dx,dz=x-tx,z-tz
@@ -194,7 +277,7 @@ local function retreat(E,a,t,s,now)
             return true
         end
     end
-    return false
+    return false,"bird_no_escape_point"
 end
 
 local function can_swing(a)
@@ -203,15 +286,75 @@ end
 
 local function swing(G,a,t,s,mode)
     s.mode=mode
+    s.swing_at=G.GetTime()
     a.components.combat:SetTarget(t)
     a.components.locomotor:PushAction(G.BufferedAction(a,t,G.ACTIONS.ATTACK),true)
 end
 
-function Duel.step(G,E,a,t,now)
+-- A bird can keep aggro without starting a peck (e.g. at a collision
+-- boundary). Change the bait angle twice at most, never the hit deadline.
+local function shift_bait(E,a,t,s,now)
+    local x,z=E.position(a)
+    local tx,tz=E.position(t)
+    local dx,dz=x-tx,z-tz
+    local len=math.sqrt(dx*dx+dz*dz)
+    if len<.01 then return false end
+    local sign=(s.shifts or 0)==0 and 1 or -1
+    for _,side in ipairs({sign,-sign}) do
+        local u,v=(.45*dx-side*1.7*dz)/len,(.45*dz+side*1.7*dx)/len
+        if E.valid_point(a,x+u,z+v,7) and E.valid_point(a,x+u*.5,z+v*.5,7) then
+            E.move(a,x+u,z+v)
+            s.mode="reangle";s.next_move=now+.3
+            s.shifts=(s.shifts or 0)+1
+            return true
+        end
+    end
+end
+
+-- A target stays fixed for receipts. Other birds can close a strike
+-- window independently, including between two server polls.
+local function sync_watch(a,s,flock)
+    s.flock=flock
+    for e in pairs(s.watched) do
+        if e~=s.target and not (flock and flock[e]) then
+            a:RemoveEventCallback("newstate",s.onwindup,e)
+            s.watched[e]=nil
+        end
+    end
+    for e in pairs(flock or {[s.target]=true}) do
+        if not s.watched[e] then
+            a:ListenForEvent("newstate",s.onwindup,e)
+            s.watched[e]=true
+        end
+    end
+end
+
+local function group_window(E,a,t,s,range)
+    local hold=false
+    for e in pairs(s.flock) do
+        if e~=t then
+            local c=e.components.combat
+            local d=E.distance(a,e)
+            local winding=e.sg:HasStateTag("attack")
+            local ready=winding or c:GetCooldown()<.85
+            -- A second bird may be mid-peck even though the first is recovering.
+            if winding and d<4.6 or ready and c.target==a and d<3.4 then return "dodge" end
+            -- An idle bird behind the outside target need not block the pull.
+            -- Check again as soon as either bird turns or closes the gap.
+            local behind=not c.target and not winding and d>range+1 and d>4.6
+            if ready and not behind and (d<5.5 or (E.distance(e,t)<5 and range>3)) then
+                hold=true
+            end
+        end
+    end
+    if hold then return "hold" end
+end
+
+function Duel.step(G,E,a,t,now,flock)
     local s=a._jev_bird_duel
     if not s or s.target~=t then
         Duel.clear(a)
-        s={target=t,mode="bait",next_move=0,hits=0}
+        s={target=t,mode="bait",next_move=0,hits=0,watched={}}
         a._jev_bird_duel=s
         local function resolve(inst,data,hit)
             if inst._jev_bird_duel~=s or not data or data.target~=t then return end
@@ -229,15 +372,16 @@ function Duel.step(G,E,a,t,now)
         a:ListenForEvent("onhitother",s.onhit)
         a:ListenForEvent("onmissother",s.onmiss)
         -- Respond on the actual wind-up frame; a .1 s poll can miss a third of the window.
-        s.onwindup=function()
-            if a._jev_bird_duel==s and t.sg and t.sg:HasStateTag("attack")
-                    and not E.dead(a) and E.distance(a,t)<4.5 then
+        s.onwindup=function(source)
+            local e=source or t
+            if a._jev_bird_duel==s and s.watched[e] and (not e.IsValid or e:IsValid()) and e.sg and e.sg:HasStateTag("attack")
+                    and not E.dead(a) and E.distance(a,e)<4.5 then
                 s.next_move=0
                 retreat(E,a,t,s,G.GetTime())
             end
         end
-        a:ListenForEvent("newstate",s.onwindup,t)
     end
+    sync_watch(a,s,flock)
     local c=t.components.combat
     local range=E.distance(a,t)
     local winding=t.sg and t.sg:HasStateTag("attack")
@@ -254,13 +398,26 @@ function Duel.step(G,E,a,t,now)
             or (s.mode=="out" and range>s.last_range+.05))
         s.last_range=range
         local dodging=close_peck and (s.mode~="out" or now<s.next_move)
-        if now-(s.last_hit_at or s.started)>=18 and not moving and not dodging then
+        if now-(s.last_hit_at or s.started)>=18 and (flock or not moving and not dodging) then
             Duel.clear(a)
-            return false
+            return false,"bird_no_hit_progress"
+        end
+    end
+    if flock then
+        local window=group_window(E,a,t,s,range)
+        if close_peck or window=="dodge" then return retreat(E,a,t,s,now) end
+        if s.mode=="out" and now<s.next_move then return true end
+        if window=="hold" then
+            -- Draw the outside bird away instead of crossing another beak
+            -- to follow a queued attack. Abandon an unpullable group on timeout.
+            if range<4.5 and c.target==a and cooldown<.6 then return retreat(E,a,t,s,now) end
+            if s.mode~="wait" then E.stop(a);s.mode="wait" end
+            return true
         end
     end
     if s.cycle~=c.laststartattacktime then
         s.cycle=c.laststartattacktime
+        s.retried=nil;s.bait_since=nil;s.shifts=0
         s.spent=false
         s.open_hit=nil
     end
@@ -278,15 +435,60 @@ function Duel.step(G,E,a,t,now)
     end
     -- A committed peck is stationary. Get clear before frame 12, then
     -- allow just one strike in the remaining window. Never count a queue as a hit.
+    if hunt and not flock and not winding and c.target==a and cooldown<=0 and range<=2.7 then
+        s.bait_since=s.bait_since or now
+        if now-s.bait_since>=1.25 and (s.shifts or 0)<2 and s.mode=="wait" and can_swing(a)
+                and not (a.GetBufferedAction and a:GetBufferedAction()) then
+            s.bait_since=now
+            if shift_bait(E,a,t,s,now) then return true end
+        end
+    else
+        s.bait_since=nil
+    end
+    if s.mode=="reangle" and not winding and not flock and c.target==a and cooldown<=0
+            and now<s.next_move then return true end
     if winding or (s.spent and cooldown>.25) or (s.mode=="strike" and cooldown<.6) then
         if range<4.5 then return retreat(E,a,t,s,now) end
         if s.mode~="wait" then E.stop(a);s.mode="wait" end
         return true
     end
     if cooldown>=.6 then
-        if s.mode~="strike" and can_swing(a) then swing(G,a,t,s,"strike") end
+        if s.mode~="strike" and can_swing(a) then
+            swing(G,a,t,s,"strike")
+        elseif hunt and s.mode=="strike" and not s.retried and cooldown>=.9
+                and now-s.swing_at>=.25 and not moving and can_swing(a)
+                and a.GetBufferedAction and not a:GetBufferedAction()
+                and not (a.sg and (a.sg:HasStateTag("attack") or a.sg:HasStateTag("moving"))) then
+            -- Reissue only a discarded action, once in this recovery window.
+            s.retried=true
+            swing(G,a,t,s,"strike")
+        end
     elseif hunt and c.target==nil then
         -- ATTACK walks into range. Leave it buffered across polls, even at zero bird cooldown.
+        -- If the bird never acquired a target or began a new peck cycle,
+        -- one lost aggro recovery is allowed, without extending the stall timer.
+        if s.open_hit and s.mode=="wait" and not s.reopened
+            and now-s.last_hit_at>=4 and can_swing(a)
+            and not (a.GetBufferedAction and a:GetBufferedAction()) then
+            if range>3 then
+                -- The first hit can knock us just outside the re-open radius.
+                -- Approach once along a checked segment, never chase across a flock.
+                if not flock and range<=6 and not s.reapproached then
+                    local x,z=E.position(a)
+                    local tx,tz=E.position(t)
+                    local dx,dz=(tx-x)*(1-2.5/range),(tz-z)*(1-2.5/range)
+                    if E.valid_point(a,x+dx,z+dz,7) and E.valid_point(a,x+dx*.5,z+dz*.5,7) then
+                        s.reapproached=true
+                        E.move(a,x+dx,z+dz)
+                    end
+                end
+                return true
+            end
+            s.reopened=true
+            s.spent=false
+            swing(G,a,t,s,"open")
+            return true
+        end
         local approaching=s.mode=="open" and moving
         if not approaching and not s.open_hit and now>=(s.next_open or 0) and can_swing(a) then
             s.next_open=now+2

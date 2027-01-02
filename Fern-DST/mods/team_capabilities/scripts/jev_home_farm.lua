@@ -363,6 +363,23 @@ function M.new(G,E,push)
         local held=inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)
         return ok(held) and held or inv:FindItems(ok)[1]
     end
+    -- The pour state uses the hand symbol supplied by the equipped can.
+    -- Passing an inventory item to the action alone can leave the old tool visible.
+    local function hold_can(inv,item)
+        local slot=G.EQUIPSLOTS.HANDS
+        local held=inv:GetEquippedItem(slot)
+        if held==item then return true end
+        local body=G.EQUIPSLOTS.BODY and inv:GetEquippedItem(G.EQUIPSLOTS.BODY)
+        if body and body:HasTag("heavy") then return false end
+        if held and (held.prefab=="torch" or held.prefab=="lantern" or held:HasTag("light")
+            or (held.components.inventoryitem and not held.components.inventoryitem.cangoincontainer)) then
+            return false
+        end
+        local eq=item.components.equippable
+        if not eq or eq.equipslot~=slot then return false end
+        inv:Equip(item)
+        return inv:GetEquippedItem(slot)==item
+    end
     local care=Care.new(G,E,push,safe,can,radius)
     local function soil_at(x,z)
         local m=G.TheWorld.components.farming_manager
@@ -434,7 +451,13 @@ function M.new(G,E,push)
             local item=can(a)
             local _,wet=soil_at(q.fx,q.fz)
             if not item or wet then return false,"water_unneeded_or_empty" end
-            return push(a,q,G.BufferedAction(a,nil,G.ACTIONS.POUR_WATER_GROUNDTILE,item,G.Vector3(q.fx,0,q.fz)))
+            if not hold_can(inv,item) then return false,"item_not_equippable" end
+            local pour=G.BufferedAction(a,nil,G.ACTIONS.POUR_WATER_GROUNDTILE,item,G.Vector3(q.fx,0,q.fz))
+            pour.validfn=function()
+                return item:IsValid() and inv:GetEquippedItem(G.EQUIPSLOTS.HANDS)==item
+                    and item.components.finiteuses:GetUses()>0
+            end
+            return push(a,q,pour)
         elseif q.op=="farm_feed" then
             local item=inv:FindItems(function(i) return i.prefab==b.material and fertilizers[i.prefab] and i.components.deployable end)[1]
             local pt=G.Vector3(q.fx,0,q.fz)

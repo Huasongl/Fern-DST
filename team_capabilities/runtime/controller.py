@@ -157,7 +157,8 @@ def main():
             if voice:
                 print("千问分角色语音已加载，朗读伙伴回复和指定的小队消息，失败时保留文字。",flush=True)
             print(f"多伙伴分工与提前觅食已启用：{routing_summary}", flush=True)
-            sys.argv = [str(AGENT), "--execute", "--backend", "codex", "--port", str(port)]
+            adapter = "agy" if all(backend_for(s, cfg)["type"] == "agy" for s in buddy_slots(cfg)) else "codex"
+            sys.argv = [str(AGENT), "--execute", "--backend", adapter, "--port", str(port)]
             if session:
                 try:
                     from team_capabilities.observability import decision_history

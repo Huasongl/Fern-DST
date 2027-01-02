@@ -666,7 +666,7 @@ function M.new(G,E)
     end
     local roast_meat={meat="cookedmeat",smallmeat="cookedsmallmeat",froglegs="froglegs_cooked",drumstick="drumstick_cooked",
         pondfish="fishmeat_small_cooked",fishmeat_small="fishmeat_small_cooked"}
-    local optional_roast={plantmeat="plantmeat_cooked",monstermeat="cookedmonstermeat"}
+    local optional_roast={plantmeat="plantmeat_cooked",monstermeat="cookedmonstermeat",potato="potato_cooked",tomato="tomato_cooked"}
     local function managed_host(a,r)
         local slot=a._jev_companion_slot
         return r.is_self and r.host_return and not r.lease_expired and a==r.buddy and a==r.player
@@ -704,7 +704,9 @@ function M.new(G,E)
         if not item then return false,"food_not_carried_or_inedible" end
         -- One native cook, then a distinct native eat. Only eating earns a receipt.
         local preferred=optional_roast[item.prefab]
-        if args.roast_nearby==true and (not r.is_self or managed_host(a,r)) and not q.cooked and args.total_count==1
+        local managed=not r.is_self or managed_host(a,r)
+        local potato=managed and not q.cooked and item.prefab=="potato"
+        if (args.roast_nearby==true or potato) and managed and not q.cooked and args.total_count==1
             and (nut or cap or preferred or item.prefab=="carrot" or item.prefab=="berries" or item.prefab=="berries_juicy" or roast_meat[item.prefab])
             and (nut or preferred or roast_meat[item.prefab] or cap or a.components.hunger.current>20) then
             -- Native COOK removes one ingredient before returning its product.
@@ -714,7 +716,10 @@ function M.new(G,E)
                 return has_space(inv) or (inv.GetItemSlot and inv:GetItemSlot(item)
                     and (not item.components.stackable or item.components.stackable:StackSize()==1))
             end
-            if not room() and (nut or cap or roast_meat[item.prefab]) then return false,"inventory_full" end
+            if not room() and (nut or cap or roast_meat[item.prefab] or
+                (args.roast_nearby and (potato or item.prefab=="tomato"))) then
+                return false,"inventory_full"
+            end
             local pits=A.fire_scan(a,nearby(a,3),3)
             local own=a._jev_cooking_fire and G.Ents[a._jev_cooking_fire]
             if own and own:IsValid() and not own:HasTag("INLIMBO") then table.insert(pits,1,own) end
@@ -735,12 +740,23 @@ function M.new(G,E)
         end
         -- A raw monster meat fallback costs health and sanity. An order to
         -- roast must not silently eat it if the cooker disappears.
-        if args.roast_nearby and item.prefab=="monstermeat" then
+        if args.roast_nearby and (item.prefab=="monstermeat" or item.prefab=="tomato" or potato) then
             return false,"need_lit_fire"
         end
         -- Keep the original starvation rescue. A meat-only companion may
         -- take a single earlier bite if the sanity cost is affordable.
         local emergency=false
+        if potato then
+            -- Only a single fresh potato can justify the raw health cost in a food emergency.
+            local function rescue()
+                local c=a.components
+                return args.total_count==1 and c.hunger and finite(c.hunger.current) and c.hunger.current<=15
+                    and c.health and finite(c.health.currenthealth) and c.health.currenthealth>3
+                    and item.components.perishable and item.components.perishable:IsFresh()
+            end
+            if not rescue() then return false,"need_lit_fire" end
+            emergency=rescue
+        end
         if args.roast_nearby and roast_meat[item.prefab] then
             local function can_eat_now()
                 local c=item.components
@@ -752,7 +768,8 @@ function M.new(G,E)
                         or not finite(s.max) or s.max<=0 or not c.edible or not c.edible.GetSanity
                         or not a.components.eater or not finite(a.components.eater.sanityabsorption) then return false end
                     local delta=c.edible:GetSanity(a)*a.components.eater.sanityabsorption
-                    if not finite(delta) or s.current+math.min(0,delta)<0.30*s.max then return false end
+                    local reserve=h.current<=0.05*h.max and 0.15 or 0.30
+                    if not finite(delta) or s.current+math.min(0,delta)<reserve*s.max then return false end
                 end
                 return args.total_count==1 and not q.cooked and (not r.is_self or managed_host(a,r))
                     and c.perishable and c.perishable:IsFresh()
@@ -1276,8 +1293,9 @@ function M.new(G,E)
             if min_hp<0.15 then min_hp=0.15 elseif min_hp>0.85 then min_hp=0.85 end
             local hp_ratio=a.components.health and a.components.health.GetPercent and a.components.health:GetPercent() or 1
             if hp_ratio<min_hp then return false,"low_health_retreat" end
-            if target.prefab=="tallbird" and E.single_bird and not E.single_bird(a,target,E.now()) then
-                return false,"unsafe_single_bird"
+            if target.prefab=="tallbird" and E.single_bird then
+                local ok,why=E.single_bird(a,target,E.now())
+                if not ok then return false,why or "unsafe_single_bird" end
             end
             if target.prefab=="beefalo" and not bell.can_attack(a,target) then
                 return false,"beefalo_not_isolated_or_protected"
@@ -1543,7 +1561,8 @@ function M.new(G,E)
                 return "failed","combat_timeout",{target_guid=q.args.target_guid}
             end
             if target.prefab=="tallbird" and E.single_bird then
-                if not E.single_bird(a,target,now) then return "interrupted","unsafe_single_bird" end
+                local ok,why=E.single_bird(a,target,now)
+                if not ok then return "interrupted",why or "unsafe_single_bird" end
                 return
             end
             local busy=a.sg and a.sg.HasStateTag and (a.sg:HasStateTag("attack") or a.sg:HasStateTag("busy"))

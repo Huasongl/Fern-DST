@@ -1,6 +1,7 @@
 """Session-specific extension of Fern's existing planning client."""
 import time
 from team_capabilities.execution.independent_turns import IndependentTurns
+from team_capabilities.execution.planner_recovery import PlanningRecovery
 from team_capabilities.camp.buddy_camp_dispatch import CampDispatch, SLOTS, duplicate_build
 from team_capabilities.camp.buddy_foundation import survival_goal
 from team_capabilities.combat.buddy_hunts import guard_short, optional_watch
@@ -50,6 +51,7 @@ def with_foraging(base, *, persist_goals=False):
             self.offers={}
             self.review_after={}
             self.individual = IndependentTurns()
+            self.recovery = PlanningRecovery()
             self.burn_reviews = {}
             self.individual_enabled = False
             from team_capabilities.broadcast.state import PresenterState
@@ -73,6 +75,15 @@ def with_foraging(base, *, persist_goals=False):
             if self.goal_journal is not None:
                 self.goal_journal.close()
             super().close()
+
+        def plan(self, snapshot, requested, cancel):
+            try:
+                result = super().plan(snapshot, requested, cancel)
+            except Exception:
+                self.recovery.record(snapshot, requested, cancel, failed=True)
+                raise
+            self.recovery.record(snapshot, requested, cancel, failed=False)
+            return result
 
         async def _dispatch_independent(self, snapshot, requested):
             if not self.individual_enabled:
@@ -156,7 +167,7 @@ def with_foraging(base, *, persist_goals=False):
                     cfg.get("managed_trio") and not data.get("paused")
                     and getattr(self, "external_backend", None) is not None and not self.pending
                     and not cfg.get("shared_codex_planner")
-                    and all(backend_for(k, cfg).get("type") == "codex"
+                    and all(backend_for(k, cfg).get("type") in ("codex", "agy")
                             and backend_for(k, cfg).get("session_mode", "persistent") == "persistent"
                             and (r.get("interaction") or {}).get("mode") == "autonomous"
                             and not (r["interaction"].get("instruction") or r["interaction"].get("messages"))
@@ -170,6 +181,7 @@ def with_foraging(base, *, persist_goals=False):
                     row.pop("_avoid_blind_search", None)
                     row.pop("_trio_hunter", None)
                     row.pop("_trio_meal", None)
+                    row.pop("_optional_transfer", None)
                     if row.get("observation"):
                         row["observation"].setdefault("buddy_id",slot)
                 for s in buddy_slots(cfg):
@@ -192,6 +204,9 @@ def with_foraging(base, *, persist_goals=False):
                 self.urgent_offers={}
                 local={k:r for k,r in rows.items() if k not in external}
                 prepare_goal(local, independent=cfg.get("independent_squad", False))
+                from team_capabilities.planning.food_handoff import optional_transfer
+                advise = cfg.get("managed_trio") and (getattr(self, "external_backend", None) is not None
+                                                       or getattr(self, "companion_model", None) is not None)
                 for fn,title in ((hearth,"营地照明"),(ration,"肉食支援")):
                     if fn is ration and (cfg.get("independent_squad") or cfg.get("duo_wendy")
                                          or set(local)=={"buddy1","buddy2","buddy3","buddy4"}):
@@ -200,6 +215,9 @@ def with_foraging(base, *, persist_goals=False):
                     try:
                         for who,target in fn(local).items():
                             if spends_reserve(local[who],[target]):continue
+                            if advise and fn is ration and optional_transfer(local, who, target):
+                                local[who]["_optional_transfer"] = target
+                                continue
                             self.urgent_offers.setdefault(who,{})[title]=target
                     except (KeyError,ValueError,TypeError,AttributeError,ArithmeticError) as exc:
                         print("dispatch skipped",title,type(exc).__name__,flush=True)
@@ -225,7 +243,51 @@ def with_foraging(base, *, persist_goals=False):
                 ready_answer = self.pending is not None and self.pending.done() and not self.pending.cancelled()
                 owners = {k:decision_owner(r,answer_ready=ready_answer and self.versions.get(k)==r.get("version")
                                              and k in self.versions) for k,r in local.items()}
+                struggling = self.recovery.refresh(local)
+                if struggling and not coordinated and not self.pending:
+                    for k, r in local.items():
+                        if (k not in struggling or owners[k] != "survival"
+                                or self.urgent_offers.get(k, {}).get("营地照明")
+                                or self.finished.get(k) == r.get("intent_version")):
+                            continue
+                        board = self.recovery.board_for(k, r, restricted[k])
+                        if not board or spends_reserve(r, [t["target"] for t in board["tasks"]]):
+                            continue
+                        try:
+                            work.validate_plan(board, r)
+                        except ValueError:
+                            continue
+                        result = await self.rpc("submit_task_board", board={"assignments": {k: board}},
+                                                versions={k: r["version"]})
+                        if result.get("accepted"):
+                            self.recovery.accepted(k, r, board)
+                            r["ready"] = False
+                            if k in self.individual.active:
+                                self.individual.active[k].cancel.set()
+                            print("local survival after planning failures", k, board["tasks"][0]["target"]["type"], flush=True)
+                            return data
                 if self.individual_enabled and not coordinated:
+                    from team_capabilities.food.buddy_kitchen import urgent_supper
+                    from team_capabilities.survival.dusk_camp import evening_step
+                    for k, r in local.items():
+                        if owners[k] not in ("local", "survival") or "营地照明" in self.urgent_offers.get(k, {}):
+                            continue
+                        board = urgent_supper(r, k, restricted[k]) or evening_step(local, k, restricted[k])
+                        if not board or spends_reserve(r, [t["target"] for t in board["tasks"]]):
+                            continue
+                        try:
+                            work.validate_plan(board, r)
+                        except ValueError:
+                            continue
+                        result = await self.rpc("submit_task_board", board={"assignments": {k: board}},
+                                                versions={k: r["version"]})
+                        if result.get("accepted"):
+                            # Invalidate only this actor's pre-delivery answer. Refresh
+                            # pot claims before dispatching any more kitchen work.
+                            r["ready"] = False
+                            if k in self.individual.active:
+                                self.individual.active[k].cancel.set()
+                            return data
                     from team_capabilities.execution.charcoal_window import opportunity
                     for k,r in local.items():
                         if owners[k] not in ("executor","local"):
@@ -250,8 +312,11 @@ def with_foraging(base, *, persist_goals=False):
                         meal = first_meal(local, restricted, busy_slots)
                         if meal:
                             actor,target = meal
-                            local[actor]["_trio_meal"] = target
-                            self.urgent_offers.setdefault(actor,{})["三人救急"] = target
+                            if optional_transfer(local, actor, target):
+                                local[actor]["_optional_transfer"] = target
+                            else:
+                                local[actor]["_trio_meal"] = target
+                                self.urgent_offers.setdefault(actor,{})["三人救急"] = target
                 review=set()
                 if self.local_routines and not self.pending and now >= self.retry_at:
                     for k,r in local.items():
@@ -378,6 +443,8 @@ def with_foraging(base, *, persist_goals=False):
                         elif now>=self.director.next_call:
                             self.director.stalled.add(slot)
                     elif (self.local_routines and not self.pending and row.get("ready")
+                          and slot not in self.individual.active
+                          and not (row.get("_avoid_blind_search") and decision_point(row))
                           and (local_work_in_progress(row,self.local_actors[slot],time.monotonic())
                                or review_cooldown(row,self.review_after.get(slot),time.monotonic()))):
                         # Only suppress a new request. Preserve visibility to teammates

@@ -11,6 +11,26 @@ def number(value):
     return type(value) in {int, float} and math.isfinite(value)
 
 
+def trip_budget(outward, back, direct, hunger, snack, light_seconds, *, dusk):
+    """Compare an empty-handed round trip to returning directly, at 3 units/s.
+
+    Allow 20 s for arrival/refuelling. At dusk also budget 20 s for work
+    and keep 40 s of food for a missed pickup or a second approach.
+    """
+    burn = 75 / 480
+    home = direct / 3 + 20
+    seconds = (outward + back) / 3 + 20 + (20 if dusk else 0)
+    extra = seconds - home
+    remaining = hunger + snack - seconds * burn
+    light = number(light_seconds)
+    return dict(seconds=round(seconds, 1), extra_seconds=round(extra, 1),
+                extra_hunger=round(extra*burn, 1), snack=round(snack, 1),
+                light_seconds=round(light_seconds, 1) if light else None,
+                time_margin=round(light_seconds-seconds, 1) if light else None,
+                remaining=round(remaining, 1), short_food=remaining<=0,
+                tight=dusk and remaining < 40*burn, late=light and light_seconds < seconds)
+
+
 def moment(raw, day, *, end=False):
     if not isinstance(raw, dict) or set(raw) - {"day", "progress", "phase", "next"}:
         raise ValueError("Time must be {day, progress} or {day, phase}")

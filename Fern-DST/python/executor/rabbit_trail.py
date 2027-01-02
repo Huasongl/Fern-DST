@@ -9,12 +9,13 @@ class RabbitTrail:
         self.key = None
         self.sites = {}
         self.retry = 0
+        self.place_retry = 0
 
     def observe(self, o, session):
         b = o.get("buddy") or {}
         key = (session, (o.get("world") or {}).get("world_id"), b.get("guid"))
         if self.key != key:
-            self.key, self.sites, self.retry = key, {}, 0
+            self.key, self.sites, self.retry, self.place_retry = key, {}, 0, 0
         camp = o.get("camp_work") or {}
         now = o.get("sampled_at")
         pos = b.get("position") or {}
@@ -37,6 +38,86 @@ class RabbitTrail:
             if (now < t["since"] or now-t["since"] > 960 or
                     guid not in seen and math.hypot(pos["x"]-t["x"],pos["z"]-t["z"]) < 10):
                 del self.sites[guid]
+
+    def opportunity(self, o, board, search):
+        """One nearby trap action between ordinary forage legs. Never wait for a catch."""
+        b, w = o.get("buddy") or {}, o.get("world") or {}
+        pos, bag = b.get("position") or {}, b.get("inventory") or {}
+        camp, now = o.get("camp_work") or {}, o.get("sampled_at")
+        caps = set(o.get("capabilities") or ())
+        left = w.get("seconds_until_next_phase")
+        if (not self.key or not self.key[0] or not w.get("world_id") or not b.get("guid")
+                or self.key[1:] != (w["world_id"], b["guid"])
+                or not number(now) or now < self.retry or b.get("prefab") != "wathgrithr"
+                or not o.get("bound") or o.get("is_self") or o.get("escape") or o.get("guarding")
+                or b.get("dead") or b.get("freezing") or b.get("overheating")
+                or w.get("phase") not in ("day", "dusk") or not number(left) or left < 30
+                or (w.get("phase") == "dusk" and not (bag.get("torch") or bag.get("lantern")))
+                or board.get("residence_constraint") or (o.get("perception") or {}).get("hazards")
+                or any(e.get("hostile") or e.get("targeting_buddy") or e.get("targeting_owner")
+                       for e in o.get("enemies") or ())
+                or not all(number(pos.get(k)) for k in ("x", "z"))
+                or not all(number(b.get(k)) for k in ("health", "health_max", "hunger", "hunger_max", "sanity"))
+                or b["health_max"] <= 0 or b["health"] < .45*b["health_max"]
+                or b["hunger_max"] <= 0 or b["sanity"] <= 0
+                or any(bag.get(p) for p in ("rabbit", "meat", "smallmeat", "froglegs", "drumstick",
+                       "plantmeat", "meatballs", "cookedsmallmeat", "cookedmeat", "tallbirdegg"))):
+            return
+        forage = {"smallmeat", "meat", "froglegs", "drumstick", "cookedmeat", "cookedsmallmeat",
+                  "plantmeat", "monstermeat", "petals"}
+        catch_only = False
+        for task in board.get("tasks") or ():
+            if task.get("status") in ("done", "cancelled", "failed", "expired"):
+                continue
+            t = task.get("target") or {}
+            if (any(task.get(k) for k in ("at", "deadline", "depends_on", "team_depends_on", "depends_on_team"))
+                    or t.get("pickup_guid") or t.get("recipe_id") or t.get("source_prefabs")
+                    or t.get("allow_search") is False or t.get("stop_on_pois")):
+                return
+            # A catch within a few steps can interrupt ordinary gathering,
+            # but never send a gatherer away to set or revisit an empty trap.
+            if (t.get("type") == "inventory" and t.get("prefab") in {"cutgrass", "twigs"}
+                    and b["hunger"] < .35*b["hunger_max"] and bag.get("torch") and w["phase"] == "day"):
+                catch_only = True
+                continue
+            if not (t.get("type") == "inventory" and t.get("prefab") in forage
+                            or t.get("type") == "explore" and t.get("stop_on_products")
+                            and set(t["stop_on_products"]) <= forage):
+                return
+        # Real food in sight outranks setting a trap that may still be empty tonight.
+        if any(t.get("can_take") and t.get("product") in forage - {"petals"}
+               for t in o.get("nearby") or ()):
+            return
+
+        def nearby(rows, radius):
+            valid = []
+            for t in rows or ():
+                guid = t.get("guid")
+                if (type(guid) is not int or guid <= 0 or guid in (o.get("_team_claimed_guids") or ())
+                        or not number(t.get("x")) or not number(t.get("z"))):
+                    continue
+                distance = math.hypot(t["x"]-pos["x"], t["z"]-pos["z"])
+                if distance <= radius and not search.shore_check(t["x"], t["z"]):
+                    valid.append((distance, t))
+            return [t for _, t in sorted(valid, key=lambda pair: pair[0])]
+
+        if ("check_rabbit_trap" in caps and (b.get("free_slots") or 0) > 0):
+            # A newly placed trap can spring within seconds. Check it before
+            # leaving scan range, even while repeat placement is throttled.
+            for t in nearby(camp.get("rabbit_traps"), 6 if catch_only else 15):
+                if t.get("ready") is True and t["guid"] in self.sites:
+                    self.retry = now + 10
+                    return "check_rabbit_trap", dict(target_guid=t["guid"])
+        # Placing a trap frees a slot. No backpack-size or flower-gathering prerequisite.
+        if (catch_only or now < self.place_retry or not bag.get("trap")
+                or not {"move", "deploy_structure_item", "check_rabbit_trap"} <= caps
+                or w.get("season") not in ("autumn", "summer", "winter")
+                or b["hunger"] < .15*b["hunger_max"]):
+            return
+        for hole in nearby(camp.get("rabbit_holes"), 8):
+            if not hole.get("occupied") and not hole.get("collapsed"):
+                self.place_retry = now + 15
+                return "deploy_structure_item", dict(prefab="trap", x=hole["x"], z=hole["z"])
 
     def step(self, o, board, search):
         now = o.get("sampled_at")

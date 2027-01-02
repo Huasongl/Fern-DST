@@ -15,6 +15,22 @@ assert(direct.x<0,"without a goal, escape for maximum separation")
 local flank=choose(hint)
 assert(flank.x==0 and math.abs(flank.z)>=12,"prefer clear flank to backtracking")
 assert(choose(hint).id==flank.id,"keep the chosen side")
+for _,kind in ipairs({"crawlinghorror","terrorbeak"}) do
+    enemy.prefab=kind
+    enemy.targeting_buddy=true
+    local home={goal={x=40,z=0}}
+    local side=choose(home)
+    assert(side.x==0 and math.abs(side.z)>=12,"nightmare ahead: flank, never cut through it")
+    assert(choose(home).id==side.id,"don't alternate between flanks")
+    enemy.x=-5
+    assert(choose(home).x>0,"nightmare behind: return toward camp")
+    enemy.x=5
+    G.TheWorld.Pathfinder.IsClear=function(_,x,y,z,tx,ty,tz) return tx<0 and tz==0 end
+    assert(choose(home).x<0,"shadow flank cannot ignore blocked ground")
+    G.TheWorld.Pathfinder.IsClear=yes
+end
+enemy.prefab="knight"
+enemy.targeting_buddy=nil
 G.TheWorld.Pathfinder.IsClear=function(_,x,y,z,tx,ty,tz) return tx<0 and tz==0 end
 assert(choose(hint).x<0,"retreat when both sides are blocked")
 G.TheWorld.Pathfinder.IsClear=yes

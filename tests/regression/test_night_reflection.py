@@ -34,6 +34,30 @@ class NightReflectionTests(unittest.TestCase):
         self.config.write_text(json.dumps(self.cfg))
 
 
+    def test_foreground_pause_reads_live_roles_and_rejects_old_copy(self):
+        import os
+        notice = self.run / "reflections" / (nr.pause_key(self.server, self.client,"abc",9) + ".notice")
+        notice.parent.mkdir(exist_ok=True)
+        notice.touch()
+        root = self.run / "live"
+        dest = root / self.roles.name
+        dest.mkdir(parents=True)
+        for slot in self.ids:
+            actor = json.loads((self.roles / (slot + ".json")).read_text())
+            actor["recent"][-1].update(inventory={}, hunger=0)
+            path = dest / (slot + ".json")
+            path.write_text(json.dumps(actor))
+            if slot == "buddy2":
+                os.utime(path, (1, 1))
+        with patch.object(nr,"role_state_dir",return_value=root), patch.object(
+                nr.api, "SessionStore",return_value=self.sessions), patch.object(
+                nr, "ask",return_value=dict.fromkeys(nr.FIELDS,"ok")) as ask:
+            result = nr.collect(self.run,self.server,self.client,"abc",9)
+        self.assertEqual(result["observed"]["buddy1"]["inventory"],{})
+        self.assertNotIn("buddy2",result["observed"])
+        self.assertIn("unavailable",result["reports"]["buddy2"])
+        self.assertEqual(ask.call_count,1)
+
     def test_duo_independent_review_once_with_usage(self):
         from team_capabilities.lab.duo import reflect_duo
         from shutil import copytree
@@ -63,6 +87,17 @@ class NightReflectionTests(unittest.TestCase):
 
     def review(self):
         return nr.review_night(self.run, self.server, self.client, "abc", 9, memory=self.memory)
+
+    @patch.object(nr, "ask", return_value=dict.fromkeys(nr.FIELDS, "ok"))
+    def test_review_uses_the_actors_current_provider_session(self, ask):
+        sid = str(uuid4())
+        self.sessions.save("abc", "agy", "companion_buddy1", sid)
+        self.cfg["buddies"]["buddy1"]["backend"] = dict(type="agy", model="gemini-4-neon-high")
+        self.config.write_text(json.dumps(self.cfg))
+        result = self.collect()
+        self.assertEqual(result["reports"]["buddy1"]["choice"], "ok")
+        self.assertEqual({(c.args[0]["type"], c.args[1]) for c in ask.call_args_list},
+                         {("agy", sid), ("codex", self.ids["buddy2"])})
 
     @patch.object(nr, "ask")
     def test_only_failed_actor_retried_once_even_after_restart(self, ask):

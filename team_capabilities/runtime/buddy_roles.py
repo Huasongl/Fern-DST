@@ -132,6 +132,7 @@ class Router:
         self.portal = self.key = None
         self.last_write = 0.0
         self.history = {}
+        self.day_baselines = {}
         self.queried = set()
         self.channels = {}
         self.drops = {}
@@ -222,6 +223,7 @@ class Router:
         for row in rows.values():
             row.pop("unsafe_products",None)
             row.pop("_near_team_farm",None)
+            row.pop("_day_balance", None)
         if key != self.key:
             self.drops.clear()
             self.discards.clear()
@@ -231,6 +233,7 @@ class Router:
             self.last_write = 0.0
             self.portal = read(self.folder / key / "portal.json") if world else None
             self.history = {}
+            self.day_baselines.clear()
             self.queried.clear()
             for ch in self.channels.values():
                 ch.version = None
@@ -269,10 +272,28 @@ class Router:
                         if world:
                             put(self.folder / key / "portal.json", point)
             item = brief(row)
+            from team_capabilities.perception.buddy_household import personal_food
+            item["personal_food"] = personal_food(o)
+            world_state = o.get("world") or {}
+            stamp = (world_state.get("day"), item.get("prefab"), (o.get("buddy") or {}).get("guid"))
+            food = item["personal_food"]
+            if stamp[0] is not None and food and not item.get("dead") and o.get("bound"):
+                values = dict(生命=item.get("health"), 理智=item.get("sanity"),
+                              饱食=food["hunger"], 即食库存=food.get("ready"), 合计=food.get("total"))
+                if self.day_baselines.get(slot, (None,))[0] != stamp:
+                    self.day_baselines[slot] = stamp, values
+                start = self.day_baselines[slot][1]
+                row["_day_balance"] = {
+                    k: round(v-start[k], 2) for k, v in values.items()
+                    if type(v) in (float, int) and type(start[k]) in (float, int)
+                }
             h = self.history.setdefault(slot, [])
             if not h or h[-1]["tasks"] != item["tasks"] or h[-1].get("inventory") != item.get("inventory"):
                 h.append(item)
                 del h[:-5]
+            elif "personal_food" in item:
+                # Hunger and freshness can change without any new task or pickup.
+                h[-1] = item
             row["role_history"] = [subset(i, "tasks inventory") for i in h[:-1][-2:]]
         for row in rows.values():
             row["camp_portal"] = self.portal

@@ -19,7 +19,7 @@ def idle(row,k):
     return (o.get('bound') and o.get('buddy_id',k)==k and b and not b.get('dead') and not hot(o)
             and not c.get('instruction') and not c.get('messages') and c.get('enabled')
             and w.get('world_id') and hh.get('world_id')==w['world_id'] and me.get('verified')
-            and w.get('season')=='autumn' and 1<=w.get('day',0)<=10
+            and w.get('season') in ('autumn','winter') and 1<=w.get('day',0)<=30
             and not row.get('paused') and row.get('ready') and not row.get('active_task_id')
             and not me.get('jobs') and not hh.get('transfers') and not board.get('residence_constraint')
             and all(t.get('status') in CLOSED for t in board.get('tasks') or ())

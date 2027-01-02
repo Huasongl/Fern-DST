@@ -179,6 +179,67 @@ class TallbirdDuelTests(unittest.TestCase):
     def lua(self, case):
         run_lua(FIXTURE + "\n" + case)
 
+    def group(self, case):
+        self.lua("""
+        local watched={}
+        local on,off=a.ListenForEvent,a.RemoveEventCallback
+        function a:ListenForEvent(n,fn,src)
+            if n~="newstate" then return on(self,n,fn,src) end
+            assert(not watched[src]);watched[src]=fn
+        end
+        function a:RemoveEventCallback(n,fn,src)
+            if n~="newstate" then return off(self,n,fn,src) end
+            assert(watched[src]==fn);watched[src]=nil
+        end
+        local e,f,g=bird(2),bird(3),bird(4)
+        for _,v in ipairs({t,e,f,g}) do
+            v.components.health={IsDead=function() return false end}
+        end
+        e.x,f.x,g.x=6,8,9
+        crowd={t,e}
+        inv.head=hat("wathgrithrhat")
+        a.components.hunger={IsStarving=function() return false end}
+        local function poll(time)
+            now=time
+            local ok,why,group=safe()
+            assert(ok,why)
+            return Duel.step(G,E,a,t,time,group)
+        end
+        """ + case)
+
+    def test_group_windups_independent_and_no_stale_listeners(self):
+        self.group("""
+        assert(poll(0) and pushes==1 and watched[t] and watched[e])
+        e.x=3;e.components.combat.target=a;e.sg.winding=true
+        watched[e](e)
+        assert(not queued and destination.x<0 and moves==1)
+        c.cd=1.2;c.target=a
+        assert(poll(.3) and pushes==1)
+        e.sg.winding=false;e.components.combat.cd=1.1
+        crowd={t,e,f};threats={{guid=1},{guid=2}}
+        assert(poll(.6) and pushes==2 and queued.target==t and watched[f])
+        f.x=4;f.sg.winding=true;watched[f](f)
+        assert(not queued and destination.x<0)
+        crowd={t};threats={}
+        assert(poll(.9) and not watched[e] and not watched[f])
+        Duel.clear(a);assert(not next(watched));cleared()
+        """)
+
+    def test_group_hunt_needs_clear_exit_and_no_mixed_threat(self):
+        self.group("""
+        assert(safe() and not safe(true))
+        hp=.45;assert(not safe());hp=1
+        e.components.combat.target={};assert(not safe());e.components.combat.target=nil
+        threats={{guid=33}};assert(not safe());threats={}
+        crowd={t,e,f,g};assert(not safe());crowd={t,e}
+        E.valid_point=function() return false end
+        local ok,why=safe()
+        assert(not ok and why=="bird_no_escape_point")
+        E.valid_point=function() return true end
+        assert(poll(0));local progress,reason=poll(18.1)
+        assert(not progress and reason=="bird_no_hit_progress" and not next(watched))
+        """)
+
     def test_guarded_nest(self):
         run_lua(f'dofile([[{(HERE / "guarded_nest.lua").as_posix()}]])')
         from executor.companion_tasks import _nearby_matches
@@ -236,12 +297,71 @@ t.x=3.2;c.target=a
 assert(step(2.6) and state().mode=="bait" and not queued and moves==1)
 """)
 
+    def test_lost_aggro_one_recovery_and_separate_abort_reasons(self):
+        self.lua("""
+t.x=2.3
+assert(step(0))
+emit("onhitother",{target=t,damage=53})
+assert(step(.1) and step(3.9) and pushes==1)
+assert(step(4.1) and pushes==2)
+emit("onhitother",{target=t,damage=53})
+assert(step(4.2) and step(9) and pushes==2)
+local ok,why=step(22.2)
+assert(not ok and why=="bird_no_hit_progress")
+t.sg.winding=true
+E.valid_point=function() return false end
+ok,why=step(23)
+assert(not ok and why=="bird_no_escape_point")
+""")
+
+    def test_dropped_aggro_outside_melee_closes_once_then_waits_for_real_range(self):
+        self.lua("""
+assert(step(0))
+emit("onhitother",{target=t,damage=53})
+t.x=5
+assert(step(.1) and step(4.1) and step(4.2) and moves==1 and pushes==1)
+assert(destination.x==2.5)
+a.x=2.5
+assert(step(4.6) and pushes==2 and state().reopened)
+""")
+
     def test_successful_opener_is_not_requeued(self):
         self.lua("""
 assert(step(0) and queued)
 emit("onhitother",{target=t,damage=20})
 assert(step(.1) and state().spent and not queued)
 assert(step(3) and pushes==1 and state().mode=="wait")
+""")
+
+    def test_idle_bird_after_first_hit_changes_angle_but_respects_windup(self):
+        self.lua("""
+t.x=2.4
+assert(step(0))
+emit("onhitother",{target=t,damage=53})
+c.target=a
+assert(step(.1) and step(.8) and moves==0)
+E.valid_point=function(_,x,z) return z>=0 end
+assert(step(1.5) and destination.z>0 and moves==1)
+assert(step(1.6) and state().mode=="reangle")
+t.sg.winding=true
+emit("newstate")
+assert(state().mode=="out" and moves==2)
+t.sg.winding=false
+local ok,why=step(18.5)
+assert(not ok and why=="bird_no_hit_progress")
+""")
+
+    def test_recover_lost_counter_once_without_replacing_queued_strike(self):
+        self.lua("""
+function a:GetBufferedAction() return queued end
+c.target=a;c.cd=1.6
+assert(step(0) and step(.3) and pushes==1)
+queued=nil
+assert(step(.4) and pushes==2)
+queued=nil
+assert(step(.7) and pushes==2)
+emit("onhitother",{target=t,damage=53})
+assert(step(.8) and state().mode=="out" and pushes==2)
 """)
 
     def test_self_target_baits_inside_attack_range(self):

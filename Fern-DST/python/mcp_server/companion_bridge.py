@@ -33,7 +33,7 @@ from executor.companion_tasks import (
 from transport.http_bridge import BridgeError
 
 TERMINAL = {"completed", "failed", "interrupted"}
-OPS = {"jump_wormhole", "check_rabbit_trap", "summon", "bind", "follow", "stay", "stop", "move", "collect", "recipes", "equip", "unequip", "work", "craft",
+OPS = {"jump_wormhole", "check_rabbit_trap", "prepare_rabbit", "summon", "bind", "follow", "stay", "stop", "move", "collect", "recipes", "equip", "unequip", "work", "craft",
        "place", "search", "visit_building", "refuel", "set_home",
        "cook_load", "start_meal", "harvest_meal", "ignite_tree", "attack",
        "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat", "harvest_rack"} | COUNTED_TARGETS | NEXTGEN_PRIMITIVES
@@ -232,6 +232,14 @@ class CompanionBridge:
                         or not any(p.get("guid")==portal and p.get("prefab")=="wormhole"
                                    for p in (snapshot.get("perception") or {}).get("pois") or ())):
                     raise BridgeError("Only an observed ordinary wormhole is available")
+            if op == "prepare_rabbit":
+                held = (snapshot.get("camp_work") or {}).get("rabbit_meal") or {}
+                if (snapshot.get("is_self") or op not in snapshot.get("capabilities", ())
+                        or type(args.get("target_guid")) is not int or args["target_guid"] <= 0
+                        or set(args) != {"target_guid"} or held.get("ready") is not True
+                        or held.get("guid") != args["target_guid"]
+                        or not ((snapshot.get("buddy") or {}).get("inventory") or {}).get("rabbit")):
+                    raise BridgeError("Expected an observed carried rabbit with normal loot")
             if op == "check_rabbit_trap":
                 trap_guid = args.get("target_guid")
                 traps = (snapshot.get("camp_work") or {}).get("rabbit_traps") or ()
@@ -313,7 +321,9 @@ class CompanionBridge:
                         args.get("roast_nearby") is not True or snapshot.get("can_roast_acorn") is not True):
                     raise BridgeError("Birchnut needs a compatible diet and native cooking")
                 if (op=="eat" and args.get("roast_nearby") is True and args.get("total_count")==1
-                        and not snapshot.get("is_self") and args.get("prefab") in (*ROAST_ONLY_MEATS,*OPTIONAL_ROAST_MEATS,"carrot","berries","berries_juicy","blue_cap","green_cap","acorn")):
+                        and not snapshot.get("is_self") and (
+                            args.get("prefab") in (*ROAST_ONLY_MEATS,*OPTIONAL_ROAST_MEATS,"carrot","berries","berries_juicy","blue_cap","green_cap","acorn")
+                            or (snapshot.get("can_roast_produce") is True and args.get("prefab") in ("tomato","potato")))):
                     expected.add("roast_nearby")
                 if capability not in snapshot.get("capabilities", []):
                     raise BridgeError("Companion capability unavailable; update the server mod")

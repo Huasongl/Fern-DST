@@ -17,7 +17,7 @@ PROFILES = {
         "女武神主要吃肉和可食用的特殊点心，普通果蔬可作锅料。基础攻击倍率1.25，自带25%吸收。"
         "攻击有效敌人有机会恢复生命和理智，不能靠战斗补饱。低饱食提高找肉的价值，仍可狩猎。"
         "专属战矛、战盔本身不需要科学机器，金矿能同时支持备战和建家。"
-        "比较现成肉、可打的猎物、可用渔具和备装成本。落单高脚鸟能出大肉，普通蛙可近战，"
+        "比较现成肉、可打的猎物、可用渔具和备装成本。高脚鸟可从外围引开，观察多只攻击时机和退路。普通蛙可顺路近战，"
         "无猎物时比较其他来源。接战须现场确认，遇混群、危险地形或重伤考虑脱离。"
         "拿到生肉后根据火源、木材、草和伤势权衡就地烤、带回下锅或留作储备。",
         "战歌依赖可用动作、歌曲和战斗激励值。未确认时不计入队伍战力。",
@@ -49,6 +49,7 @@ PROFILES = {
 
 
 def character_play(row):
+    from team_capabilities.food.meal_value import food_choices
     o = row.get("observation") or {}
     b = o.get("buddy") or {}
     who = b.get("prefab")
@@ -59,6 +60,8 @@ def character_play(row):
                                    "尚无专用资料。只使用现场已核实的能力。")
     result = dict(当前角色=who, 角色名=profile.name, 建家机会=profile.contribution,
                   玩法=profile.play, 条件能力=profile.conditional)
+    if choices := food_choices(o):
+        result["个人用餐参考"] = choices
     result["可用装备"] = sorted({e["prefab"] for e in o.get("equipment") or ()
                                   if e.get("prefab") and e.get("usable")})
     if who == "wickerbottom":

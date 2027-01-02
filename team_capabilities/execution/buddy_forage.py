@@ -596,7 +596,8 @@ def opening_light(row,live,extra_search=True):
             need.remove(k)
             continue
         return dict(type="inventory",prefab=k,count=lighting_batch(o,k,inv.get(k,0)),allow_search=False)
-    if need and extra_search and b.get("hunger",0)>.25*b.get("hunger_max",150) and "search" in caps and (w.get("seconds_until_next_phase") or 0)>=44:
+    from team_capabilities.survival.dusk_camp import avoid_light_search
+    if need and extra_search and not avoid_light_search(o) and b.get("hunger",0)>.25*b.get("hunger_max",150) and "search" in caps and (w.get("seconds_until_next_phase") or 0)>=44:
         return dict(type="inventory",prefab=min(need,key=lambda k:inv.get(k,0)),count=2,allow_search=True)
 
 
@@ -1596,6 +1597,9 @@ class Forager:
         if (b.get("prefab")=="wathgrithr" and ratio<=.25 and target["type"]=="explore"
                 and "froglegs" in (target.get("stop_on_products") or ())):
             task.update(search_budget_distance=32,search_budget_seconds=10)
+        if row.get("_trio_hunter") and target.get("type") == "explore":
+            from team_capabilities.survival.trio_meals import limit_search
+            limit_search({"tasks": [task]}, row)
         if (title=="备火把材料" and target.get("allow_search") and b.get("prefab")=="wathgrithr"
                 and phase=="day" and light(o) and (world.get("seconds_until_next_phase") or 0)>=65):
             task.update(search_budget_distance=24,search_budget_seconds=10)

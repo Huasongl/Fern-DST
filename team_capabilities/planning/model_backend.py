@@ -91,19 +91,80 @@ _OPENAI_TARGET_SYNONYMS = {
 }
 
 
-def normalize_task_arguments(parsed):
+def invocation_outcome(exc):
+    """Log stable categories only, never CLI output or request content."""
+    if isinstance(exc, RuntimeError):
+        if str(exc) == "Planning superseded by newer player intent":
+            return "PlanningSuperseded"
+        if str(exc).startswith("External agent CLI timed out after "):
+            return "TimeoutError"
+    return type(exc).__name__
+
+
+def _resolve_grass_trap(task, tasks, observation):
+    """Resolve the model's hole reference without inventing a position or a new job."""
+    from team_capabilities.combat.buddy_hunts import visible_trap_holes
+
+    if task["type"] == "place_rabbit_trap":
+        guid = task.get("hole_guid")
+        if (type(guid) is not int or "x" in task or "z" in task
+                or task.get("prefab", "trap") != "trap"):
+            return False
+        holes = [h for h in visible_trap_holes(observation) if h["guid"] == guid]
+    else:
+        # A generic drop is not a placement. Only resolve it when explicitly
+        # chained to a move to the precise coordinates of an observed burrow.
+        deps = task.get("depends_on")
+        if not isinstance(deps, list) or len(deps) != 1 or not isinstance(deps[0], str):
+            return False
+        moves = [t for t in tasks if isinstance(t, dict) and t.get("id") == deps[0]
+                 and t.get("type") == "move_to"]
+        if len(moves) != 1 or "x" in task or "z" in task or "hole_guid" in task:
+            return False
+        holes = [h for h in visible_trap_holes(observation)
+                 if (h["x"], h["z"]) == (moves[0].get("x"), moves[0].get("z"))]
+    if len(holes) != 1 or type(task.get("count", 1)) is not int or task.get("count", 1) != 1:
+        return False
+    task.pop("hole_guid", None)
+    task.pop("count", None)
+    task.update(type="deploy_structure_item", prefab="trap", x=holes[0]["x"], z=holes[0]["z"])
+    return True
+
+
+def normalize_task_arguments(parsed, catalogs=None, members=None):
     """Repair only unambiguous compact arguments, before the full board checks."""
     assignments = parsed.get("assignments") if isinstance(parsed, dict) else None
     if not isinstance(assignments, dict):
         return False
     changed = False
-    for plan in assignments.values():
+    for slot, plan in assignments.items():
         if not isinstance(plan, dict) or not isinstance(plan.get("tasks"), list):
             continue
         for task in plan["tasks"]:
             if not isinstance(task, dict) or "target" in task:
                 continue
-            if task.get("type") == "refuel":
+            if (task.get("type") == "place_rabbit_trap"
+                    or (task.get("type") == "drop_item" and task.get("prefab") == "trap")):
+                obs = ((members or {}).get(slot) or {}).get("observation") or {}
+                changed = _resolve_grass_trap(task, plan["tasks"], obs) or changed
+            elif task.get("type") in ("place", "inventory", "structure"):
+                rid = task.get("recipe_id")
+                recipe = (catalogs or {}).get(slot, {}).get(rid) if isinstance(rid, str) else None
+                count = task.get("count", 1)
+                if (isinstance(recipe, dict) and recipe.get("supported") and recipe.get("placement")
+                        and recipe.get("product") == task.get("prefab")
+                        and type(count) is int and count == 1
+                        and ("placement" in task or ("x" in task and "z" in task))
+                        and (task["type"] != "structure" or "count" in task)):
+                    task["type"] = "structure"
+                    task.pop("count", None)
+                    changed = True
+            elif task.get("type") == "eat" and task.get("allow_search") is False:
+                # Eat already requires a carried portion. Never turn a search
+                # request into permission to fetch or consume an absent dish.
+                task.pop("allow_search")
+                changed = True
+            elif task.get("type") == "refuel":
                 from common.refueling import FUEL_PREFABS
                 keys = [k for k in ("fuel_prefab", "prefab", "fuel") if k in task]
                 if not keys or keys == ["fuel_prefab"]:
@@ -209,6 +270,8 @@ def _invoke_openai_api(prompt, spec, cancel):
         "max_tokens": 4096,
         "stream": False,
     }
+    if spec.get("type") == "deepseek":
+        body["reasoning_effort"] = spec.get("effort") or "high"
     req = urllib.request.Request(
         url,
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -351,6 +414,7 @@ def resolve_codex(custom):
 
 
 def backend_class(api):
+    from executor.board_contract import AssignmentIdentityError
     BaseBackend = api.ExternalAgentBackend
 
     class Buddy(BaseBackend):
@@ -415,6 +479,7 @@ def backend_class(api):
                 "\nExact JSON shape and keys for this turn: "
                 + json.dumps({"assignments": example}, ensure_ascii=False)
                 + " Replace the example with actual flat tasks. Never output plans or wrap tasks in target. No other IDs."
+                + "\nFor explore, cells is an integer from 4 to 256. Use 4 for a short probe."
                 + "\nReturn only JSON. Cover exactly the requested buddy IDs. Never control self. Do not call tools. Use current observations."
             )
             full_prompt = prompt + suffix
@@ -568,12 +633,31 @@ def backend_class(api):
             from team_capabilities.planning.solo_build import camp_facts, expedition_facts
             from team_capabilities.planning.garden_progress import team_gardens
             members = context["members"]
-            data["动作参数"] = "refuel 用 building_id 和 fuel_prefab 指定燃料，move_to 的 arrival_radius 为 0.5 到 4。"
+            data["动作参数"] = ("refuel 用 building_id 和 fuel_prefab 指定燃料，move_to 的 arrival_radius 为 0.5 到 4。"
+                                  "架锅等建筑用 structure、recipe_id、prefab 和可用的 x、z，不写 count。")
             data["角色玩法"] = {k: character_play(row) for k, row in members.items()}
+            from team_capabilities.food.buddy_kitchen import evening_kitchen
+            if kitchen := evening_kitchen(members):
+                data["晚餐和路粮参考"] = kitchen
+            from team_capabilities.planning.field_value import personal_options
+            for slot in context["request_ids"]:
+                if options := personal_options(members[slot], slot):
+                    data.setdefault("个人取舍参考", {})[slot] = options
             if cfg.get("managed_trio"):
                 from team_capabilities.camp.buddy_production_shift import kitchen_gap
                 from team_capabilities.planning.food_handoff import trio_provisions
+                from team_capabilities.planning.trio_supply import supply_route
+                from team_capabilities.survival.dusk_camp import dusk_hint
+                data["锅边补餐"] = ("以刚收到的实物为准。菜还没入包时，空锅有齐料用 cook_meal，"
+                                "已熟的空闲锅用 harvest_meal。自用餐让 eat 依赖取餐完成，"
+                                "别给 eat 写 allow_search，也别把队友说要送的食物当成已到手。")
+                data["自主分工参考"] = ("结合现场自主取舍。保命和照明优先，各自维持主线。普通交接建议低优先级、顺路近身再给；救急或关键材料可提前。无实物线索的觅食默认短搜，确有依据可自行填写更长的 search_budget_seconds 和 search_budget_distance。"
+                                    "看个人饱食加可直接吃的库存。随机掉落、队友存货和未完成料理不算现粮。开荒允许为建设、装备暂时消耗，稳定后争取有结余。储备增长不作放行条件。")
                 for slot in context["request_ids"]:
+                    if hint := dusk_hint(members[slot]):
+                        data.setdefault("黄昏返营参考", {})[slot] = hint
+                    if route := supply_route(members[slot], restricted_actions_for(slot, cfg)):
+                        data.setdefault("三人补给路线", {})[slot] = route
                     if brief := trio_provisions(members, slot):
                         data.setdefault("三人口粮", {})[slot] = brief
                     if gap := kitchen_gap(members[slot], members):
@@ -602,10 +686,16 @@ def backend_class(api):
                 data["开荒与交接"] = expedition_facts(members, household)
                 if cfg.get("managed_trio"):
                     from team_capabilities.planning.food_handoff import guard_meat_gap
+                    data["三人派单检查"] = (
+                        "先核对未完成任务，保留与新增合计最多6项，优先保命。仅选本次可见的战斗目标。"
+                        "按个人用餐参考比较生熟收益、近火和配菜。土豆用potato可近火逐颗烤吃。"
+                        "背包只有生料时，按明确支持的现烤目标下单，别猜熟品名。"
+                        "在田边安全且有余粮时，同一块田缺水就浇，连续播种后尽快照料。"
+                        "只用当前田况给出的选项，新苗还不可见就刷新田况再照料，不猜编号。")
                     if carriers := guard_meat_gap(members):
                         data["女武神缺肉"] = {"队友随身未交付": carriers,
                             "建议": "小妮饱食低且无常规肉粮，先看眼前安全肉源。无果就沿安全路线返营，别反复向外盲搜。"
-                                   "带肉者留一份，注意照明，顺路回营烤熟。近身核实空闲和余量再给一份，按回执确认。"}
+                                   "带肉者先保自己的吃饭和任务，交接按距离、余粮和紧急程度选择，按回执确认。"}
                 from team_capabilities.camp.buddy_warehouse import home_storage, storage_view
                 for slot in context["request_ids"]:
                     options = home_storage(storage_view(members, slot, cfg), slot, restricted_actions_for(slot, cfg))
@@ -753,10 +843,12 @@ def backend_class(api):
             last_err = None
             for attempt in range(2):
                 call_prompt = prompt if attempt == 0 else (
-                    f"Your previous JSON plan failed semantic validation: {last_err}\n"
+                    (prompt + "\n" if isinstance(last_err, AssignmentIdentityError) else "")
+                    + f"Your previous JSON plan failed semantic validation: {last_err}\n"
                     f"Return ONLY JSON with assignments as an object keyed by {json.dumps(sub_ctx['request_ids'])}. "
                     "No lists, extra members or empty assignments. Match the schema. "
-                    "Use type:'inventory' with prefab + count (1..100) + optional recipe_id for crafting/gathering.\n"
+                    "Buildings use type:'structure', recipe_id, prefab and observed x,z or placement, no count. "
+                    "Only portable items use type:'inventory' with prefab + count (1..100) + optional recipe_id.\n"
                     f"{SPEECH_RULE}"
                 )
                 import time as _time
@@ -775,14 +867,18 @@ def backend_class(api):
                             world_id=world_id, slots=self.local.slots, backend=spec["type"],
                             model=spec.get("model"), effort=spec.get("effort"),
                             session_mode=spec.get("session_mode", "persistent"), resumed=was_resumed,
-                            latency_ms=(_time.monotonic() - t0) * 1000.0, ok=False, error_type=type(exc).__name__,
+                            latency_ms=(_time.monotonic() - t0) * 1000.0, ok=False, error_type=invocation_outcome(exc),
                             usage=self.local.cli_usage, prompt_chars=self.local.prompt_chars,
                         )
                     except Exception:
                         pass
                     raise
                 try:
-                    if normalize_task_arguments(raw):
+                    changed = normalize_task_arguments(raw, catalogs, sub_ctx["members"])
+                    if self.local.cfg.get("managed_trio"):
+                        from team_capabilities.planning.trio_supply import scout_defaults
+                        changed = scout_defaults(raw, sub_ctx["members"]) or changed
+                    if changed:
                         raw_json = json.dumps(raw, ensure_ascii=False)
                     validated = api.validate_team_plan(raw, sub_ctx, catalogs)
                     from team_capabilities.survival.buddy_evening import check_plan
@@ -840,6 +936,11 @@ def backend_class(api):
                     except Exception:
                         pass
                     last_err = exc
+                    if isinstance(exc, AssignmentIdentityError) and spec["type"] == "agy":
+                        # The schema is registered at process start. Never rewrite the
+                        # assignment key or restart another role's independent worker.
+                        self._get_delegate(spec, slot_role).close()
+                        print("planner reloading role schema", self.local.slots, flush=True)
                     if isinstance(raw,dict) and "Provide one assignment" in str(exc):
                         values=raw.get("assignments")
                         count=len(values) if isinstance(values,(dict,list)) else -1

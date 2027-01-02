@@ -1,7 +1,7 @@
 """One observed food action per actor. Never allocate a player's food."""
 from team_capabilities.survival.buddy_evening import light, spectator
 from team_capabilities.camp.buddy_foundation import survival_goal
-from team_capabilities.perception.buddy_household import _counts, _valid, inventory_room
+from team_capabilities.perception.buddy_household import _counts, _valid, inventory_room, transfer_busy
 from team_capabilities.combat.buddy_hunts import COOKED, MEAT, RATIONS, dist
 from team_capabilities.survival.buddy_sanity_health import _is_food_stale_or_spoiled
 from team_capabilities.camp.buddy_supply import camp_work_risk, expedition_risk
@@ -32,15 +32,19 @@ def keep_meat(row):
     return portions<2 and b.get("hunger",0)>.55*b["hunger_max"] and not any(stock[p] for p in COOKED)
 
 
-def _idle(row,slot,world,*,lit_camp=False):
+def _idle(row,slot,world,*,lit_camp=False, alongside_refuel=False):
     from team_capabilities.execution.buddy_forage import lit_here
     o=row.get("observation") or {}
     b=o.get("buddy") or {}
     w=o.get("world") or {}
     h=row.get("household") or {}
     m=(h.get("members") or {}).get(slot) or {}
+    def later_fire(job):
+        return (alongside_refuel and job.get("status") == "scheduled"
+                and (job.get("kind") or (job.get("target") or {}).get("type")) == "refuel")
     return (world and world==w.get("world_id")==h.get("world_id") and m.get("verified")
-            and not m.get("jobs") and not h.get("transfers") and row.get("ready") and not row.get("paused")
+            and all(later_fire(j) for j in m.get("jobs") or ())
+            and not transfer_busy(h, slot) and row.get("ready") and not row.get("paused")
             and not row.get("active_task_id") and not (row.get("interaction") or {}).get("instruction")
             and row.get("review_reason") not in ("return_at_risk","return_deadline_missed")
             and survival_goal(row) and spectator(row) and o.get("bound") and not b.get("dead")
@@ -48,7 +52,7 @@ def _idle(row,slot,world,*,lit_camp=False):
             and (o.get("action") or {}).get("status")!="running"
             and _valid(b.get("hunger")) and _valid(b.get("hunger_max")) and b["hunger_max"]>0
             and (w.get("phase")=="day" or w.get("phase")=="dusk" and light(o) or lit_here(o) or lit_camp)
-            and all(t.get("status") in ("done","expired","failed")
+            and all(t.get("status") in ("done","expired","failed") or later_fire(t)
                     for t in (row.get("current_task_board") or {}).get("tasks") or ()))
 
 

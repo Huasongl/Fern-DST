@@ -109,3 +109,46 @@ end
 a.components.locomotor={PushAction=function(self,act) act.success() end}
 assert(p.step(a,check,r)==nil and check.check_sent)
 assert(select(2,p.step(a,check,r))=="rabbit_trap_checked")
+
+-- Real execution needs the exact held rabbit and a confirmed increase of small meat.
+local sane,valid,forced=true,true,false
+local rabbit={GUID=223,prefab="rabbit",IsValid=function() return valid end,HasTag=no,
+    components={health={IsDead=no},inventoryitem={GetGrandOwner=function() return a end},
+        lootdropper={},timer={TimerExists=function() return forced end},cookable={
+        product=function(_,_,who) return sane and who==a and "cookedsmallmeat" or "cookedmonstermeat" end}}}
+inv.itemslots[1]=rabbit
+local prep={op="prepare_rabbit",args={target_guid=223}}
+assert(p.rabbit_meal(a).ready and p.start(a,prep,r))
+assert(not p.start(a,prep,{buddy=a,is_self=true}))
+assert(not p.start(a,{op=prep.op,args={target_guid=222}},r))
+a.components.follower={GetLeader=function() return {} end}
+assert(not p.rabbit_meal(a).ready and not p.start(a,prep,r))
+a.components.follower=nil
+forced=true
+assert(not p.rabbit_meal(a))
+forced=false
+G.TheWorld.state.isnight=true
+assert(not p.start(a,prep,r))
+G.TheWorld.state.isnight=false
+G.ACTIONS.MURDER={}
+local sent
+G.BufferedAction=function(actor,target,action,obj)
+    assert(actor==a and target==nil and action==G.ACTIONS.MURDER and obj==rabbit)
+    return {AddSuccessAction=function(self,cb) self.success=cb end,AddFailAction=no}
+end
+a.components.locomotor.PushAction=function(_,act) assert(not sent); sent=act end
+assert(p.step(a,prep,r)==nil and sent.validfn())
+assert(p.step(a,prep,r)==nil)
+sane=false
+assert(not sent.validfn() and not p.start(a,prep,r))
+sane=true
+inv.itemslots[1]=nil
+assert(not sent.validfn())
+inv.itemslots[1]=rabbit
+assert(sent.validfn())
+valid=false
+sent.success()
+assert(p.step(a,prep,r)=="failed")
+inv.itemslots[1]={prefab="smallmeat",IsValid=yes}
+local status,reason,result=p.step(a,prep,r)
+assert(status=="completed" and reason=="rabbit_prepared" and result.prefab=="smallmeat" and result.target_guid==223)

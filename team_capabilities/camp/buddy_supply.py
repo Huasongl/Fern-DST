@@ -24,7 +24,8 @@ BAG_LIMIT=dict(log=18,rocks=20,twigs=40,cutgrass=40,flint=8,goldnugget=8,
                red_cap=4,green_cap=3,blue_cap=3,drumstick=4,monstermeat=4,
                meat=4,smallmeat=4,froglegs=4,froglegs_cooked=4,cookedmeat=4,cookedsmallmeat=4,meatballs=3)
 
-PASSIVE_WILDLIFE = frozenset({"grassgekko", "rabbit", "butterfly", "perd", "gingerbreadpig"})
+PASSIVE_WILDLIFE = frozenset({"grassgekko", "rabbit", "butterfly", "perd", "gingerbreadpig",
+                              "crow", "robin", "robin_winter"})
 CARNIVORE_PLANTS = frozenset({
     "berries", "berries_cooked", "berries_juicy", "berries_juicy_cooked",
     "carrot", "carrot_cooked", "seeds", "seeds_cooked", "ratatouille",

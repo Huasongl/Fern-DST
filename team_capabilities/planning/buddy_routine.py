@@ -108,7 +108,7 @@ def next_job(row,slot,restricted,turn):
                     return ("常驻伐木" if op=="CHOP" else "常驻采矿"),dict(take(p),source_prefabs=[source["prefab"]])
     if ("search" not in caps or "explore" in restricted or (w["phase"]=="dusk" and (w.get("seconds_until_next_phase") or 0)<65) or bag["goldnugget"]):return
     # Visible pickups above still win. Give the planner a turn before another blind leg.
-    if guard and row.get("_avoid_blind_search"):
+    if row.get("_avoid_blind_search"):
         return
     if (row.get("_lab_short_food") and slot in ("buddy1", "buddy2")
             and b.get("hunger", 0) <= .30 * b.get("hunger_max", 1)):

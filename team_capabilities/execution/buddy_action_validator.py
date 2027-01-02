@@ -523,6 +523,25 @@ def _is_nearby_firepit(obs: dict[str, Any]) -> bool:
     ):
         return True
     camp_work = _as_dict(obs.get("camp_work"))
+    # Live servers report the flame in refueling, not necessarily in fixtures.
+    # A torch can itself light the actor. Require an independent nearby fire
+    # with enough fuel to last until dawn, not merely a remembered location.
+    refuel = _as_dict(obs.get("refueling"))
+    remaining = world.get("seconds_until_next_phase")
+    pos = _parse_point(buddy.get("position"))
+    if (buddy.get("in_light") is True and pos and refuel.get("available") is True
+            and world.get("phase") == "night" and world.get("next_phase") == "day"
+            and _valid_num(remaining) and remaining >= 0):
+        for entry in _as_list(refuel.get("targets")):
+            fire = _as_dict(entry)
+            location = _parse_point(fire)
+            burn, distance = fire.get("burn_seconds"), fire.get("distance")
+            if (fire.get("prefab") in ("firepit", "campfire") and fire.get("lit") is True
+                    and fire.get("fire_data_source") == "server_fueled"
+                    and _valid_num(burn) and burn >= remaining + 5
+                    and _valid_num(distance) and 0 <= distance <= 3
+                    and location and math.dist(pos, location) <= 3):
+                return True
     for entry in _as_list(camp_work.get("fixtures")):
         row = _as_dict(entry)
         prefab = _clean_lower(row.get("prefab"))

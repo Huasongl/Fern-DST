@@ -296,12 +296,14 @@ def request_plan(api_url, key, model, context, history, cancel, *, recipe_query=
         raise CompanionPlanningError(type(exc).__name__, clean(exc), http_status=getattr(exc, "http_status", None)) from None
 
 
-COMPACT_FORMAT = (
+_TEAM_EXAMPLE = (
     'Return one JSON object with assignments keyed by requested buddy ID, e.g. '
     '{"assignments":{"buddy1":{"reply":"我去采草。","tasks":'
     '[{"type":"collect","prefab":"cutgrass","count":4}]},'
     '"buddy2":{"reply":"我去找树枝。","tasks":'
     '[{"type":"collect","prefab":"twigs","count":4}]}}}. '
+)
+COMPACT_RULES = (
     'For conversation, blockage or verified completion, use a local object with reply and '
     'outcome ("reply", "blocked" or "completed"); completed also requires evidence. '
     'A team outcome is optional (default working). For tasks, omit kind, schema, day, goal and title. '
@@ -317,6 +319,7 @@ COMPACT_FORMAT = (
     'Only with a current character_skills offer, optionally add skill_choice {offer,id,reason} beside tasks for that actor. '
     'Choose one offered skill by play style and observed needs or save the point. Verify activation next turn. '
 )
+COMPACT_FORMAT = _TEAM_EXAMPLE + COMPACT_RULES
 
 
 class CompanionPlanner:

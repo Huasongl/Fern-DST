@@ -267,8 +267,14 @@ class PriorityBoardExecutor:
     def suspend_search(self, task_id):
         record = self.records[task_id]
         record["blocked"] = "search_budget_exhausted"
+        if record.get("single_probe"):
+            return
         if record.get("retry_at") is None:
-            record.update(retry_at=self.clock()+SEARCH_RETRY_SECONDS, recovery_pending=True)
+            # A second blind retry at the same short interval can keep
+            # invalidating a planner's replacement. Local finds still resume
+            # immediately via resume_local_work, as do revised objectives.
+            delay = SEARCH_RETRY_SECONDS * min(4, record["attempt"])
+            record.update(retry_at=self.clock()+delay, recovery_pending=True)
 
     @staticmethod
     def eligible_tasks(view):

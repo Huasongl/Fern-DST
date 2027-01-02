@@ -122,6 +122,21 @@ class TrailStaples(unittest.TestCase):
         runner.tasks.next_action.assert_not_called()
         self.assertEqual(runner.sweep["left"],8)
 
+    def test_log_rescan_skips_lost_id_claims_and_hazards(self):
+        import time
+        from executor.team_runner import _next_loot, _rescan_log
+        sweep = dict(x=0,z=0,until=time.monotonic()+12,left=3,seen={1},work="CHOP",
+                     last_product="log",last_guid=1)
+        self.o["nearby"] = [dict(kind="pickup",guid=i,product="log",distance=i,x=i,z=0,can_take=True) for i in (1,2,3)]
+        self.o["_team_claimed_guids"] = [2]
+        failure = dict(status="failed",reason="target_unavailable")
+        self.assertFalse(_rescan_log(dict(sweep,left=0),failure,self.o))
+        self.assertTrue(_rescan_log(sweep,failure,self.o))
+        self.assertFalse(_rescan_log(sweep,failure,self.o))
+        self.assertEqual(_next_loot(dict(self.o,escape=True),dict(sweep),{}),(None,False))
+        self.assertEqual(_next_loot(self.o,sweep,{}),(3,False))
+        self.assertEqual(_next_loot(dict(self.o,_unsafe_products={"log"}),sweep,{}),(None,False))
+
     def test_charcoal_retry_bounded_and_rechecks_safety(self):
         import time
         from executor.team_runner import _next_loot, _rescan_charcoal

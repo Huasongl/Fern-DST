@@ -216,6 +216,10 @@ def expand_assignment(raw, actor):
             "tasks": expanded}
 
 
+class AssignmentIdentityError(ValueError):
+    """A model returned assignments for a different set of actors."""
+
+
 def validate_team_plan(raw, context, catalogs=None):
     if not isinstance(raw, dict):
         raise ValueError("Return an object with assignments keyed by requested buddy ID")
@@ -229,7 +233,9 @@ def validate_team_plan(raw, context, catalogs=None):
     elif raw.get("kind") != "team_plan":
         preview = json.dumps(raw, ensure_ascii=False)[:220]
         raise ValueError(f"Return assignments keyed by requested buddy ID (got={preview})")
-    if not isinstance(assignments, list) or len(assignments) != len(requested):
+    if isinstance(assignments, list) and len(assignments) != len(requested):
+        raise AssignmentIdentityError("Provide one assignment for each request_id")
+    if not isinstance(assignments, list):
         raise ValueError("Provide one assignment for each request_id")
     clean = []
     seen = set()
@@ -238,7 +244,7 @@ def validate_team_plan(raw, context, catalogs=None):
             raise ValueError("Assignment must be an object")
         identity = assignment.get("buddy_id")
         if not isinstance(identity, str) or identity not in requested or identity in seen:
-            raise ValueError("Only requested companions may be modified, once each")
+            raise AssignmentIdentityError("Only requested companions may be modified, once each")
         actor = context["members"][identity]
         local = {**actor, "_recipe_catalog": (catalogs or {}).get(identity) or actor["observation"].get("recipes", {})}
         try:
@@ -319,7 +325,7 @@ COMPACT_TASK_TYPES = [
     "set_home", "return_home", "stay_home",
     "refuel", "hunger_ratio", "health_ratio", "thermal_comfort",
     "cook_meal", "harvest_meal", "ignite_tree", "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat",
-    "attack", "defend_owner", "abigail_command", "beefalo_bell", "check_rabbit_trap", "query_recipe",
+    "attack", "defend_owner", "abigail_command", "beefalo_bell", "check_rabbit_trap", "prepare_rabbit", "query_recipe",
     "use_inventory_item", "ignite_ground_item", "drop_item_stack",
     "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent",
 ]

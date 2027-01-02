@@ -11,6 +11,16 @@ except ImportError:
 
 class WickerCombat(unittest.TestCase):
     @unittest.skipIf(LuaRuntime is None, "Lua 5.1 needed")
+    def test_shared_spider_exit(self):
+        LuaRuntime().execute(Path("tests/regression/spider_exit.lua").read_text(encoding="utf8"))
+
+    @unittest.skipIf(LuaRuntime is None, "Lua 5.1 needed")
+    def test_shadow_and_clockwork_escape_bearings(self):
+        lua = LuaRuntime()
+        lua.execute('package.path="Fern-DST/mods/team_capabilities/scripts/?.lua;"..package.path')
+        lua.execute(Path("tests/regression/clockwork_escape.lua").read_text(encoding="utf8"))
+
+    @unittest.skipIf(LuaRuntime is None, "Lua 5.1 needed")
     def test_herd_and_intercept(self):
         LuaRuntime().execute(Path("tests/regression/wicker_hounds.lua").read_text(encoding="utf8"))
 

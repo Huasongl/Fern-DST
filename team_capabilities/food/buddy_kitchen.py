@@ -1,7 +1,7 @@
 """Read-only kitchen hints and per-pot local dispatch."""
 from collections import Counter
 
-from team_capabilities.perception.buddy_household import ACTIVE, _counts, _valid
+from team_capabilities.perception.buddy_household import ACTIVE, _counts, _valid, safe_ration
 from common.camp_work import SAFE_MEALS, harvest_error, target_error, validate_target
 
 
@@ -91,6 +91,65 @@ def reserved_pots(row):
     return taken
 
 
+def evening_kitchen(members):
+    """Look ahead to shared evening cooking, even when the pot is idle at midday."""
+    from team_capabilities.camp.buddy_production_shift import OPENING, PARTS
+    from team_capabilities.camp.solo_kitchen import _expansion_site
+
+    if len(members) < 2:
+        return
+    hh = next((r["household"] for r in members.values() if r.get("household")), {})
+    count = (hh.get("camp_counts") or {}).get("cookpot")
+    if not count or not hh.get("world_id"):
+        return
+    crew = {slot: m for slot, m in (hh.get("members") or {}).items() if m.get("verified")}
+    if len(crew) < 2:
+        return
+    jobs = [j for m in crew.values() for j in m.get("jobs") or ()]
+    plans = [j for j in jobs if j.get("kind") == "cook_meal"]
+    info = {"营地锅数": count, "待做或在做": len(plans),
+            "随身安全饱食（扣预留）": {k: m.get("hunger_points") for k, m in crew.items()},
+            "备餐": "黄昏核对各人晚餐和明早路粮，按实际食材分锅。不同锅用不同building_id，同锅等取餐完成，未取不算路粮。"}
+    if count != 1 or not hh.get("complete") or hh.get("transfers"):
+        return info
+    if any(j.get("kind") == "structure" and j.get("prefab") == "cookpot" for j in jobs):
+        info["第二口锅"] = "已安排，核对落成再分锅"
+        return info
+    # Only uncommitted stock beyond personal reserves. Loose stone still needs crafting.
+    free = _counts(hh.get("available"))
+    cost = Counter(OPENING["cookpot"])
+    gap = cost - free
+    extra = {"可调配还差": dict(gap), "考虑时机": "晚餐与路粮常排队且材料有余时，白天选一人加锅。缺食材先补食材。"}
+    if gross := _counts(hh.get("stock")):
+        extra["随身总量未扣预留"] = {k: gross[k] for k in (*cost, "rocks")}
+    info["第二口锅"] = extra
+    if gap["cutstone"]:
+        extra["石砖改用原石还缺"] = max(0, gap["cutstone"] * PARTS["cutstone"]["rocks"] - free["rocks"])
+    if gap:
+        return info
+    for slot, row in members.items():
+        obs = row.get("observation") or {}
+        actor = obs.get("buddy") or {}
+        recipe = (obs.get("recipes") or {}).get("cookpot") or {}
+        places = obs.get("places") or {}
+        home = places.get("home") or {}
+        buildings = places.get("buildings") or ()
+        if (cost - _counts(crew.get(slot, {}).get("available")) or actor.get("dead")
+                or cost - _counts(actor.get("inventory"))
+                or (obs.get("world") or {}).get("world_id") != hh["world_id"]
+                or not recipe.get("ready") or not recipe.get("placement") or not recipe.get("supported")
+                or "place" not in (obs.get("capabilities") or ()) or not actor.get("position")
+                or not home.get("id") or not all(_valid(home.get(k)) for k in ("x", "z"))
+                or not any(p.get("prefab") == "cookpot" and p.get("status") == "observed"
+                                                 for p in buildings)):
+            continue
+        site = _expansion_site(row, home, buildings, dict(type="structure", recipe_id="cookpot", prefab="cookpot"))
+        if site:
+            extra["可选建造"] = {slot: site}
+            break
+    return info
+
+
 def needs_extra_pot(row, free):
     """Expand only for actual concurrent demand and surplus, never to meet a fixed count."""
     obs=row["observation"]
@@ -143,7 +202,63 @@ def expand_squad_kitchen(row, slot, denied):
         return target
 
 
-def meal_plan(row, restricted, supply=None):
+def urgent_supper(row, slot, restricted):
+    """Use a fresh frame after delivery, even if the previous AI turn is still pending."""
+    from uuid import uuid4
+    from team_capabilities.combat.buddy_hunts import RATIONS
+    from team_capabilities.survival.buddy_ration20 import _idle
+
+    o = row.get("observation") or {}
+    b = o.get("buddy") or {}
+    bag = b.get("inventory") or {}
+    w = o.get("world") or {}
+    if (o.get("buddy_id") != slot or not bag.get("monstermeat")
+            or not _valid(b.get("hunger")) or not _valid(b.get("hunger_max"))
+            or not 0 <= b["hunger"] <= .15*b["hunger_max"]
+            or "eat" in restricted or "eat" not in (o.get("capabilities") or ())
+            or not _idle(row, slot, w.get("world_id"), alongside_refuel=True)
+            or (w.get("phase") != "day" and not b.get("in_light"))
+            or any(bag.get(p) for p in (*RATIONS, *SAFE_MEALS, "plantmeat", "plantmeat_cooked", "cookedmonstermeat"))
+            or any(safe_ration(f) and bag.get(f["prefab"]) for f in o.get("foods") or ())):
+        return
+    # Stay within the lit hearth. An upcoming refuel remains on the board.
+    if not any(f.get("lit") and not f.get("is_cold") and f.get("prefab") in ("campfire", "firepit")
+               and _valid(f.get("distance")) and 0 <= f["distance"] <= 3
+               for f in (o.get("refueling") or {}).get("targets") or ()):
+        return
+    own = row["household"]["members"][slot]
+    if not _free(o, own, personal=True)["monstermeat"]:
+        return
+    existing = (row.get("current_task_board") or {}).get("tasks") or ()
+    if any(t.get("id", "").startswith("supper_") and t.get("status") != "done" for t in existing):
+        return
+    key = "supper_" + uuid4().hex[:12]
+    tasks = []
+    meal = meal_plan(row, restricted, supper=True)
+    if meal:
+        target, _ = meal
+        product = target["product"]
+        # cook_meal already loads, starts, waits and harvests. The executor
+        # must observe the product in inventory before it can serve this bite.
+        tasks.append(dict(id=key, title="就近做饭取餐", priority=1, focus=True, target=target))
+    else:
+        # A cooked-only order fails closed when the fire goes out. Never
+        # spend sanity on this alternative when the actor cannot afford it.
+        if (b["hunger"] > .05*b["hunger_max"] or not _valid(b.get("health")) or b["health"] <= 10
+                or not _valid(b.get("sanity")) or b["sanity"] < 30
+                or any((t.get("target") or {}).get("type") == "cook_meal"
+                       and t.get("status") != "done" for t in existing)
+                or not any(f.get("prefab") == "monstermeat" and not f.get("container_guid")
+                           and f.get("freshness") == "fresh" for f in o.get("foods") or ())):
+            return
+        product = "cookedmonstermeat"
+    tasks.append(dict(id=key+"_eat", title="确认入包后吃一份", priority=1,
+                      depends_on=[key] if tasks else [],
+                      target=dict(type="eat", prefab=product, count=1)))
+    return dict(goal=row["interaction"].get("goal") or "自主生存", tasks=tasks)
+
+
+def meal_plan(row, restricted, supply=None, *, supper=False):
     """Return (target, shortage) against this frame only. Shortages never authorize cooking."""
     from team_capabilities.camp.buddy_camp import ratios
     from team_capabilities.camp.buddy_foundation import site_threat
@@ -159,21 +274,21 @@ def meal_plan(row, restricted, supply=None):
     h = row.get("household") or {}
     members = h.get("members") or {}
     solo = _solo_cook(row)
-    slot = _cook_slot(row)
+    slot = o.get("buddy_id") if supper else _cook_slot(row)
     own = members.get(slot) or {}
     personal = (slot=="buddy4" and row.get("_independent_cook") and b.get("prefab")=="wathgrithr"
                 and not supply and not any((b.get("inventory") or {}).get(p) for p in COOKED)
                 and not row.get("_kitchen_diner"))
     warning = (h.get("alerts") or {}).get(slot)
     independent = row.get("_independent_cook") and slot in ("buddy1","buddy2","buddy3") and not solo
-    minimum = .2 if personal else .25 if independent else .4 if solo else .60
-    if (o.get("buddy_id") != slot or (slot=="buddy2" and b.get("prefab") not in ("wilson", "wickerbottom"))
+    minimum = 0 if supper else .2 if personal else .25 if independent else .4 if solo else .60
+    if (o.get("buddy_id") != slot or (not supper and slot=="buddy2" and b.get("prefab") not in ("wilson", "wickerbottom"))
             or row.get("is_self") or o.get("is_self") or "cook_meal" in restricted
             or work.get("available") is not True or "cook_meal" not in (o.get("capabilities") or ())
             or dist(home,b.get("position")) > 10 or not home.get("id")
-            or (warning and not ((personal or independent) and warning=="先解决口粮"))
+            or (warning and not ((supper or personal or independent) and warning=="先解决口粮"))
             or site_threat(o) or o.get("escape")
-            or not _idle(row,slot,w.get("world_id")) or b["hunger"] < minimum*b["hunger_max"]
+            or not _idle(row,slot,w.get("world_id"),alongside_refuel=supper) or b["hunger"] < minimum*b["hunger_max"]
             or None in reserved_pots(row)):
         return
     # After a successful harvest the *empty* fixture is reusable. A failed or
@@ -190,21 +305,24 @@ def meal_plan(row, restricted, supply=None):
     usable = [p for p in places.get("buildings") or ()
               if p.get("prefab") == "cookpot" and p.get("status") == "observed"
               and p.get("id") and p["id"] not in taken and _empty(fixtures.get(p["id"],{}))
+              and (not supper or dist(p,b.get("position")) <= 6)
               and dist(p,home) <= 14 and (p.get("arrived") or "visit_building" in o["capabilities"])]
     if not usable:
         return
     bid = min(usable, key=lambda p:(dist(p,b["position"]),p["id"]))["id"]
     # Hunger alerts freeze shareable stock, not the cook's own uncommitted ingredients.
-    free = _free(o,own,personal=personal or independent)
+    free = _free(o,own,personal=supper or personal or independent)
     guard = members.get("buddy4") or {}
     need = "guard" if personal else row.get("_kitchen_need")
-    if not need:
+    if supper:
+        need = "guard" if b.get("prefab") == "wathgrithr" else "self"
+    elif not need:
         if guard.get("verified") and not any((guard.get("stock") or {}).get(p) for p in RATIONS):
             need = "guard"
         elif ratios(o).get("health",1) < .70:
             need = "health"
     from team_capabilities.food.meal_value import meal_rank
-    diner = b if personal else row.get("_kitchen_diner") or (guard if need in ("guard","guard_health","urgent_guard") else b)
+    diner = b if supper or personal else row.get("_kitchen_diner") or (guard if need in ("guard","guard_health","urgent_guard") else b)
     options = []
     supplied = _counts(supply)
     available = free.keys() | supplied.keys()
@@ -218,7 +336,13 @@ def meal_plan(row, restricted, supply=None):
             continue
         # Leave a margin for staging, harvest and eating. Never wait on a
         # slow recipe when hungry enough to need a quick roast instead.
-        if (personal or independent) and b["hunger"] <= .2*(seconds+30):
+        if supper:
+            # Bound the wait for a fast dish even at zero hunger. Budget
+            # staging time and starvation damage, leaving a health margin.
+            if (seconds > 20 or not _valid(b.get("health"))
+                    or b["health"] <= 30 + max(0, seconds+20 - b["hunger"]*480/75)*1.25):
+                continue
+        elif (personal or independent) and b["hunger"] <= .2*(seconds+30):
             continue
         try:
             # Most advertised variants need at least one item we do not have.
@@ -237,7 +361,7 @@ def meal_plan(row, restricted, supply=None):
         # before spending a guard's normal meat. Only real mod recipes qualify.
         if need == "urgent_guard" and any(ingredients[p] for p in RATIONS):
             continue
-        if ingredients["monstermeat"] > 1:
+        if ingredients["monstermeat"] > 1 or (supper and not ingredients["monstermeat"]):
             continue
         rank = meal_rank(product, target["ingredients"], diner, need, sum(missing.values()))
         if rank is None:

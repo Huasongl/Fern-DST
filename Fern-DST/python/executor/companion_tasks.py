@@ -11,7 +11,7 @@ from common.camp_work import (harvest_error, fixture as camp_fixture, loaded as 
 from common.coordinates import validate_point
 from common.game_rules import MUSHROOM_PRODUCTS, OPTIONAL_ROAST_MEATS, RAW_CAPS, ROAST_ONLY_MEATS
 from common.gather_chain import ground_pack
-from common.task_timing import number, seconds_to
+from common.task_timing import number, seconds_to, trip_budget
 from common.places import PLACE_TARGETS, target_progress as building_progress
 from common.placement import validate as validate_placement, resolve as placement_area, inside as inside_placement
 from common.refueling import (validate_target as validate_refuel, maintenance_state as fire_maintenance_state,
@@ -28,9 +28,9 @@ CAPABILITIES = {"collect", "move", "follow", "stay", "recipes", "equip", "unequi
                 "heal", "thermal", "refuel", "home", "hunger", "cook_meal", "ignite_tree", "combat",
                 "farm_plot", "pond_fish", "deploy", "fertilize", "dry_meat",
                 "use_inventory_item", "ignite_ground_item", "drop_item_stack",
-                "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent", "abigail_command", "beefalo_bell", "check_rabbit_trap"}
+                "deploy_structure_item", "give_entity", "kite_to_landmark", "sleep_in_tent", "abigail_command", "beefalo_bell", "check_rabbit_trap", "prepare_rabbit"}
 NEXTGEN_PRIMITIVES = frozenset({
-    "check_rabbit_trap",
+    "check_rabbit_trap", "prepare_rabbit",
     "abigail_command", "beefalo_bell",
     "use_inventory_item",
     "ignite_ground_item",
@@ -142,6 +142,7 @@ NEXTGEN_CAMP_ENRICH_OPS = frozenset({
 })
 NEXTGEN_ALLOWED_FIELDS = {
     "check_rabbit_trap": {"target_guid"},
+    "prepare_rabbit": {"target_guid"},
     "abigail_command": {"sister_action", "target_guid"},
     "beefalo_bell": {"target_guid", "bell_action"},
     "use_inventory_item": {"prefab", "camp_x", "camp_z", "target_guid"},
@@ -259,9 +260,9 @@ def validate_nextgen_args(op, raw):
     if extra:
         raise ValueError(f"Unsupported arguments for {op}: {', '.join(sorted(str(k) for k in extra)[:6])}")
 
-    if op == "check_rabbit_trap":
+    if op in {"check_rabbit_trap", "prepare_rabbit"}:
         if not _is_pos_int(raw.get("target_guid")):
-            raise ValueError("check_rabbit_trap requires a live trap GUID")
+            raise ValueError(f"{op} requires a positive target GUID")
         return {"target_guid": raw["target_guid"]}
 
     if op == "abigail_command":
@@ -409,11 +410,147 @@ def validate_nextgen_runtime_safety(op, args, snapshot):
         raise ValueError(f"{error[0]}: {error[1]}")
 
 
+def _trap_at(site, target):
+    return (isinstance(site, dict) and _is_pos_int(site.get("guid"))
+            and all(_is_finite_num(p.get(k)) for p in (site, target) for k in ("x", "z"))
+            and math.hypot(site["x"]-target["x"], site["z"]-target["z"]) < .4)
+
+
+def _own_trap_at(snapshot, target):
+    # Lua reports only this actor's set/sprung traps, not remembered holes.
+    return any(_trap_at(t, target) for t in (snapshot.get("camp_work") or {}).get("rabbit_traps") or ())
+
+
+def _optional_route(task):
+    return task["target"]["type"] in ("inventory", "explore", "move_to") and not any(
+        task.get(k) for k in ("at", "start_at", "deadline", "depends_on_team", "team_depends_on"))
+
+
+def _flexible(task):
+    return not (any(task.get(k) for k in ("at", "start_at", "end_at", "duration", "deadline",
+                                         "team_depends_on", "depends_on_team"))
+                or any(":" in key for key in task.get("depends_on", ())))
+
+
+def _incidental(task):
+    """Optional detours only. Never classify food, fuel for light, or a craft as a trinket."""
+    target = task["target"]
+    if (target["type"] == "inventory" and not target.get("recipe_id") and _flexible(task)
+            and target.get("prefab") in {"petals", "petals_evil", "pinecone", "feather_crow", "feather_robin"}):
+        return target["prefab"]
+
+
+def _camp_trip(target, observed):
+    if target["type"] == "return_home":
+        return True
+    if target["type"] != "visit_building":
+        return False
+    home = _resolve_camp_anchor({}, observed)
+    for b in (observed.get("places") or {}).get("buildings") or ():
+        if b.get("id") == target.get("building_id") and b.get("status") not in ("missing", "unavailable"):
+            return bool(home and number(b.get("x")) and number(b.get("z"))
+                        and math.dist(home, (b["x"], b["z"])) <= 24)
+    return False
+
+
+def _nearby_webs(observed):
+    """Use current web sightings, not a permanent exclusion around old map markers."""
+    sites = (observed.get("places") or {}).get("buildings") or ()
+    pois = (observed.get("perception") or {}).get("pois") or ()
+    return {(p["x"], p["z"]) for p in (*pois, *sites)
+            if p.get("prefab") == "spiderden" and p.get("status", "observed") == "observed"
+            and number(p.get("x")) and number(p.get("z"))}
+
+
+def _enters_web(pos, point, webs):
+    if not webs or not all(number(p.get(k)) for p in (pos, point) for k in ("x", "z")):
+        return False
+    dx, dz = point["x"] - pos["x"], point["z"] - pos["z"]
+    length_sq = dx*dx + dz*dz
+    if not length_sq:
+        return False
+    for x, z in webs:
+        rx, rz = x - pos["x"], z - pos["z"]
+        t = min(1, (rx*dx + rz*dz) / length_sq)
+        # Allow lateral or outward movement when already on a web.
+        if t > 0 and (rx - t*dx)**2 + (rz - t*dz)**2 < 13**2:
+            return True
+    return False
+
+
+def _outbound_review(task, args, observed, *, encounters=0):
+    """Price an optional outward leg again, including the trip back without loot."""
+    target = task["target"]
+    kind = target["type"]
+    if not _optional_route(task):
+        return
+    buddy, world = observed.get("buddy") or {}, observed.get("world") or {}
+    phase = world.get("phase")
+    home = _resolve_camp_anchor({}, observed)
+    pos = buddy.get("position") or {}
+    # For a mapped destination count the whole journey, not only the next waypoint.
+    goal = target if kind == "move_to" else args
+    hunger = buddy.get("hunger")
+    if (not home or observed.get("escape") or phase not in ("day", "dusk", "night")
+            or not number(hunger) or not all(number(p.get(k)) for p in (pos, goal) for k in ("x", "z"))):
+        return
+    here, there = (pos["x"], pos["z"]), (goal["x"], goal["z"])
+    direct, back = math.dist(here, home), math.dist(there, home)
+    # Keep camp chores, inward travel and short sidesteps available.
+    if back <= max(20, direct + 2) or math.dist(here, there) < 4:
+        return
+    left = world.get("seconds_until_next_phase")
+    if phase == "day":
+        dusk = (world.get("phase_duration_seconds") or {}).get("dusk")
+        left = left + dusk if number(left) and number(dusk) else None
+    elif phase == "night":
+        left = 0
+    # Count a real, safe bite, never a hoped-for drop or another actor's food.
+    bag = buddy.get("inventory") or {}
+    snack = max((f["hunger_delta"] for f in observed.get("foods") or ()
+                 if bag.get(f.get("prefab"), 0) and not f.get("container_guid")
+                 and number(f.get("count",1)) and f.get("count",1)>0
+                 and "seeds" not in f["prefab"] and f["prefab"] != "acorn"
+                 and not (f.get("spoiled") or f.get("stale")) and f.get("freshness") not in ("stale", "spoiled")
+                 and number(f.get("hunger_delta")) and f["hunger_delta"] > 0
+                 and all(number(f.get(k)) and f[k] >= 0 for k in ("health_delta", "sanity_delta"))), default=0)
+    budget = trip_budget(math.dist(here, there), back, direct, hunger, snack, left, dusk=phase=="dusk")
+    cap = buddy.get("hunger_max")
+    urgent = number(cap) and cap > 0 and hunger <= .2*cap
+    contested = encounters >= (2 if phase=="dusk" or urgent else 3)
+    if not (budget["short_food"] or budget["late"] or budget["tight"] or contested):
+        return
+    return dict(budget, day=world.get("day"), phase=phase, contested=contested, encounters=encounters)
+
+
+def _repeated_forage_leg(task, record, point, pos):
+    """A local snack detour must not shuttle between the same grid points."""
+    if not task["id"].startswith("0_snack_") or task["target"]["type"] != "move_to":
+        return False
+    trail = record.get("waypoint_origins", ())
+    if len(trail) < 3:
+        return False
+    destination = (task["target"]["x"], task["target"]["z"])
+    here = (pos["x"], pos["z"])
+    candidate = (point["x"], point["z"])
+    return (any(math.dist(candidate, start) <= 1.5 for start in trail)
+            and math.dist(here, destination) >= min(math.dist(p, destination) for p in trail) - 1)
+
+
 def check_nextgen_safety(op, args, snapshot):
     """Evaluate snapshot-dependent safety invariants. Returns (reason, detail) or None if safe."""
     snap = snapshot if isinstance(snapshot, dict) else {}
     buddy = snap.get("buddy") or {}
     world = snap.get("world") or {}
+
+    if op == "prepare_rabbit":
+        held = (snap.get("camp_work") or {}).get("rabbit_meal") or {}
+        if (snap.get("is_self") or buddy.get("dead") or snap.get("escape") or snap.get("guarding")
+                or (world.get("phase") == "night" and not buddy.get("in_light"))
+                or not (buddy.get("inventory") or {}).get("rabbit")
+                or held.get("guid") != args["target_guid"] or held.get("ready") is not True):
+            return ("rabbit_unavailable", "Recheck live carried rabbit, safety and normal loot")
+        return None
 
     if op == "check_rabbit_trap":
         traps = (snap.get("camp_work") or {}).get("rabbit_traps") or ()
@@ -564,6 +701,16 @@ def check_nextgen_safety(op, args, snapshot):
         return None
 
     if op == "deploy_structure_item":
+        if args["prefab"] == "trap":
+            # A local reflex can use the item while the model is still planning.
+            camp = snap.get("camp_work") or {}
+            if _own_trap_at(snap, args):
+                return ("trap_already_set", "A personal trap is already at this hole")
+            if (not (buddy.get("inventory") or {}).get("trap")
+                    or not any(_trap_at(h, args) and not h.get("occupied") and not h.get("collapsed")
+                               and h["guid"] not in (snap.get("_team_claimed_guids") or ())
+                               for h in camp.get("rabbit_holes") or ())):
+                return ("rabbit_hole_unavailable", "Recheck carried trap and visible open hole")
         if args["prefab"] == "trap_teeth":
             camp = _resolve_camp_anchor(args, snap)
             if camp is not None:
@@ -846,7 +993,7 @@ def validate_target(target, *, supported=CAPABILITIES):
                 "drop_item_stack": "drop_item_stack", "deploy_structure_item": "deploy_structure_item",
                 "give_entity": "give_entity", "kite_to_landmark": "kite_to_landmark",
                 "sleep_in_tent": "sleep_in_tent", "abigail_command": "abigail_command", "beefalo_bell": "beefalo_bell",
-                "check_rabbit_trap": "check_rabbit_trap", "query_recipe": "recipes",
+                "check_rabbit_trap": "check_rabbit_trap", "prepare_rabbit": "prepare_rabbit", "query_recipe": "recipes",
                 "move_to": "move", "return_owner": "follow", "follow": "follow", "stay": "stay"}
     if kind not in required or required[kind] not in supported:
         raise ValueError("Unsupported companion task target/capability: " + str(kind))
@@ -858,6 +1005,7 @@ def validate_target(target, *, supported=CAPABILITIES):
               "abigail_command": {"type"} | NEXTGEN_ALLOWED_FIELDS["abigail_command"],
               "beefalo_bell": {"type"} | NEXTGEN_ALLOWED_FIELDS["beefalo_bell"],
               "check_rabbit_trap": {"type", "target_guid"},
+              "prepare_rabbit": {"type", "target_guid"},
               "query_recipe": {"type", "recipe_id"},
               "deploy": {"type", "prefab", "count", "x", "z", "radius", "nursery"},
               "fertilize": {"type", "count", "plant_guid"},
@@ -1232,6 +1380,8 @@ class CompanionTasks:
         self.clock = clock
         self.goals = PriorityBoardExecutor(clock=clock, target_evaluator=evaluate_target, progress_evaluator=self.progress)
         self.search = ResourceSearch(clock, graph=graph)
+        self.survival_autonomy = False
+        self.detour_cooldown = {}
         self.last_battle = None
         self.team_completed_provider = team_completed_provider
         self.team_positions_provider = team_positions_provider
@@ -1247,8 +1397,15 @@ class CompanionTasks:
         )
         memo[id(self)] = clone
         clone.goals = copy.deepcopy(self.goals, memo)
+        clone.survival_autonomy = self.survival_autonomy
+        clone.detour_cooldown = self.detour_cooldown.copy()
         clone.last_battle = copy.deepcopy(self.last_battle, memo)
         clone.search.paused = copy.deepcopy(self.search.paused, memo)
+        clone.search.actor = self.search.actor
+        clone.search.world_id = self.search.world_id
+        clone.search.autonomous_travel = self.search.autonomous_travel
+        clone.search.pursuits = self.search.pursuits.copy()
+        clone.search.contested_goals = self.search.contested_goals.copy()
         clone.search.stalls = copy.deepcopy(self.search.stalls, memo)
         clone.search.recent_legs = copy.deepcopy(self.search.recent_legs, memo)
         clone.search.recent_points = copy.deepcopy(self.search.recent_points, memo)
@@ -1373,6 +1530,10 @@ class CompanionTasks:
                 task["blocked_reason"] = ""
             return
         if kind in NEXTGEN_PRIMITIVES or kind == "query_recipe":
+            if (kind == "deploy_structure_item" and task["target"].get("prefab") == "trap"
+                    and _own_trap_at(state.get("_companion") or {}, task["target"])):
+                # Satisfy just this goal, allowing dependent tasks to proceed.
+                record["nextgen_done"] = True
             done = bool(record.get("nextgen_done"))
             task.update(progress={"current": int(done), "required": 1},
                         status="done" if done else task["status"])
@@ -1387,6 +1548,9 @@ class CompanionTasks:
             additional = max(0, total_cells - record["explore_start_cells"])
             required = task["target"]["cells"]
             stop_products = set(task["target"].get("stop_on_products") or ())
+            # An opportunistic food probe gets one budget. A timer must not
+            # re-focus it over a return trip. Observed products still count below.
+            record["single_probe"] = bool(stop_products and task["id"].startswith("0_snack_"))
             found_product = None
             if stop_products:
                 for row in observed.get("nearby", []):
@@ -1590,6 +1754,66 @@ class CompanionTasks:
                     projected[index] = dict(task, depends_on=keep)
         return dict(self.plan, tasks=projected)
 
+    def _meal_dependencies(self, plan, team_done):
+        """Remember a confirmed predecessor only for the order that saw it finish.
+
+        Team completion is rebuilt from live boards. The previous cook can
+        rotate theirs while this batch is loading or boiling. Never publish
+        these receipts globally or consume dependencies added by a later plan.
+        """
+        projected = None
+        for index, task in enumerate(plan["tasks"]):
+            if task["target"]["type"] not in {"cook_meal", "harvest_meal"}:
+                continue
+            record = self.goals.records[task["id"]]
+            deps = task.get("depends_on", ())
+            confirmed = record.get("meal_predecessors", ())
+            released = tuple(d for d in deps if ":" in d and (d in team_done or d in confirmed))
+            if released != confirmed:
+                record["meal_predecessors"] = released
+            if released:
+                if projected is None:
+                    projected = list(plan["tasks"])
+                projected[index] = dict(task, depends_on=[d for d in deps if d not in released])
+        return plan if projected is None else dict(plan, tasks=projected)
+
+    def _survival_dependencies(self, plan):
+        """Bypass a lost quarry or interrupted errand only for an independent alternative."""
+        tasks = {t["id"]: t for t in plan["tasks"]}
+        records = self.goals.records
+        projected = []
+        for t in tasks.values():
+            target = t["target"]
+            hunt = target["type"] == "attack" and target.get("target_guid")
+            if not t.get("depends_on") or not _flexible(t) or not (hunt or _camp_trip(target, self.observed)):
+                projected.append(t)
+                continue
+            deps, seen = [], set()
+            pending = list(reversed(t["depends_on"]))
+            while pending:
+                key = pending.pop()
+                if key in seen:
+                    continue
+                seen.add(key)
+                prior = tasks.get(key)
+                reason = records.get(key, {}).get("blocked")
+                lost = (hunt and prior and _flexible(prior) and prior["target"]["type"] == "attack"
+                        and prior["target"].get("target_guid") not in (None, hunt)
+                        and reason in ("enemy_not_in_view", "action_failed:enemy_unavailable"))
+                abandoned = (not hunt and prior and _incidental(prior) and reason == "optional_search_unsafe")
+                # Inherit the prerequisites of the skipped step (e.g. equip a weapon).
+                # A separate loot, delivery or crafting task still requires the original receipt.
+                if lost or abandoned:
+                    pending.extend(reversed(prior.get("depends_on", ())))
+                else:
+                    deps.append(key)
+            projected.append(dict(t, depends_on=deps))
+        return dict(plan, tasks=projected)
+
+    def _abandon_detour(self, task):
+        self.detour_cooldown[_incidental(task)] = self.clock() + 60
+        self.defer_task(task["id"], "optional_search_unsafe")
+
     def view(self, observed=None):
         if observed is not None:
             self.observed = observed
@@ -1606,9 +1830,24 @@ class CompanionTasks:
                 if source:
                     state["_eaten_for"][source] = used
         state["_search_cells"] = len(self.search.cells)
+        plan = self._craftable_plan()
         if self.team_completed_provider is not None:
             state["_team_completed_tasks"] = set(self.team_completed_provider())
-        result = self.goals.view(self._craftable_plan(), state)
+            plan = self._meal_dependencies(plan, state["_team_completed_tasks"])
+        if self.survival_autonomy:
+            # Escape may begin between two successful legs, without an interrupted result.
+            if self.observed.get("escape") and not self.search._preview:
+                for task in plan["tasks"]:
+                    record = self.goals.records[task["id"]]
+                    if (_incidental(task) and not record["done"] and not record["blocked"]
+                            and self.clock() < record.get("detour_until", -1)):
+                        self._abandon_detour(task)
+            original = {t["id"]: t["depends_on"] for t in plan["tasks"]}
+            plan = self._survival_dependencies(plan)
+        result = self.goals.view(plan, state)
+        for task in result["tasks"]:
+            if task.get("blocked_reason") in ("outbound_route_review","repeated_enemy_targeting"):
+                task["route_review"] = self.goals.records[task["id"]].get("route_review")
         unavailable = {t["id"] for t in result["tasks"] if t["status"] in {"failed", "expired"}
                        or (t["status"] == "blocked" and self.goals.records[t["id"]]["blocked"])}
         if unavailable:
@@ -1627,6 +1866,10 @@ class CompanionTasks:
         # Once a scheduled return opens, available gathering must yield to it.
         if due := self.due_returns(result):
             result["execution_task_ids"] = due
+        if self.survival_autonomy:
+            # Don't merge a temporary bypass back into the next planner patch.
+            for task in result["tasks"]:
+                task["depends_on"] = list(original[task["id"]])
         result["search_memory"] = self.search.summary()
         if self.last_battle and self.last_battle.get("world_id") == (self.observed.get("world") or {}).get("world_id"):
             result["last_battle"] = {k:v for k,v in self.last_battle.items() if k != "world_id"}
@@ -1650,7 +1893,14 @@ class CompanionTasks:
         ]
 
     def defer_task(self, task_id, reason):
-        self.goals.records[task_id].update(blocked=reason, companion_deferred=reason)
+        record = self.goals.records[task_id]
+        if reason == "repeated_enemy_targeting":
+            record.pop("route_accepted", None)
+            task = next((t for t in (self.plan or {}).get("tasks", ()) if t["id"]==task_id), None)
+            if task and task["target"]["type"]=="move_to" and self.observed:
+                record["route_review"] = _outbound_review(task, task["target"], self.observed,
+                    encounters=self.search.goal_pressure(task["target"]))
+        record.update(blocked=reason, companion_deferred=reason)
 
     def clear_task_deferrals(self, task_id=None):
         records = self.goals.records.values() if task_id is None else (self.goals.records[task_id],)
@@ -1683,6 +1933,10 @@ class CompanionTasks:
     def note_action(self, task, op, args):
         self.goals.pause_accounting()
         record = self.goals.records.get(task["id"])
+        if op == "move" and record is not None and task["target"]["type"] in ("visit_building", "return_home"):
+            record["building_retrace_used"] = True
+            record["retrace_origin"] = self.search.position
+            record["move_landing"] = {k: args.get(k) for k in ("x", "z")}
         if record and task["target"]["type"] == "farm_plot" and task["target"].get("count", 1) > 1:
             farm_queue.issued(record, self.observed, op, args)
         if record and op == "collect":
@@ -1705,12 +1959,18 @@ class CompanionTasks:
             pos = ((self.observed or {}).get("buddy") or {}).get("position") or {}
             if record and number(pos.get("x")) and number(pos.get("z")):
                 record["move_origin"] = (pos["x"], pos["z"])
+                record["move_landing"] = {k: args.get(k) for k in ("x", "z")}
         if op != "search":
             self.search.release_area()
         if op != "search" or (task.get("target") or {}).get("type") != "inventory":
             self.search.sightings = ()
             self.search.break_supply_run()
         if op == "search":
+            if record and self.survival_autonomy and _incidental(task):
+                record["detour_until"] = self.clock() + 12
+                record["empty_detours"] = record.get("empty_detours", 0) + 1
+            if record and task["target"]["type"] == "move_to":
+                record.pop("contested_move_until", None)
             if record and self.search.strategy == "waypoint" and self.search.position:
                 record["waypoint_origins"] = (*record.get("waypoint_origins", ())[-2:], self.search.position)
             self.search.start_leg(task["id"], args, target=task.get("target"))
@@ -1733,7 +1993,26 @@ class CompanionTasks:
                                     status=action.get("status"), reason=action.get("reason"),
                                     **{k:proof[k] for k in ("target_prefab", "target_guid", "actor_hits",
                                        "sister_hits", "initial_hp", "remaining_hp") if k in proof})
+        direct = record.pop("move_landing", None) if record else None
+        if record and self.survival_autonomy and record.get("detour_until"):
+            if action.get("reason") == "inventory_increased":
+                record.pop("detour_until", None)
+                record.pop("empty_detours", None)
+            elif action.get("reason") in ("enemy_targeting", "fire_damage"):
+                errand = next((t for t in self.plan["tasks"] if t["id"] == task_id), None)
+                if errand and _incidental(errand):
+                    self._abandon_detour(errand)
         if action.get("reason") in ("enemy_targeting", "fire_damage"):
+            if action.get("reason") == "enemy_targeting" and action.get("status") in ("interrupted","failed"):
+                leg = self.search.inflight
+                route = next((t for t in (self.plan or {}).get("tasks",()) if t["id"]==task_id), None)
+                if (route and _optional_route(route) and route["target"]["type"]=="move_to"
+                        and (direct or leg and leg["task_id"] == task_id)):
+                    self.search.note_contested_goal(route["target"])
+                if leg and leg["task_id"] == task_id:
+                    self.search.remember_pursuit(leg)
+                elif direct and action.get("op") in (None, "move"):
+                    self.search.remember_pursuit(direct)
             self.search.release_area()
             self.search.break_supply_run()
             if self.search.inflight:
@@ -1866,6 +2145,11 @@ class CompanionTasks:
                 return True
             return False
         if record and task and task["target"]["type"] in NEXTGEN_PRIMITIVES and action.get("status") == "completed":
+            if task["target"]["type"] == "prepare_rabbit":
+                result = action.get("data") or {}
+                if (action.get("reason") != "rabbit_prepared" or result.get("prefab") != "smallmeat"
+                        or result.get("target_guid") != task["target"]["target_guid"]):
+                    return False
             if task["target"]["type"] == "check_rabbit_trap" and action.get("reason") != "rabbit_trap_checked":
                 return False
             if task["target"]["type"] == "abigail_command":
@@ -1910,7 +2194,17 @@ class CompanionTasks:
         for task in result["tasks"]:
             farm_queue.bind(self.goals.records[task["id"]], task["target"], observed)
         self.refresh_log_orders(clean)
+        for task in clean["tasks"]:
+            self.confirm_route(task["id"])
         return result
+
+    def confirm_route(self, task_id):
+        # Only explicit resubmission acknowledges a detour. A teammate finishing
+        # a job or an unrelated board patch must not authorize an old trip.
+        record = self.goals.records.get(task_id, {})
+        if record.get("companion_deferred") == "outbound_route_review":
+            record["route_accepted"] = record.pop("route_review", None)
+            self.clear_task_deferrals(task_id)
 
     def refresh_log_orders(self, submitted):
         # A vanished ground stack restricts the immediate retry to nearby
@@ -2162,6 +2456,40 @@ class CompanionTasks:
 
     def next_action(self, observed):
         task, op, args = self._select_action(observed)
+        if self.survival_autonomy and not observed.get("escape") and not observed.get("guarding"):
+            # Only reconsider existing orders, once per task, with all normal combat checks.
+            for _ in range(len(self.plan["tasks"])):
+                if not task:
+                    break
+                if (op == "needs_replan" and args.get("reason") == "enemy_not_in_view"
+                        and task["target"].get("target_guid") and _flexible(task)
+                        and any(t["target"]["type"] == "attack" and _flexible(t)
+                                and task["id"] in t.get("depends_on", ()) for t in self.plan["tasks"])):
+                    self.defer_task(task["id"], "enemy_not_in_view")
+                elif op == "search" and (item := _incidental(task)):
+                    record = self.goals.records[task["id"]]
+                    if (self.clock() >= self.detour_cooldown.get(item, -1)
+                            and record.get("empty_detours", 0) < 4
+                            and not (observed.get("perception") or {}).get("hazards")
+                            and not _enters_web((observed.get("buddy") or {}).get("position") or {},
+                                                args, _nearby_webs(observed))):
+                        break
+                    self._abandon_detour(task)
+                else:
+                    break
+                task, op, args = self._select_action(observed)
+        if self.search.watch_supply and task and op in ("search", "move"):
+            encounters = self.search.goal_pressure(task["target"]) if task["target"]["type"]=="move_to" else 0
+            risk = _outbound_review(task, args, observed, encounters=encounters)
+            if risk:
+                record = self.goals.records[task["id"]]
+                accepted = record.get("route_accepted") or {}
+                if risk["contested"]:
+                    record["route_review"] = risk
+                    return task, "needs_replan", {"reason":"repeated_enemy_targeting"}
+                if any(risk[k] != accepted.get(k) for k in ("day", "phase", "late", "short_food","tight","encounters")):
+                    record["route_review"] = risk
+                    return task, "needs_replan", {"reason": "outbound_route_review"}
         if op == "collect" and "move" in capabilities(observed) and self.search.retry_deferred("@gather"):
             step = self.search.leave_pond_edge(observed)
             if step:
@@ -2182,19 +2510,45 @@ class CompanionTasks:
         x, z = site["x"], site["z"]
         distance = math.hypot(x-pos["x"],z-pos["z"])
         shore=self.search.shore_check(x,z)
-        if distance <= 20 and not shore:
+        webs = (_nearby_webs(observed) if self.survival_autonomy and _camp_trip(task["target"], observed)
+                else set())
+        if distance <= 20 and not shore and not _enters_web(pos, site, webs):
             return task, op, args
+        if webs:
+            points = [p for p in grid.get("points", ()) if not _enters_web(pos, p, webs)]
+            grid = dict(grid, points=points)
+            observed = dict(observed, perception=grid)
         self.search.observe(observed)
         stuck = self.search.building_stuck()
         leg = (self.search.building_exit(x,z,observed) if stuck else
                self.search.select_waypoint(x,z,observed,connected_only=bool(shore)))
+        recent = self.search.last_leg_result or {}
+        if (not shore and not stuck and recent.get("reason") == "search_point_unavailable"
+                and recent.get("point_id") in self.search.paused
+                and self.search.paused[recent["point_id"]] > self.search.clock()
+                and not grid.get("hazards") and not observed.get("escape")):
+            # A failed long approach may have gone stale. Prefer a short offered
+            # leg on connected land, while keeping the original alternate route.
+            short = self.search.select_waypoint(x, z, observed, max_distance=10, connected_only=True)
+            if short and math.hypot(short["x"]-x, short["z"]-z) < distance:
+                leg = short
         if leg is None and not shore and not stuck:
             # Prefer progress toward an unmapped building before a bounded sidestep.
             leg = self.search.approach_waypoint(x,z,observed)
             if leg is None:
                 trail = self.goals.records[task["id"]].get("waypoint_origins", ())
                 leg = self.search.building_detour(x,z,observed,trail)
-        if not leg:
+                record = self.goals.records[task["id"]]
+                hungry = self.search.hungry_return(x, z, observed)
+                origin = record.get("retrace_origin")
+                if (not leg and "move" in capabilities(observed)
+                        and task["target"]["type"] in ("visit_building", "return_home")
+                        and (not record.get("building_retrace_used") or
+                             hungry and origin and self.search.position and math.dist(origin,self.search.position)>=2)):
+                    step = self.search.building_retrace(x, z, observed, hungry=hungry)
+                    if step and not _enters_web(pos, step, webs):
+                        return task, "move", step
+        if not leg or _enters_web(pos, leg, webs):
             return task, "needs_replan", {"reason":"no_safe_building_waypoint"}
         return task, "search", dict(point_id=leg["id"],x=leg["x"],z=leg["z"],
                                     products=[],timeout_seconds=7)
@@ -2291,6 +2645,16 @@ class CompanionTasks:
             return None, "completed", {}
         eligible = [t for t in view["tasks"] if t["id"] in view["execution_task_ids"]]
         navigation = []
+        selected_search = None
+
+        def queue_search(task, args):
+            # Keep evaluating lower priorities for immediate local work. Their
+            # waypoint probes must not relabel the first leg as free travel.
+            nonlocal selected_search
+            if not navigation:
+                selected_search = (self.search.strategy, self.search.frontier_choice, self.search.food_choice)
+                navigation.append((task, "search", args))
+
         for task in eligible:
             target = task["target"]
             kind = target["type"]
@@ -2476,10 +2840,19 @@ class CompanionTasks:
                 building = next((r for r in (observed.get("places") or {}).get("buildings", []) if r["id"] == target["building_id"]), None)
                 if not building or building.get("status") in {"missing", "unavailable"}:
                     return task, "needs_replan", {"reason": "cookpot_missing_or_unavailable"}
+                row = camp_fixture(state, target["building_id"]) or {}
+                # Eating or handing off one ingredient invalidates the original
+                # order. Recheck every slot before committing food to a shared pot.
+                missing = None
+                if kind == "cook_meal" and not task.get("meal_started") and row.get("contents_known"):
+                    missing = Counter(target["ingredients"]) - camp_loaded(row)
+                    inventory = observed["buddy"].get("inventory") or {}
+                    for name, need in sorted(missing.items()):
+                        if inventory.get(name, 0) < need:
+                            return task, "needs_replan", {"reason": "meal_ingredient_missing:" + name}
                 if not building.get("arrived"):
                     navigation.append((task, "visit_building", {"building_id": target["building_id"]}))
                     continue
-                row = camp_fixture(state, target["building_id"]) or {}
                 if kind == "harvest_meal":
                     error = harvest_error(row, target["product"])
                     if error:
@@ -2487,18 +2860,15 @@ class CompanionTasks:
                     return task, "harvest_meal", {"building_id": target["building_id"], "product": target["product"]}
                 if task.get("meal_started"):
                     if row.get("phase") == "ready":
+                        if row.get("product") and row["product"] != target["product"]:
+                            return task, "needs_replan", {"reason": "meal_product_mismatch"}
                         return task, "harvest_meal", {"building_id": target["building_id"], "product": target["product"]}
                     navigation.append((task, "waiting", {}))
                     continue
-                if not row.get("contents_known"):
+                if missing is None:
                     return task, "needs_replan", {"reason": "cookpot_unavailable"}
-                missing = Counter(target["ingredients"]) - camp_loaded(row)
                 if missing:
-                    inv = observed["buddy"].get("inventory") or {}
-                    prefab = next((name for name, need in sorted(missing.items()) if need > 0 and inv.get(name, 0) > 0), None)
-                    if not prefab:
-                        first = next(name for name, need in sorted(missing.items()) if need > 0)
-                        return task, "needs_replan", {"reason": "meal_ingredient_missing:" + first}
+                    prefab = min(missing)
                     return task, "cook_load", {"building_id": target["building_id"], "prefab": prefab}
                 return task, "start_meal", {"building_id": target["building_id"], "product": target["product"]}
             if kind == "ignite_tree":
@@ -2584,6 +2954,14 @@ class CompanionTasks:
                 roast_monster = (kind == "eat" and target["prefab"] == "cookedmonstermeat"
                                  and not any(f.get("prefab") == "cookedmonstermeat" for f in observed.get("foods") or ())
                                  and any(f.get("prefab") == "monstermeat" for f in observed.get("foods") or ()))
+                raw_crop = None
+                if (kind == "eat" and target["prefab"] in ("tomato_cooked", "potato_cooked")
+                        and observed.get("can_roast_produce") is True and not observed.get("is_self")):
+                    carried = {f.get("prefab") for f in observed.get("foods") or () if not f.get("container_guid")}
+                    raw = target["prefab"].removesuffix("_cooked")
+                    if (target["prefab"] not in carried and raw in carried
+                            and (observed["buddy"].get("inventory") or {}).get(raw)):
+                        raw_crop = raw
                 if roast_cap:
                     actor = observed["buddy"]
                     raw_cap = target["prefab"].removesuffix("_cooked")
@@ -2596,7 +2974,7 @@ class CompanionTasks:
                     if (observed.get("can_roast_acorn") is not True or observed.get("is_self")
                             or not (observed["buddy"].get("inventory") or {}).get("acorn")):
                         return task, "needs_replan", {"reason": "food_not_carried_or_inedible:acorn"}
-                elif kind == "eat" and not roast_monster and not any(row.get("prefab") == target["prefab"] for row in observed.get("foods", [])):
+                elif kind == "eat" and not roast_monster and not raw_crop and not any(row.get("prefab") == target["prefab"] for row in observed.get("foods", [])):
                     return task, "needs_replan", {"reason": "food_not_carried_or_inedible:" + target["prefab"]}
                 if kind == "heal" and not any(row.get("prefab") == target["prefab"] for row in observed.get("healers", [])):
                     return task, "needs_replan", {"reason": "healer_not_carried:" + target["prefab"]}
@@ -2622,11 +3000,11 @@ class CompanionTasks:
                         if "search" in capabilities(observed):
                             leg = self.search.select_waypoint(tpos[0], tpos[1], observed)
                             if leg:
-                                navigation.append((task, "search", {"point_id": leg["id"], "x": leg["x"], "z": leg["z"],
-                                    "products": [], "timeout_seconds": 8}))
+                                queue_search(task, {"point_id": leg["id"], "x": leg["x"], "z": leg["z"],
+                                                    "products": [], "timeout_seconds": 8})
                                 continue
                         return task, "needs_replan", {"reason": "target_buddy_out_of_range"}
-                roast = roast_nut or roast_cap or roast_monster or (kind=="eat" and target["prefab"] in ROAST_ONLY_MEATS)
+                roast = roast_nut or roast_cap or roast_monster or bool(raw_crop) or (kind=="eat" and target["prefab"] in ROAST_ONLY_MEATS)
                 # Lua validates the cooker again at execution and fails closed if it is gone.
                 if roast and observed.get("is_self"):
                     return task,"needs_replan",{"reason":"need_lit_fire"}
@@ -2642,11 +3020,17 @@ class CompanionTasks:
                 # The board may release a dependency after its progress pass
                 # in the same observation. There is no receipt key yet then.
                 record.setdefault("transfer_key", uuid.uuid4().hex)
-                if roast and target["count"]>1:
+                # Managed potatoes already use native COOK on older servers too.
+                # Each serving needs a distinct receipt, even after a cooked stack runs out.
+                single = roast or record.get("single_roasts") or (
+                    kind == "eat" and not observed.get("is_self") and (
+                        target["prefab"] == "potato" or
+                        (target["prefab"] in ("potato_cooked", "tomato_cooked") and observed.get("can_roast_produce") is True)))
+                if single and target["count"]>1:
                     record["single_roasts"] = True
-                portion = raw_cap if roast_cap else "monstermeat" if roast_monster else target["prefab"]
+                portion = raw_cap if roast_cap else "monstermeat" if roast_monster else raw_crop or target["prefab"]
                 return task, kind, {"prefab": portion,
-                                   "total_count": 1 if roast else target["count"] - len(record.get("side_meals", ())),
+                                   "total_count": 1 if single else target["count"] - len(record.get("side_meals", ())),
                                    "task_key": record["transfer_key"],
                                    **({"container_guid": target["container_guid"]} if kind in STORAGE_TARGETS else {}),
                                    **({"roast_nearby": True} if roast or (kind=="eat" and task["id"].startswith("0_snack_")
@@ -2821,8 +3205,8 @@ class CompanionTasks:
                                 and t["target"]["prefab"] not in excluded_products))[:6]
                             products = self.search.inventory_stops(products)
                             remaining = 8 if self.search.strategy == "known_source" else task["search_budget_seconds"] - record["seconds"]
-                            navigation.append((task, "search", {"point_id": point["id"], "x": point["x"], "z": point["z"],
-                                "products": products, "timeout_seconds": max(.2, min(8, remaining))}))
+                            queue_search(task, {"point_id": point["id"], "x": point["x"], "z": point["z"],
+                                                "products": products, "timeout_seconds": max(.2, min(8, remaining))})
                         else:
                             if self.search.select(target["prefab"], observed, source_prefabs=sp, mode="frontier_only"):
                                 self.goals.suspend_search(task["id"])
@@ -2843,8 +3227,8 @@ class CompanionTasks:
                 if point:
                     products = list(target.get("stop_on_products") or [])[:6]
                     remaining = task["search_budget_seconds"] - record["seconds"]
-                    navigation.append((task, "search", {"point_id": point["id"], "x": point["x"], "z": point["z"],
-                        "products": products, "timeout_seconds": max(.2, min(8, remaining))}))
+                    queue_search(task, {"point_id": point["id"], "x": point["x"], "z": point["z"],
+                                        "products": products, "timeout_seconds": max(.2, min(8, remaining))})
                 else:
                     if self.search.select_explore(
                         observed, survey=survey_band(task), direction=target.get("direction"),
@@ -2940,6 +3324,17 @@ class CompanionTasks:
             if kind == "move_to":
                 pos = (observed.get("buddy") or {}).get("position") or {}
                 record = self.goals.records[task["id"]]
+                if (record.get("contested_move_until", -math.inf) > self.clock()
+                        or (self.search.position and math.dist(self.search.position, (target["x"], target["z"])) <= 20
+                            and self.search._crosses_detour(target, pursuit_only=True))):
+                    self.search.observe(observed)
+                    step = (self.search.pursuit_detour(target["x"], target["z"], observed)
+                            if "search" in capabilities(observed) else None)
+                    if not step:
+                        return task, "needs_replan", {"reason": "repeated_enemy_targeting"}
+                    queue_search(task, dict(point_id=step["id"], x=step["x"], z=step["z"],
+                                            products=[], timeout_seconds=8))
+                    continue
                 previous = record.pop("check_move_origin", None)
                 if previous and number(pos.get("x")) and number(pos.get("z")):
                     displacement = math.hypot(pos["x"]-previous[0],pos["z"]-previous[1])
@@ -2957,10 +3352,17 @@ class CompanionTasks:
                         and "search" in capabilities(observed)):
                     point = self.search.select_waypoint(target["x"], target["z"], observed,
                                                         connected_only=bool(shore))
+                    if point and _repeated_forage_leg(task, record, point, pos):
+                        return task, "needs_replan", {"reason": "move_arrival_without_progress"}
                     if point:
-                        navigation.append((task, "search", {"point_id": point["id"], "x": point["x"], "z": point["z"],
-                            "products": [], "timeout_seconds": 8}))
+                        queue_search(task, {"point_id": point["id"], "x": point["x"], "z": point["z"],
+                                            "products": [], "timeout_seconds": 8})
                         continue
+                    if (not shore and "move" in capabilities(observed)
+                            and self.search.hungry_return(target["x"],target["z"],observed)):
+                        step = self.search.building_retrace(target["x"],target["z"],observed,hungry=True)
+                        if step:
+                            return task, "move", step
                     return task, "needs_replan", {"reason": "distant_move_to_unreachable"}
                 move_args = {k: target[k] for k in ("x", "z")}
                 # Preserve precise approaches. A 2.5-unit acknowledgement can
@@ -2977,4 +3379,6 @@ class CompanionTasks:
                 continue
             if kind in {"follow", "stay"}:
                 navigation.append((task, kind, {}))
+        if selected_search is not None:
+            self.search.strategy, self.search.frontier_choice, self.search.food_choice = selected_search
         return navigation[0] if navigation else (None, "idle", {})

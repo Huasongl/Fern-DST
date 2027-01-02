@@ -219,6 +219,17 @@ def _lighting(obs):
     }
 
 
+def _hunt_notes(notes):
+    # Leave room for each supply source before repeated sightings fill the budget.
+    sites = [p for p in notes if p.get("prefab") in CLUES | PREY]
+    first = {}
+    for p in sites:
+        first.setdefault(p["prefab"], p)
+    priority = [first[k] for k in ("tallbirdnest", "beefalo", "spiderden", "pond") if k in first]
+    return [_fields(p, "prefab x z seen_day day resources")
+            for p in (priority + [p for p in sites if p not in priority])[:10]]
+
+
 def hunt_and_safety(obs, board=None):
     """Map memory can guide a revisit, never stand in for a live target or loot."""
     actor = obs.get("buddy") or {}
@@ -251,8 +262,7 @@ def hunt_and_safety(obs, board=None):
     if any(g.get("usable") is False or g.get("耐久低") for g in worn or helms):
         alerts.append("头盔破损或耐久低")
     return {
-        "历史目击需复查": [_fields(p, "prefab x z seen_day day") for p in world_map.get("field_notes") or ()
-                     if p.get("prefab") in CLUES | PREY][:10],
+        "历史目击需复查": _hunt_notes(world_map.get("field_notes") or ()),
         "现场地标": [_fields(p, "prefab guid distance x z") for p in sight.get("pois") or ()
                  if p.get("prefab") in CLUES][:10],
         "可见金矿": [_fields(t, "prefab guid distance x z") for t in obs.get("work_targets") or ()

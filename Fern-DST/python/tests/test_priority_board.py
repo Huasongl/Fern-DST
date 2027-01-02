@@ -115,6 +115,23 @@ class GoalTests(unittest.TestCase):
         self.assertEqual(t["search_spent"]["distance"], 0)
         self.assertEqual(t["search_retry"]["total_distance"], 9)
 
+    def test_repeated_budget_exhaustion_backs_off_but_local_find_resumes(self):
+        clock = [0.]
+        runtime = PriorityBoardExecutor(clock=lambda: clock[0])
+        nav = ExplorationExecutor()
+        s = state()
+        goals = board(task("grass", "cutgrass", focus=True, search_budget_seconds=10))
+        runtime.choose(goals, s, NAV, nav)
+        clock[0] = 11
+        runtime.view(goals,s)
+        clock[0] = 27
+        self.assertIsNotNone(runtime.choose(goals,s,NAV,nav))
+        clock[0] = 38
+        runtime.view(goals,s)
+        clock[0] = 54
+        self.assertEqual(runtime.view(goals,s)["tasks"][0]["blocked_reason"], "search_budget_exhausted")
+        self.assertEqual(runtime.choose(goals,s,{"grass":collect("cutgrass")},nav)[1], "grass")
+
     def test_new_local_source_resumes_during_budget_cooldown(self):
         clock = [0.]; runtime = PriorityBoardExecutor(clock=lambda: clock[0]); nav = ExplorationExecutor()
         s = state(); goals = board(task("grass", "cutgrass", focus=True, search_budget_seconds=10))

@@ -32,6 +32,156 @@ class MealValue(unittest.TestCase):
         a.o["camp_work"] = dict(available=True, fixtures=[fx], meals=catalog())
         return a
 
+    def test_day11_food_tradeoffs_follow_vitals_and_diet(self):
+        from team_capabilities.planning.character_play import character_play
+        a = self.kitchen(tomato=1, potato=2, sanity=45)
+        a.b.update(prefab="wickerbottom", hunger=28)
+        a.o.update(can_roast_produce=True, foods=[
+            dict(prefab="tomato", count=1, hunger_delta=12.5, health_delta=3, sanity_delta=0),
+            dict(prefab="potato", count=2, hunger_delta=12.5, health_delta=-3, sanity_delta=-5)])
+        def hint():
+            return character_play(dict(observation=a.o))["个人用餐参考"]
+        key = "每份饱食生命理智（已扣溢出）"
+        tomato, potato = hint()[key]
+        self.assertEqual(tomato["生吃"], tomato["烤熟按新鲜估算"])
+        self.assertEqual(potato["生吃"], [12.5, -3, -5])
+        self.assertEqual(potato["烤熟按新鲜估算"], [25, 0, 0])
+        self.assertIn("兼顾理智", hint())
+        a.b.update(prefab="wilson", health=97, hunger=149)
+        a.o["foods"][0].update(freshness="stale", health_delta=1.5)
+        a.o["refueling"] = dict(targets=[dict(lit=True, prefab="firepit", distance=2.54)])
+        self.assertTrue(hint()["三格内见热火"])
+        self.assertEqual(hint()[key][0]["生吃"], [1, 1.5, 0])
+        self.assertEqual(hint()[key][0]["烤熟按新鲜估算"], [1, 20, 0])
+        a.b.update(prefab="wathgrithr")
+        a.o["foods"] = []
+        self.assertNotIn("个人用餐参考", character_play(dict(observation=a.o)))
+
+    def test_cooked_tomato_reserves_only_the_missing_serving(self):
+        from team_capabilities.perception.buddy_household import _claim
+        a = self.kitchen(tomato=2, tomato_cooked=1)
+        a.o["can_roast_produce"] = True
+        job = dict(target=dict(type="eat", prefab="tomato_cooked", count=2))
+        self.assertEqual(_claim(job, a.o), {"tomato": 1, "tomato_cooked": 1})
+
+    def test_dinner_forecast_allows_one_spare_pot_before_the_queue(self):
+        from team_capabilities.food.buddy_kitchen import evening_kitchen
+        a = self.kitchen(cutstone=3, twigs=8, charcoal=6)
+        a.o["places"]["home"] = dict(id="home", x=0, z=0)
+        a.o["world"].update(phase="day", world_id="world")
+        a.o["recipes"]["cookpot"].update(ready=True, supported=True, placement=True)
+        a.o["capabilities"].append("place")
+        free = dict(cutstone=3, twigs=6, charcoal=6)
+        crew = dict(buddy1=dict(verified=True, available=free), buddy2=dict(verified=True))
+        hh = dict(complete=True, members=crew, available=free, camp_counts=dict(cookpot=1), world_id="world")
+        rows = dict(buddy1=dict(observation=a.o, household=hh), buddy2={})
+        site = evening_kitchen(rows)["第二口锅"]["可选建造"]["buddy1"]
+        self.assertGreater((site["x"]-2)**2 + (site["z"]-3)**2, site["radius"]**2)
+        free["twigs"] -= 1
+        self.assertEqual(evening_kitchen(rows)["第二口锅"]["可调配还差"], {"twigs": 1})
+        crew["buddy1"]["jobs"] = [dict(kind="structure", prefab="cookpot")]
+        self.assertIn("已安排", evening_kitchen(rows)["第二口锅"])
+        hh["camp_counts"]["cookpot"] = 2
+        self.assertNotIn("第二口锅", evening_kitchen(rows))
+
+    def shared_pot(self):
+        a = self.kitchen(smallmeat=1, berries_juicy=3)
+        self.assertEqual(a.plan()["product"], "meatballs")
+        task = a.board["tasks"][0]
+        task.update(id="d10_nina_meatballs", depends_on=["buddy1:d10_cook_meatballs"])
+        done = set()
+        c = test_solo_kitchen.CompanionTasks(team_completed_provider=lambda: done)
+        c.adopt(dict(a.board, day=a.o["world"]["day"]), a.o)
+        return a, c, done
+
+    def test_day10_cook_can_collect_after_previous_cook_changes_plans(self):
+        a, c, done = self.shared_pot()
+        dep = "buddy1:d10_cook_meatballs"
+        self.assertEqual(c.view(a.o)["tasks"][0]["blocked_reason"], "dependencies: " + dep)
+        done.add(dep)
+        fx = a.o["camp_work"]["fixtures"][0]
+        for _ in range(4):
+            t, op, args = c.next_action(a.o)
+            self.assertEqual(op, "cook_load")
+            item = args["prefab"]
+            fx["items"].append(dict(prefab=item, count=1))
+            a.bag[item] -= 1
+            c.on_result(t["id"], dict(op=op, status="completed", reason="one_item_transferred"), a.o)
+        t, op, args = c.next_action(a.o)
+        self.assertEqual(op, "start_meal")
+        c.on_result(t["id"], dict(op=op, status="completed", reason="pot_started",
+                                  data=dict(cook_seconds=15)), a.o)
+        done.clear()  # The previous cook starts gathering; their old board is gone.
+        fx.update(phase="unavailable", items=[])
+        self.assertEqual(c.view(a.o)["tasks"][0]["status"], "maintaining")
+        a.o["version"] += 16
+        fx.update(phase="ready", product="meatballs")
+        t, op, args = c.next_action(a.o)
+        self.assertEqual((op, args["product"]), ("harvest_meal", "meatballs"))
+        c.on_result(t["id"], dict(op=op, status="completed", reason="meal_harvested:meatballs"), a.o)
+        self.assertEqual(c.view(a.o)["status"], "completed")
+        self.assertEqual(c.plan["tasks"][0]["depends_on"], [dep])
+
+    def test_pot_release_does_not_unlock_another_order_or_new_prerequisite(self):
+        a, c, done = self.shared_pot()
+        done.add("buddy1:d10_cook_meatballs")
+        self.assertEqual(c.next_action(a.o)[1], "cook_load")
+        done.clear()
+        c.plan["tasks"][0]["depends_on"].append("buddy2:bring_food")
+        self.assertEqual(c.view(a.o)["tasks"][0]["blocked_reason"], "dependencies: buddy2:bring_food")
+        fresh = dict(a.board["tasks"][0], id="new_meal", depends_on=["buddy1:d10_cook_meatballs"])
+        c.adopt(dict(day=a.o["world"]["day"], goal="下一锅", tasks=[fresh],
+                     cancel_task_ids=["d10_nina_meatballs"]), a.o)
+        self.assertEqual(c.view(a.o)["tasks"][0]["blocked_reason"], "dependencies: buddy1:d10_cook_meatballs")
+
+    def test_previous_cook_leaving_mid_load_still_requires_actual_ingredients(self):
+        a, c, done = self.shared_pot()
+        done.add("buddy1:d10_cook_meatballs")
+        task, op, args = c.next_action(a.o)
+        self.assertEqual(op, "cook_load")
+        fx = a.o["camp_work"]["fixtures"][0]
+        fx["items"] = [dict(prefab=args["prefab"], count=1)]
+        a.bag[args["prefab"]] -= 1
+        c.on_result(task["id"], dict(op=op, status="completed", reason="one_item_transferred"), a.o)
+        done.clear()
+        self.assertEqual(c.next_action(a.o)[1], "cook_load")
+        a.bag["berries_juicy"] = 0
+        self.assertEqual(c.next_action(a.o)[2]["reason"], "meal_ingredient_missing:berries_juicy")
+
+    def test_order_cannot_take_a_different_dish_after_previous_cook_leaves(self):
+        a, c, done = self.shared_pot()
+        done.add("buddy1:d10_cook_meatballs")
+        fx = a.o["camp_work"]["fixtures"][0]
+        fx["items"] = [dict(prefab="berries_juicy", count=3), dict(prefab="smallmeat", count=1)]
+        task, op, args = c.next_action(a.o)
+        self.assertEqual(op, "start_meal")
+        c.on_result(task["id"], dict(op=op, status="completed", reason="pot_started"), a.o)
+        done.clear()
+        fx.update(phase="ready", items=[], product="frogglebunwich")
+        self.assertEqual(c.next_action(a.o)[1:], ("needs_replan", dict(reason="meal_product_mismatch")))
+
+    def test_recheck_recipe_when_a_meal_was_eaten_before_cooking(self):
+        for consumed in ("froglegs", "berries"):
+            with self.subTest(consumed=consumed):
+                a = self.kitchen(froglegs=1, berries=3)
+                self.assertEqual(a.plan()["product"], "meatballs")
+                c = test_solo_kitchen.CompanionTasks()
+                c.adopt(test_solo_kitchen.validate_plan(a.board, a.f.row), a.o)
+                a.bag[consumed] -= 1
+                action = c.next_action(a.o)
+                self.assertEqual(action[1], "needs_replan")
+                self.assertEqual(action[2]["reason"], "meal_ingredient_missing:" + consumed)
+                self.assertEqual(a.o["camp_work"]["fixtures"][0]["items"], [])
+
+    def test_already_loaded_ingredients_are_credited_once(self):
+        a = self.kitchen(froglegs=1, berries=3)
+        self.assertEqual(a.plan()["product"], "meatballs")
+        c = test_solo_kitchen.CompanionTasks()
+        c.adopt(test_solo_kitchen.validate_plan(a.board, a.f.row), a.o)
+        a.bag["berries"] = 1
+        a.o["camp_work"]["fixtures"][0]["items"] = [dict(prefab="berries", count=2)]
+        self.assertEqual(c.next_action(a.o)[1], "cook_load")
+
     def test_native_catalog_matches_predictor_and_both_allowlists(self):
         self.assertEqual(SAFE_MEALS, CAMP_WORK_SAFE_MEALS)
         self.assertEqual({m["product"] for m in catalog()}, SAFE_MEALS)

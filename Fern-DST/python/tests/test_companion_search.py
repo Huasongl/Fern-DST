@@ -41,7 +41,325 @@ def board(*tasks):
     return validate_board({"goal": "Gather resources", "reply": "我去找资源。", "tasks": list(tasks or [task()])}, 1)
 
 
+class SurvivalDetours(unittest.TestCase):
+    def runtime(self, *jobs, role="wickerbottom", auto=True):
+        o = observation()
+        o["buddy"].update(prefab=role, inventory={}, health=125, health_max=125)
+        o["capabilities"] += ["combat", "visit_building", "home"]
+        o.update(places=dict(home=dict(id="home:1", x=-14, z=0),
+                             buildings=[dict(id="building:10", prefab="farm_plow",
+                                             status="known", x=-15, z=0)]),
+                 enemies=[dict(guid=33, prefab="frog", distance=4)], equipment=[])
+        rt = CompanionTasks()
+        rt.survival_autonomy = auto
+        rt.adopt(board(*jobs), o)
+        return rt, o
+
+    def hunt(self, key, guid, *deps):
+        return dict(id=key, title=key, depends_on=list(deps), target=dict(type="attack", target_guid=guid, count=1))
+
+    def test_lost_prey_chain_without_fake_kill(self):
+        for role in ("wendy", "wickerbottom", "wathgrithr", "wilson"):
+            rt, o = self.runtime(self.hunt("spider", 11), self.hunt("frog1", 22, "spider"),
+                                 self.hunt("frog2", 33, "frog1"), role=role)
+            rt.defer_task("spider", "action_failed:enemy_unavailable")
+            t, op, args = rt.next_action(o)
+            self.assertEqual((op, args.get("target_guid")), ("attack", 33))
+            self.assertFalse(rt.goals.records["spider"]["done"])
+            self.assertFalse(rt.goals.records["frog1"]["done"])
+            self.assertEqual(rt.plan["tasks"][2]["depends_on"], ["frog1"])
+
+    def test_manual_attack_low_health_real_prerequisite_and_retreat(self):
+        orders = self.hunt("spider", 11), self.hunt("frog2", 33, "spider")
+        rt, o = self.runtime(*orders, auto=False)
+        rt.defer_task("spider", "action_failed:enemy_unavailable")
+        self.assertNotEqual(rt.next_action(o)[1], "attack")
+        rt, o = self.runtime(*orders)
+        o["buddy"]["health"] = 14
+        self.assertEqual(rt.next_action(o)[2].get("reason"), "low_health_retreat")
+        rt, o = self.runtime(task(), self.hunt("spider", 11, "grass"), orders[1])
+        rt.defer_task("spider", "action_failed:enemy_unavailable")
+        self.assertNotEqual(rt.next_action(o)[1], "attack")
+        rt, o = self.runtime(*orders)
+        rt.defer_task("spider", "low_health_retreat")
+        self.assertNotEqual(rt.next_action(o)[1], "attack")
+
+    def errand(self, **kw):
+        back = dict(id="farm", title="farm", depends_on=["flowers"],
+                    target=dict(type="visit_building", building_id="building:10"))
+        return self.runtime(task("flowers", "petals", focus=True), back, **kw)
+
+    def test_escape_between_successful_legs_releases_farm_not_distant_visit(self):
+        for role in ("wendy", "wickerbottom", "wathgrithr", "wilson"):
+            rt, o = self.errand(role=role)
+            t, op, args = rt.next_action(o)
+            self.assertEqual(op, "search")
+            rt.note_action(t, op, args)
+            rt.on_result(t["id"], dict(reason="search_leg_arrived", status="completed"), o)
+            rt.view(dict(o, escape=dict(status="escaping", threat_prefab="spider")))
+            self.assertEqual(rt.next_action(o)[1], "visit_building")
+            self.assertFalse(rt.goals.records["flowers"]["done"])
+            o["places"]["buildings"][0]["x"] = 113
+            self.assertNotEqual(rt.next_action(o)[1], "visit_building")
+
+    def test_direct_interruption_short_empty_run_and_manual_control(self):
+        for auto, interrupted in ((False, True), (True, True), (True, False)):
+            rt, o = self.errand(auto=auto)
+            for i in range(1 if interrupted else 4):
+                t, op, args = rt.next_action(o)
+                self.assertEqual(op, "search")
+                rt.note_action(t, op, args)
+                action = (dict(reason="enemy_targeting", status="interrupted") if interrupted
+                          else dict(reason="search_leg_arrived", status="completed"))
+                rt.on_result(t["id"], action, o)
+            self.assertEqual(rt.next_action(o)[1], "visit_building" if auto else "search")
+
+    def test_return_after_collection_does_not_cut_between_two_live_dens(self):
+        rt, o = self.errand()
+        o["places"]["home"].update(x=-426, z=-94)
+        o["places"]["buildings"][0].update(x=-423.5, z=-89.67)
+        relocate(o, -324, -200)
+        o["perception"]["pois"] = [
+            dict(prefab="spiderden", x=-319, z=-193), dict(prefab="spiderden", x=-342, z=-190)]
+        rt.defer_task("flowers", "optional_search_unsafe")
+        task, op, step = rt.next_action(o)
+        self.assertEqual((task["id"], op), ("farm", "search"))
+        self.assertLess(step["x"], -324)
+        self.assertLessEqual(step["z"], -200)
+        self.assertFalse(rt.goals.records["flowers"]["done"])
+
+    def test_hunt_with_first_target_gone_still_requires_real_loot(self):
+        rt, o = self.runtime(self.hunt("frog1", 11), self.hunt("frog2", 33, "frog1"),
+                             task("loot", "froglegs", depends_on=["frog1"]))
+        t, op, args = rt.next_action(o)
+        self.assertEqual((t["id"], op, args["target_guid"]), ("frog2", "attack", 33))
+        self.assertNotIn("loot", rt.view(o)["execution_task_ids"])
+        self.assertEqual(rt.view(o)["tasks"][1]["depends_on"], ["frog1"])
+
+
 class SearchTasksTests(unittest.TestCase):
+    def test_automatic_food_probe_does_not_restart_over_return_trip(self):
+        for role, food in (("wickerbottom", "berries_juicy"), ("wathgrithr", "froglegs"),
+                           ("wendy", "berries")):
+            with self.subTest(role=role):
+                o = observation()
+                o["buddy"]["prefab"] = role
+                clock = [0.]
+                runtime = CompanionTasks(clock=lambda: clock[0])
+                probe = dict(id="0_snack_probe", title="probe", priority=1, focus=True,
+                             search_budget_seconds=14, search_budget_distance=60,
+                             target=dict(type="explore", cells=5, stop_on_products=[food]))
+                back = dict(id="back", title="back", priority=2, target=dict(type="move_to", x=-16, z=0))
+                runtime.adopt(board(probe, back), o)
+                first, op, args = runtime.next_action(o)
+                self.assertEqual((first["id"], op), ("0_snack_probe", "search"))
+                runtime.note_action(first, op, args)
+                clock[0] = 14
+                runtime.on_result(first["id"], dict(status="completed", reason="search_leg_arrived"), o)
+                for moment in (15, 30, 65, 120):
+                    clock[0] = moment
+                    view = runtime.view(o)
+                    self.assertEqual(view["execution_task_ids"], ["back"])
+                    self.assertEqual(view["tasks"][0]["search_retry"]["attempt"], 1)
+                    self.assertEqual(runtime.next_action(o)[0]["id"], "back")
+                o["nearby"] = [dict(guid=42, prefab=food, product=food, distance=1, x=1, z=0)]
+                o["version"] += 1
+                seen = runtime.view(o)["tasks"][0]
+                self.assertEqual((seen["status"], seen["found_product"]), ("done", food))
+
+    def test_planned_product_survey_still_retries_after_cooldown(self):
+        o = observation()
+        clock = [0.]
+        runtime = CompanionTasks(clock=lambda: clock[0])
+        runtime.adopt(board(dict(id="scout", title="scout", search_budget_seconds=14,
+                                 target=dict(type="explore", cells=5, stop_on_products=["berries"]))), o)
+        runtime.note_action(*runtime.next_action(o))
+        clock[0] = 14
+        runtime.on_result("scout", dict(status="completed", reason="search_leg_arrived"), o)
+        self.assertEqual(runtime.view(o)["tasks"][0]["blocked_reason"], "search_budget_exhausted")
+        clock[0] = 30
+        self.assertEqual(runtime.view(o)["tasks"][0]["search_retry"]["attempt"], 2)
+
+    def test_carrot_search_keeps_budget_with_farm_waypoint_on_same_board(self):
+        clock = [0.]
+        o = observation()
+        o["buddy"]["prefab"] = "wickerbottom"
+        runtime = CompanionTasks(clock=lambda: clock[0])
+        runtime.adopt(board(task("carrots", "carrot", priority=2, search_budget_seconds=20,
+                                 search_budget_distance=60),
+                            dict(id="farm", title="farm", priority=3,
+                                 target=dict(type="move_to", x=80, z=0))), o)
+
+        def farm_leg(*args, **kwargs):
+            runtime.search.strategy = "waypoint"
+            return dict(id="4:0", x=16, z=0)
+
+        with patch.object(runtime.search, "select_waypoint", side_effect=farm_leg) as probe:
+            for _ in range(5):
+                chosen, op, args = runtime.next_action(o)
+                if chosen["id"] == "farm":  # No next search leg fits the remaining budget.
+                    break
+                self.assertEqual((chosen["id"], op), ("carrots", "search"))
+                runtime.note_action(chosen, op, args)
+                self.assertNotEqual(runtime.search.inflight["strategy"], "waypoint")
+                clock[0] += 4
+                relocate(o, args["x"], args["z"])
+                runtime.on_result("carrots", dict(status="completed", reason="search_leg_arrived"), o)
+                if runtime.goals.records["carrots"]["blocked"]:
+                    break
+            self.assertTrue(probe.called)
+            progress = runtime.goals.records["carrots"]
+            self.assertGreater(progress["distance"], 0)
+            self.assertEqual(progress["seconds"], clock[0])
+            self.assertEqual(progress["blocked"], "search_budget_exhausted")
+            self.assertEqual(runtime.next_action(o)[0]["id"], "farm")
+
+    def test_outbound_review_after_fire_does_not_assume_arrival(self):
+        for role in ("wickerbottom", "wathgrithr", "wendy"):
+            with self.subTest(role=role):
+                o = observation()
+                relocate(o, -412, -92)
+                o["buddy"].update(prefab=role, hunger=10)
+                o["places"] = dict(home=dict(x=-426, z=-94))
+                o["world"] = dict(day=1, phase="dusk", seconds_until_next_phase=19)
+                job = dict(id="edge", title="scout", target=dict(type="move_to", x=-341, z=-150))
+                runtime = CompanionTasks()
+                runtime.adopt(board(job), o)
+                runtime.search.watch_supply = True
+                with patch.object(runtime.search, "select_waypoint", return_value=dict(id="-100:-26", x=-400, z=-104)):
+                    chosen, op, args = runtime.next_action(o)
+                    self.assertEqual((op, args["reason"]), ("needs_replan", "outbound_route_review"))
+                    runtime.defer_task(chosen["id"], args["reason"])
+                    view = runtime.view(o)["tasks"][0]
+                    self.assertEqual(view["status"], "blocked")
+                    self.assertTrue(view["route_review"]["late"])
+                    self.assertTrue(view["route_review"]["short_food"])
+                    runtime.adopt(board(task("nearby", "twigs", allow_search=False)), o)
+                    self.assertEqual(runtime.goals.records["edge"]["blocked"], "outbound_route_review")
+                    runtime.adopt(board(job), o)
+                    self.assertEqual(runtime.next_action(o)[1], "search")
+                    o["world"]["phase"] = "night"
+                    self.assertEqual(runtime.next_action(o)[1], "needs_replan")
+                    runtime.search.watch_supply = False
+                    self.assertEqual(runtime.next_action(o)[1], "search")
+
+    def test_trip_budget_uses_held_food_and_spares_inward_travel_and_local_picks(self):
+        from executor.companion_tasks import _outbound_review
+        o = observation()
+        o["buddy"].update(hunger=12, inventory=dict(meatballs=1))
+        o["places"] = dict(home=dict(x=0, z=0))
+        o["world"] = dict(day=1, phase="day")
+        relocate(o, 200, 0)
+        ice = task("ice", "ice")
+        self.assertIsNone(_outbound_review(ice, dict(x=184,z=0), o))
+        self.assertIsNone(_outbound_review(ice, dict(x=202,z=0), o))
+        step = dict(x=216, z=0)
+        self.assertTrue(_outbound_review(ice, step, o)["short_food"])
+        o["foods"] = [dict(prefab="meatballs", hunger_delta=62.5, sanity_delta=5, health_delta=3)]
+        self.assertIsNone(_outbound_review(ice, step, o))
+        o["foods"][0]["freshness"] = "spoiled"
+        self.assertTrue(_outbound_review(ice, step, o)["short_food"])
+        o["escape"] = dict(threat_prefab="hound")
+        self.assertIsNone(_outbound_review(ice, step, o))
+
+    def test_dusk_hunt_changes_landing_and_task_id_but_not_danger_area(self):
+        from copy import deepcopy
+        clock=[10.]
+        o=observation()
+        o.update(buddy_id="buddy4",world=dict(world_id="farm",day=12,phase="dusk",seconds_until_next_phase=150))
+        o["buddy"].update(hunger=80,hunger_max=120)
+        o["places"]=dict(home=dict(x=-426,z=-94))
+        relocate(o,-334,-169)
+        runtime=CompanionTasks(clock=lambda:clock[0])
+        job=dict(id="spiders",title="南边",target=dict(type="move_to",x=-352,z=-200))
+        runtime.adopt(board(job),o)
+        runtime.search.autonomous_travel=True
+        runtime.view(o)
+        for x,z,status in [(-336,-184,"interrupted"),(-340,-176,"failed")]:
+            runtime.note_action(job,"search",dict(point_id=f"{x}:{z}",x=x,z=z,products=[]))
+            runtime.on_result(job["id"],dict(status=status,reason="enemy_targeting"),o)
+            clock[0]+=5
+        renamed=dict(id="pond",title="塘边",target=dict(type="move_to",x=-348,z=-200))
+        runtime=deepcopy(runtime)
+        runtime.adopt(dict(board(renamed),cancel_task_ids=["spiders"]),o)
+        runtime.search.watch_supply=True
+        with patch.object(runtime.search,"select_waypoint",return_value=dict(id="other",x=-328,z=-180)):
+            self.assertEqual(runtime.next_action(o)[1:],("needs_replan",dict(reason="repeated_enemy_targeting")))
+            self.assertEqual(runtime.search.goal_pressure(dict(x=-430,z=-91)),0)
+            clock[0]+=46
+            self.assertEqual(runtime.next_action(o)[1],"search")
+            runtime.search.note_contested_goal(renamed["target"])
+            o["buddy_id"]="buddy1"
+            runtime.search.observe(o)
+            self.assertEqual(runtime.search.goal_pressure(renamed["target"]),0)
+
+    def test_pursuit_survives_new_board_but_not_expiry_or_world_change(self):
+        from copy import deepcopy
+        clock = [0.]
+        o = observation()
+        o.update(buddy_id="buddy4", world=dict(world_id="farm", day=7, phase="day"))
+        relocate(o, -348, -172)
+        runtime = CompanionTasks(clock=lambda: clock[0])
+        first = task("return_with_meat")
+        runtime.adopt(board(first), o)
+        runtime.search.autonomous_travel = True
+        runtime.view(o)
+        runtime.note_action(first, "search", dict(point_id="-85:-43", x=-340, z=-172, products=[]))
+        runtime.on_result(first["id"], dict(status="interrupted", reason="enemy_targeting"), o)
+        # Later plans change task IDs and the server may rename the same tile.
+        for t, name in [(4,"escape"), (48,"reach_pit"), (86,"return_portal")]:
+            clock[0] = t
+            runtime = deepcopy(runtime)
+            runtime.adopt(board(task(name)), o)
+            grid = o["perception"]
+            for p in grid["points"]:
+                if p["x"] == -340:
+                    p["id"] = name
+            search = runtime.search
+            search.observe(o)
+            self.assertEqual(search.summary()["pursuit_landings"], [dict(x=-340,z=-172)])
+            _, offers, _ = search._offered_first_legs(grid["points"], 20, relax_recent=True)
+            self.assertNotIn(name, offers)
+            self.assertNotIn("-83:-43", offers)  # crossing the same gap
+            self.assertIn("-87:-41", offers)
+            step = search.select_waypoint(-332, -172, o)
+            self.assertIsNotNone(step)
+            self.assertNotEqual(step["z"], -172)
+        search.autonomous_travel = False
+        self.assertFalse(search._crosses_detour(dict(x=-340,z=-172)))
+        search.autonomous_travel = True
+        self.assertFalse(ResourceSearch(graph=search.graph).pursuits)
+        relocate(o, -341, -172)
+        search.observe(o)
+        self.assertFalse(search._crosses_detour(dict(x=-349,z=-172)))
+        clock[0] = 91
+        self.assertNotIn("pursuit_landings", search.summary())
+        self.assertFalse(search._crosses_detour(dict(x=-340,z=-172)))
+        search.remember_pursuit(dict(x=-340,z=-172))
+        o["world"]["world_id"] = "other"
+        search.observe(o)
+        self.assertFalse(search.pursuits)
+
+    def test_pursuit_direct_short_move_avoids_renamed_landing(self):
+        o = observation()
+        o.update(world=dict(world_id="farm", day=7, phase="day"))
+        o["capabilities"].append("move")
+        t = dict(id="first", title="回家", target=dict(type="move_to",x=8,z=0))
+        rt = CompanionTasks()
+        rt.search.autonomous_travel = True
+        rt.adopt(board(t),o)
+        _, op, args = rt.next_action(o)
+        self.assertEqual(op,"move")
+        rt.note_action(t, op, args)
+        rt.on_result("first",dict(status="interrupted",reason="enemy_targeting"), o)
+        rt.adopt(board(dict(t,id="next")),o)
+        _, op, args = rt.next_action(o)
+        self.assertEqual(op,"search")
+        self.assertNotEqual(args["z"],0)
+        rt.note_action(t, op, args)
+        rt.on_result("first",dict(status="interrupted",reason="fire_damage"), o)
+        self.assertEqual(len(rt.search.pursuits),1)
+
     def test_outer_ring_pickup_chain_respects_quota_and_room_radius(self):
         o=observation()
         o["world"]={"phase":"day"}
@@ -79,6 +397,18 @@ class SearchTasksTests(unittest.TestCase):
         runtime.adopt(board(dict(id="back",title="回营",target=dict(type="return_home",home_id="home"))),o)
         return runtime,o
 
+    def test_lost_building_leg_rechecks_nearby_connected_land(self):
+        runtime,o = self.home_route(20, -12)
+        grid = o["perception"]
+        grid["points"] = [dict(id="lost",x=16,z=-8),dict(id="far",x=12,z=-8),dict(id="near",x=8,z=-4)]
+        grid["cells"] = [dict(gx=i,gz=j,land=True) for i in range(6) for j in range(-3,1)]
+        runtime.search.observe(o)
+        runtime.search.last_leg_result = dict(point_id="lost", reason="search_point_unavailable")
+        runtime.search.paused["lost"] = runtime.search.clock()+30
+        self.assertEqual(runtime.next_action(o)[2].get("point_id"),"near")
+        runtime.search.paused["near"] = runtime.search.clock()+30
+        self.assertEqual(runtime.next_action(o)[2].get("point_id"),"far")
+
     def test_return_home_skirts_pond_when_forward_leg_crosses_water(self):
         runtime,o=self.home_route(-420,-132)
         relocate(o,-400,-63.63)
@@ -96,6 +426,95 @@ class SearchTasksTests(unittest.TestCase):
         relocate(o,-392,-64)
         runtime.on_result("back",dict(status="completed",reason="search_leg_arrived"),o)
         self.assertLess(runtime.next_action(o)[2]["z"],-64)
+
+    def test_day5_short_retrace_when_building_route_runs_out_of_offers(self):
+        for case in ("clear","water","paused","hazard","night","stale","escape","unknown","pond"):
+            with self.subTest(case=case):
+                runtime,o=self.home_route(-433,-91)
+                o["capabilities"].append("move")
+                relocate(o,-408,-24)
+                s=runtime.search
+                s.observe(o)
+                s.start_leg("food",dict(point_id="-102:-4",x=-408,z=-16,products=["berries"]))
+                relocate(o,-408,-16)
+                s.observe(o)
+                s.result("completed","search_leg_arrived")
+                relocate(o,-408,-8)
+                grid=o["perception"]
+                grid["points"]=[]
+                if case=="water":
+                    for c in grid["cells"]:
+                        if (c["gx"],c["gz"])==(-102,-3): c["land"]=False
+                if case=="unknown":
+                    grid["cells"]=[c for c in grid["cells"] if (c["gx"],c["gz"])!=(-102,-3)]
+                if case=="hazard": grid["hazards"]=[dict(prefab="hound")]
+                if case=="night": o["world"]["phase"]="night"
+                if case=="paused": s.paused["-102:-4"]=s.clock()+20
+                if case=="escape": o["escape"]=True
+                if case=="pond": grid["pois"]=[dict(prefab="pond",x=-408,z=-15)]
+                if case=="stale": s.recent_points.clear()
+                item,op,args=runtime.next_action(o)
+                if case=="clear":
+                    self.assertEqual((op,args),("move",dict(x=-408,z=-16)))
+                    runtime.note_action(item,op,args)
+                    self.assertEqual(runtime.next_action(o)[1],"needs_replan")
+                else:
+                    self.assertEqual(op,"needs_replan")
+
+    def test_day12_hungry_dusk_return_without_offered_points(self):
+        for case in ("dry","water","unknown","night","blocked","targeted","hazards","escape","outbound"):
+            with self.subTest(case=case):
+                runtime,o=self.home_route(-430.33,-91.5)
+                o["capabilities"].append("move")
+                o["buddy"].update(hunger=0,hunger_max=120)
+                o["world"]["phase"]="dusk"
+                relocate(o,-499.6,18.34)
+                o["enemies"]=[dict(prefab="crow",hostile=False)]
+                grid=o["perception"]
+                grid["points"]=[]
+                grid["cells"]=[dict(gx=-125,gz=k,land=True) for k in (5,4,3)]
+                if case=="water": grid["cells"][1]["land"]=False
+                if case=="unknown": del grid["cells"][1]
+                if case=="night": o["world"]["phase"]="night"
+                if case=="blocked": runtime.search.paused["-125:4"]=runtime.search.clock()+20
+                if case=="targeted": o["enemies"][0]["targeting_buddy"]=True
+                if case=="hazards": grid["hazards"]=[dict(prefab="hound")]
+                if case=="escape": o["escape"]=True
+                if case=="outbound":
+                    self.assertFalse(runtime.search.hungry_return(-529.8,49,o))
+                    continue
+                item,op,args=runtime.next_action(o)
+                if case=="dry":
+                    self.assertEqual((op,args),("move",dict(x=-500,z=12)))
+                    runtime.note_action(item,op,args)
+                    self.assertEqual(runtime.next_action(o)[1],"needs_replan")
+                else:
+                    self.assertEqual(op,"needs_replan")
+
+    def test_day12_unconfirmed_firepit_is_a_bearing_not_an_arrival(self):
+        pit=dict(id="building:108785",prefab="firepit",x=-430.33,z=-91.5,status="unconfirmed")
+        for kind in ("visit_building","move_to"):
+            with self.subTest(kind=kind):
+                o=observation()
+                o["capabilities"]+=["move","visit_building"]
+                o["world"]=dict(world_id="farm",day=12,phase="dusk")
+                o["buddy"].update(hunger=0,hunger_max=120)
+                o["places"]=dict(buildings=[pit])
+                relocate(o,-499.6,18.34)
+                o["perception"]["points"]=[]
+                target=(dict(type=kind,building_id=pit["id"]) if kind=="visit_building" else
+                        dict(type=kind,x=pit["x"],z=pit["z"],arrival_radius=3))
+                runtime=CompanionTasks()
+                runtime.adopt(board(dict(id="back",title="回到火坑",target=target)),o)
+                task,op,args=runtime.next_action(o)
+                self.assertEqual(op,"move")
+                self.assertLessEqual(math.hypot(args["x"]+499.6,args["z"]-18.34),8)
+                self.assertLess(math.hypot(args["x"]-pit["x"],args["z"]-pit["z"]),128)
+                self.assertNotEqual(task["status"],"done")
+                runtime.search.autonomous_travel=True
+                runtime.note_action(task,op,args)
+                runtime.on_result("back",dict(status="interrupted",reason="enemy_targeting"),o)
+                self.assertIn((args["x"],args["z"]),runtime.search.pursuits)
 
     def test_crosses_water_ignores_origin_shoreline_cell(self):
         runtime,o=self.home_route(-420,-132)

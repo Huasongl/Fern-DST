@@ -1,10 +1,10 @@
 -- One authoritative actor/executor per actual RPC sender.
 local M={}
-local OPS={abigail_command=true,beefalo_bell=true,jump_wormhole=true,check_rabbit_trap=true,summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
+local OPS={abigail_command=true,beefalo_bell=true,jump_wormhole=true,check_rabbit_trap=true,prepare_rabbit=true,summon=true,bind=true,state=true,intent=true,follow=true,stay=true,stop=true,move=true,collect=true,release=true,say=true,
     recipes=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,search=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,visit_building=true,refuel=true,set_home=true,
     cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,
     use_inventory_item=true,ignite_ground_item=true,drop_item_stack=true,deploy_structure_item=true,give_entity=true,kite_to_landmark=true,sleep_in_tent=true}
-local NATIVE={abigail_command=true,beefalo_bell=true,check_rabbit_trap=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,refuel=true,set_home=true,
+local NATIVE={abigail_command=true,beefalo_bell=true,check_rabbit_trap=true,prepare_rabbit=true,equip=true,unequip=true,eat=true,heal=true,work=true,craft=true,place=true,give_owner=true,give_buddy=true,drop_item=true,deposit=true,withdraw=true,refuel=true,set_home=true,
     cook_load=true,start_meal=true,harvest_meal=true,ignite_tree=true,attack=true,farm_plot=true,pond_fish=true,deploy=true,fertilize=true,dry_meat=true,harvest_rack=true,
     use_inventory_item=true,ignite_ground_item=true,drop_item_stack=true,deploy_structure_item=true,give_entity=true,kite_to_landmark=true,sleep_in_tent=true}
 local function finite(v) return type(v)=="number" and v==v and math.abs(v)<1e7 end
@@ -88,6 +88,7 @@ function M.new(env)
             if r.buddy:IsValid() then r.buddy._jev_companion_owner=nil end
         end
         r.map_error=nil;r.follow_progress=nil;r.follow_state=nil;r.escape=nil;r.next_threat_scan=nil
+        r.shadow_window=nil;r.shadow_route=nil
         r.combat_stance_until=nil;r.combat_min_hp=nil
         r.buddy=nil;r.token=nil;r.mode="stay";r.revision=0;r.last_action_result=nil
         r.transfer_totals=nil;r.transfer_order=nil
@@ -102,6 +103,15 @@ function M.new(env)
             if inventory and inventory.DropEverything then inventory:DropEverything() end
             actor:Remove()
         end
+    end
+    local function failed_exit(escape,step,now)
+        local dx,dz=step.px-step.x,step.pz-step.z
+        local len=math.sqrt(dx*dx+dz*dz)
+        if len<.5 then return end
+        local list=escape.failed_exits or {}
+        list[#list+1]={dx=dx/len,dz=dz/len,until_time=now+2.5}
+        escape.failed_exits=list
+        escape.destination=nil
     end
     local function evade(r,now,fire)
         if not env.threats or not env.escape_point then return false end
@@ -124,7 +134,8 @@ function M.new(env)
         elseif r.combat_stance_until and now<r.combat_stance_until and hp_ratio>=(r.combat_min_hp or 0.35) then
             return false
         end
-        if not fire and now<(r.next_threat_scan or 0) then return r.escape~=nil end
+        local picking=r.active and r.active.tentacle_until
+        if not fire and not picking and now<(r.next_threat_scan or 0) then return r.escape~=nil end
         r.next_threat_scan=now+.25
         local threats=env.threats(r.buddy,r,true)
         if fire then table.insert(threats,1,fire) end
@@ -139,6 +150,18 @@ function M.new(env)
             if env.trace then env.trace("buddy_escape_end",{buddy_guid=r.buddy.GUID}) end
             return false
         end
+        if not escape and not fire and r.active and r.active.op=="collect" and env.tentacle_pickup
+            and #threats==1 and threats[1].prefab=="tentacle" then
+            local q=r.active
+            -- The target despawns on success. Preserve the receipt even if
+            -- the threat scan runs before normal action processing.
+            if q.product and q.before and not q.berry and not q.nursery_receipt
+                and not (q.args or {}).follow_guids and env.count(r.buddy,q.product)>q.before then
+                finish(r,"completed","inventory_increased")
+            elseif env.tentacle_pickup(r.buddy,q,threats,now) then
+                return false
+            end
+        end
         if not escape then
             escape={status="escaping",threat_prefab=threats[1].prefab,fire=fire~=nil}
             r.escape=escape
@@ -146,6 +169,9 @@ function M.new(env)
             local leg=r.active
             if leg and (leg.op=="move" or leg.op=="search") and finite(leg.x) and finite(leg.z) then
                 escape.goal={x=leg.x,z=leg.z}
+            end
+            if env.shadow_route and (escape.threat_prefab=="crawlinghorror" or escape.threat_prefab=="terrorbeak") then
+                escape.goal=env.shadow_route(r,now) or escape.goal
             end
             if r.active then finish(r,"interrupted",fire and "fire_damage" or "enemy_targeting") else halt(r) end
             r.follow_progress=nil;r.follow_state=nil
@@ -158,6 +184,19 @@ function M.new(env)
         escape.safe_after=now+1.5
         if now>=(escape.next_move or 0) then
             escape.next_move=now+.5
+            local ax,az
+            if env.position and not escape.fire then
+                ax,az=env.position(r.buddy)
+                local exits=escape.failed_exits
+                while exits and exits[1] and exits[1].until_time<=now do table.remove(exits,1) end
+                local step=escape.step
+                if step and now-step.at>=.9 then
+                    if (ax-step.x)^2+(az-step.z)^2<.75^2 and (ax-step.px)^2+(az-step.pz)^2>1 then
+                        failed_exit(escape,step,now)
+                    end
+                    escape.step=nil
+                end
+            end
             local point
             if env.hound_escape and r.portal_auto then
                 local peer=env.resolve_buddy and env.resolve_buddy(r.buddy._jev_companion_id=="buddy1" and "buddy2" or "buddy1")
@@ -168,6 +207,8 @@ function M.new(env)
             point=point or env.escape_point(r.buddy,threats,escape)
             if point then
                 local motion=env.motion and env.motion(r.buddy) or {}
+                local probe=ax and not lure and not point.herd and {x=ax,z=az,px=point.x,pz=point.z,at=now}
+                if probe and not escape.step then escape.step=probe end
                 if not escape.destination or point.id~=escape.destination or (not motion.moving and not motion.path_pending) then
                     if env.move(r.buddy,point.x,point.z)~=false then
                         if lure and escape.destination~=point.id and env.trace then
@@ -178,11 +219,13 @@ function M.new(env)
                         end
                         escape.destination=point.id;escape.status="escaping"
                     else
+                        if probe then failed_exit(escape,probe,now) end
+                        escape.step=nil
                         escape.destination=nil;escape.status="blocked"
                     end
                 end
             elseif escape.status~="blocked" then
-                halt(r);escape.destination=nil;escape.status="blocked"
+                halt(r);escape.destination=nil;escape.step=nil;escape.status="blocked"
                 if env.trace then env.trace("buddy_escape_blocked",{buddy_guid=r.buddy.GUID,threat_prefab=escape.threat_prefab}) end
             end
         end
@@ -352,7 +395,7 @@ function M.new(env)
                         return false,"invalid_drop_count"
                     end
                     if a_args.whole_stack~=true and a_args.count==nil then return false,"invalid_drop_count" end
-                elseif req.op=="check_rabbit_trap" then
+                elseif req.op=="check_rabbit_trap" or req.op=="prepare_rabbit" then
                     if not valid_guid(a_args.target_guid) then return false,"invalid_target_guid" end
                 elseif req.op=="deploy_structure_item" then
                     if not valid_prefab(a_args.prefab) then return false,"invalid_prefab" end
@@ -446,6 +489,9 @@ function M.new(env)
                     end
                     local seeking_light=not guard and env.darkness_reflex and env.darkness_reflex(r.buddy,now,r) or false
                     if guard then
+                        if env.shadow_route and (guard.prefab=="crawlinghorror" or guard.prefab=="terrorbeak") then
+                            env.shadow_route(r,now)
+                        end
                         if r.active then finish(r,"interrupted","enemy_targeting") end
                         r.escape=nil;r.hound_job=nil
                         env.guard_fight(r,guard,now)

@@ -180,6 +180,21 @@ class StorageBridgeTests(unittest.TestCase):
         self.seq += 1
         return self.bridge.exchange({"token": TOKEN, "session_id": "local", "sequence": self.seq, "state": self.data, "results": results or []})
     def action(self, op, args): return self.bridge.action(op, self.bridge.observe()["observation_id"], args)
+    def test_only_named_carried_normal_rabbit_is_available(self):
+        obs = self.data["companion"]
+        obs["capabilities"].append("prepare_rabbit")
+        obs["buddy"]["inventory"] = {"rabbit": 1}
+        held = dict(guid=85, ready=False)
+        obs["camp_work"] = dict(rabbit_meal=held)
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("prepare_rabbit", dict(target_guid=85))
+        held["ready"] = True
+        self.exchange()
+        with self.assertRaises(BridgeError):
+            self.action("prepare_rabbit", dict(target_guid=86))
+        self.action("prepare_rabbit", dict(target_guid=85))
+
     def test_only_a_visible_sprung_rabbit_trap_can_be_checked(self):
         obs = self.data["companion"]
         obs["capabilities"].append("check_rabbit_trap")
